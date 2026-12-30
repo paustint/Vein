@@ -73,3 +73,7 @@ failed restore means stood below its output, out of sight when that was long; it
 
 Leaving (disconnect, close, quit) now asks while a batch that opens its own transaction is
 running. Two other findings are kept as limits; see reviews/2026-12-29-codex-seventh.md.
+
+## 2026-12-30 mac-app.sh stopped on the icon licence
+It looked in `assets/icons/`, which does not exist; the Lucide licence is `pkg/theme/LUCIDE-LICENSE`, and that is what gets bundled now.
+`scripts/mac-app-test.sh` passes and the built app starts. The full `scripts/check.sh` was not run.

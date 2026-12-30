@@ -232,14 +232,10 @@ if [ "$fonts" -eq 1 ]; then
     echo "Fonts: Inter and JetBrains Mono (SIL Open Font License 1.1)." >> "$credits"
 fi
 
-if [ -d "$root/assets/icons" ] || grep -rqi lucide "$root/pkg" --include='*.blood'; then
-    n=0
-    for f in "$root"/assets/icons/*LICENSE*; do
-        [ -f "$f" ] || continue
-        cp "$f" "$resources/Licences/icons-$(basename "$f")"
-        n=$((n + 1))
-    done
-    [ "$n" -gt 0 ] || die "Lucide icons are used but assets/icons has no LICENSE file"
+if grep -rqi lucide "$root/pkg" --include='*.blood'; then
+    licence="$root/pkg/theme/LUCIDE-LICENSE"
+    [ -f "$licence" ] || die "Lucide icons are used but pkg/theme/LUCIDE-LICENSE is missing"
+    cp "$licence" "$resources/Licences/icons-LUCIDE-LICENSE"
     echo "Icons: Lucide (ISC License)." >> "$credits"
 fi
 
