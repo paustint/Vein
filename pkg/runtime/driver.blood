@@ -52,6 +52,10 @@ priv struct Link {
     stopping: bool = false
     /// How many requests the running statement's cancel has taken so far.
     cancels: u64 = 0
+    /// Why the last of them was not delivered; empty when it was.
+    undelivered: str = ""
+    /// It was reported that the answer is held back by a cancel still on its way.
+    told: bool = false
 }
 
 pub struct Driver {
@@ -64,6 +68,7 @@ pub struct Driver {
     pub lookup_delay_ms: i32 = 0
     pub cancel_delay_ms: i32 = 0
     pub cancel_timeout_ms: u64 = CANCEL_TIMEOUT_MS
+    pub cancel_again_ms: u64 = CANCEL_AGAIN_MS
 }
 
 priv fn elapsed_ms(since_ns: u64) -> u64 { (std.perf.now_ns() - since_ns) / 1000000 }
@@ -273,15 +278,19 @@ priv fn cancel_link(mut l: Link, delay_ms: i32, mut events: Vec<dbcore.Event>) n
         let .Ok(next) = try dropped.remove(0) else { break }
         l.dropped.push(move next)
     }
+    // Asked again, it is told again.
+    l.told = false
     if job.phase == 1 {
         // A guard is never interrupted: its failure would abort the transaction.
         job.cancelled = true
-    } else if job.phase != 3 && !job.statement.no_cancel && l.held.is_none() {
-        // Nor is the undoing of one, or anything that already answered.
+    } else if job.phase != 3 && !job.statement.no_cancel && l.held.is_none() && !l.stopping {
+        // Nor is the undoing of one, or anything that already answered. While requests
+        // are being repeated, one more press changes nothing.
         let _ = l.conn.cancel(delay_ms)
         l.cancel_ns = std.perf.now_ns()
         l.stopping = true
         l.cancels = 1
+        l.undelivered = ""
     }
     l.current = .Some(move job)
 }
@@ -291,7 +300,9 @@ priv fn Driver.close_link(mut d: runtime.Driver, key: dbcore.ConnKey) needs { pq
         let .Ok(l) = try d.links.remove(i) else { return }
         // Closing the socket alone leaves a running statement running on the server.
         // Twice: the first may find the statement not yet begun, and be ignored.
-        if l.current.is_some() {
+        // A commit is left to finish, as with Stop.
+        let commits = match l.current { .Some(job) => sqltext.tx_only(sqltext.tx_controls(job.statement.sql)), .None => false }
+        if l.current.is_some() && !commits {
             let _ = l.conn.cancel(d.cancel_delay_ms)
             if d.cancel_delay_ms >= 0 { let _ = l.conn.cancel(d.cancel_delay_ms + CANCEL_AGAIN_MS.to_i32()) }
         }
@@ -324,6 +335,12 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
                 if waiting {
                     // Sending on would be sending into its path: the connection goes instead.
                     if elapsed_ms(d.links[i].cancel_ns) >= d.cancel_timeout_ms {
+                        // Not with a transaction open, which would be lost: that is for the user to say.
+                        if d.links[i].conn.tx_state() is .InTransaction {
+                            if !d.links[i].told { events.push(dbcore.Event.Unstopped { key: d.links[i].key, why: "the request is still on its way, and nothing else can be sent before it arrives" }) }
+                            d.links[i].told = true
+                            break
+                        }
                         // What the server answered stands, a commit above all: say so first.
                         let key = d.links[i].key
                         let .Some(results) = std.mem.replace(mut d.links[i].held, .None) else { break }
@@ -349,30 +366,36 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
                 .Done { results } => d.links[i].held = .Some(move results)
             }
         }
-        check_cancel(mut d.links[i], mut events, mut dead)
+        check_cancel(mut d.links[i], d.cancel_again_ms, d.cancel_timeout_ms, mut events)
     }
     for k in dead { d.close_link(k) }
 }
 
-/// A Stop that never reaches the server must not look like one that did.
-priv fn check_cancel(mut l: Link, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq, std.sys.Clock } {
+/// Repeats a cancel while the statement goes on, and says so when that has not helped:
+/// a Stop that did nothing must not look like one that did.
+priv fn check_cancel(mut l: Link, again_ms: u64, timeout_ms: u64, mut events: Vec<dbcore.Event>) needs { pq.Libpq, std.sys.Clock } {
     if !l.stopping || l.current.is_none() || l.held.is_some() { return }
-    let pending = l.conn.cancelling()
-    let why = if !pending { l.conn.take_cancel_failure() } else if elapsed_ms(l.cancel_ns) >= CANCEL_TIMEOUT_MS { "no answer" } else { "" }
-    if why.is_empty() || (!pending && l.cancels > 1) {
-        // Delivered, and the statement is still running: it may have been too early.
-        if pending || elapsed_ms(l.cancel_ns) < CANCEL_AGAIN_MS << (l.cancels - 1) { return }
-        l.stopping = l.cancels < CANCEL_TRIES
-        if l.stopping {
-            let _ = l.conn.cancel()
-            l.cancel_ns = std.perf.now_ns()
-            l.cancels += 1
+    if l.conn.cancelling() {
+        if elapsed_ms(l.cancel_ns) < timeout_ms { return }
+        l.undelivered = "no answer"
+    } else {
+        let why = l.conn.take_cancel_failure()
+        if !why.is_empty() { l.undelivered = why.clone() }
+        // One that cannot be sent at all is told at once. A delivered one may have been
+        // too early, and a later one may get through where this did not.
+        if why.is_empty() || l.cancels > 1 {
+            if elapsed_ms(l.cancel_ns) < again_ms << (l.cancels - 1) { return }
+            if l.cancels < CANCEL_TRIES {
+                l.undelivered = ""
+                let _ = l.conn.cancel()
+                l.cancel_ns = std.perf.now_ns()
+                l.cancels += 1
+                return
+            }
         }
-        return
     }
-    let message = std.text.join(["Stop failed (", why.clone(), "). Disconnected; the statement may still be running on the server."], "")
-    events.push(dbcore.Event.Lost { key: l.key, message: move message })
-    dead.push(l.key)
+    l.stopping = false
+    events.push(dbcore.Event.Unstopped { key: l.key, why: std.mem.replace(mut l.undelivered, "") })
 }
 
 priv fn connect_progress(mut l: Link, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq } {
@@ -472,6 +495,7 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
     let .Some(job) = std.mem.replace(mut d.links[i].current, .None) else { return }
     let job = move job
     d.links[i].stopping = false
+    d.links[i].told = false
     let results = move results
     // The export's rows are in the answer to the statement itself, not the guards.
     if job.phase == 0 || job.phase == 2 {

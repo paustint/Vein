@@ -419,7 +419,7 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     // A text cursor over the editor.
     let shape = w.pointer
     v.on_input({ move e => text_pointer(e, shape) })
-    let failed = t.query.message.starts_with("ERROR")
+    let failed = t.query.message.starts_with("ERROR") || t.query.message.starts_with("UNKNOWN")
     if t.query.data.columns.is_empty() { app.rule_h(mut v, "results_rule", l) }
     else { split_handle(t.query, shape, l, mut v) }
     v.row("head", ui.Box { h: .Hug, min_h: 34.0, gap: 8.0, align: .Center, style: if failed { l.alarm } else { l.chrome }, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>

@@ -7,7 +7,7 @@ priv const LIST_ROWS: u64 = 16
 pub fn dialog_width(d: app.Dialog) -> f32 {
     match d {
         .Confirm { .. } => 620.0
-        .DiscardTab { .. } | .Leave { .. } | .DeleteFile { .. } | .ForgetConnection { .. } | .FileName { .. } | .FolderName { .. } | .CopyAs { .. } => 460.0
+        .DiscardTab { .. } | .Leave { .. } | .GiveUp | .DeleteFile { .. } | .ForgetConnection { .. } | .FileName { .. } | .FolderName { .. } | .CopyAs { .. } => 460.0
         .Columns { .. } => 280.0
         .Export { .. } => 540.0
         _ => 720.0
@@ -132,6 +132,16 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
                 app.button(mut v, "discard", "Discard them and close", l.danger, .DiscardAndClose)
+            }
+        }
+        .GiveUp => {
+            let commit = match w.unstopped { .Some(u) => u.commit, .None => false }
+            dialog_head(mut v, if commit { "Disconnect before the commit has answered?" } else { "Disconnect and lose the transaction?" }, "", l)
+            app.text_line(mut v, "what", if commit { "It may go through or not: check the data afterwards." } else { "What the open transaction changed is not saved." }, l.soft)
+            if !commit { app.text_line(mut v, "server", "The statement may still be running on the server.", l.soft) }
+            app.dialog_actions(mut v) { mut v =>
+                app.button(mut v, "close", "Keep waiting", l.outline, .CloseDialog)
+                app.button(mut v, "discard", "Disconnect", l.danger, .DiscardAndClose)
             }
         }
         .Columns { tab, find, cursor } => {

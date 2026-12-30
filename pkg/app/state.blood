@@ -252,6 +252,8 @@ pub enum Dialog {
     DiscardTab { tab: u64, close: bool }
     /// Closing the window, or quitting, would lose work (EDIT-08).
     Leave { quit: bool }
+    /// Disconnecting from a statement that does not stop would lose the transaction.
+    GiveUp
     /// Show, hide and find columns (DATA-06).
     Columns { tab: u64, find: str, cursor: u64 }
     /// Earlier WHERE texts for this table (DATA-05).
@@ -313,6 +315,8 @@ pub struct Win {
     pub active: u64 = 0
     pub tx: dbcore.TxState = .Idle
     pub apply: Option<app.Apply> = .None
+    /// Set from the moment Stop is known not to work until the statement ends.
+    pub unstopped: Option<app.Unstopped> = .None
     /// A dump or restore still running behind its closed dialog; opening one shows it.
     pub tool: Option<app.Dump> = .None
     pub dialog: app.Dialog = .Closed
@@ -393,6 +397,17 @@ pub struct Pending {
     pub meta: bool = false
     /// Whether a transaction is open once it has run, when it says so.
     pub opens: Option<bool> = .None
+    /// Which of its statements is the last that may commit.
+    pub commits: Option<u64> = .None
+    /// A Stop does not reach it.
+    pub no_cancel: bool = false
+}
+
+/// A statement that goes on in spite of Stop.
+pub struct Unstopped {
+    pub text: str
+    /// A commit is on its way: asking again does nothing.
+    pub commit: bool = false
 }
 
 /// Side effects, performed by the host and never by `update`.

@@ -53,3 +53,12 @@ release budget only in release. `check.sh` allows 90 s a test and lets one suite
 `fsync=off` (from its next start). Proof: 4 suite runs beside 24 busy loops and 4 on a quiet machine, 421 of 421 each time.
 New: Stop and Hide for dump and restore, progress and Stop in the pending bar, names offered under the word, sidebar resizes and
 remembers, Copy plan, screenshots in the README (`scripts/shots.sh`).
+
+## 2026-12-29 sixth Codex review
+Fixed all three. What is transaction control is decided in one place now (`sqltext.tx_controls`), by words, so `COMMIT;`, `END` or one with comments is
+never cancelled, by Stop or by disconnecting; one whose answer is lost says UNKNOWN. When every repeated Stop was in vain, or none could be
+delivered, a bar says that the statement may still be running and offers Stop again and Disconnect; the driver no longer closes the connection itself,
+and Disconnect asks first when a transaction is open. A dump or restore that fails or is stopped while hidden keeps its output and its warning.
+Found on the way: Disconnect refused with "commit or roll back first" while a statement that would not stop made both impossible; the apply's
+checks could not be stopped while they waited for a lock; `COMMIT AND NO CHAIN` was taken to leave the transaction open.
+Tests in `testkit/review9_tests.blood`.

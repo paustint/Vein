@@ -133,3 +133,21 @@ test "[SAFE-03] every finding names its statement" {
     assert sql[found[0].statement.start..found[0].statement.end] == "drop table a;"
     assert sql[found[1].statement.start..found[1].statement.end] == "update c set d = 1"
 }
+
+test "[SAFE-02] transaction control is told by its words, not by how it is typed" {
+    for sql in ["commit", "COMMIT;", " end ;", "Commit Work;", "commit transaction", "/* a; b */ commit -- done;\n;", "-- rollback\nEND", "commit and no chain;", "prepare transaction 'x'"] {
+        let c = tx_controls(sql)
+        assert c.len() == 1 && c[0].kind == .Commit && c[0].open is .Some(false) && tx_only(c)
+    }
+    // These leave whatever transaction is open as it is.
+    for sql in ["commit and chain", "end work and chain;", "commit prepared 'x';"] {
+        let c = tx_controls(sql)
+        assert c.len() == 1 && c[0].kind == .Commit && c[0].open is .None && tx_only(c)
+    }
+    for sql in ["rollback;", "ABORT work", "rollback and no chain"] { assert tx_controls(sql)[0].kind == .Rollback && tx_controls(sql)[0].open is .Some(false) }
+    for sql in ["rollback to s", "rollback work to savepoint s;"] { assert tx_controls(sql)[0].kind == .RollbackTo && tx_controls(sql)[0].open is .None }
+    for sql in ["begin; ", "start transaction read only;"] { assert tx_controls(sql)[0].kind == .Begin && tx_only(tx_controls(sql)) }
+    for sql in ["", "-- commit", "select 'commit'", "\"commit\"", "select 1; commit", "do $$$$ begin commit; end $$$$", "call p()", "prepare q as select 1", "create procedure p() begin atomic select 1; end"] { assert !tx_only(tx_controls(sql)) }
+    let batch = tx_controls("begin; insert into t values (1); commit; select 1")
+    assert batch.len() == 4 && batch[1].kind == .Other && batch[2].kind == .Commit
+}

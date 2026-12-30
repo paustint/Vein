@@ -23,6 +23,8 @@ pub struct Dump {
     pub output: str = ""
     /// Told apart from an earlier run that is still finishing.
     pub run: u64 = 0
+    /// What it runs against, which the window may have left when it ends.
+    pub database: str = ""
     /// What the next press of Run confirms: writing to production, or over a file.
     pub confirmed: bool = false
     pub replace: bool = false
@@ -258,6 +260,33 @@ pub fn stopped_note(d: app.Dump) -> str {
     if d.restore { "Stopped. A restore is one transaction: nothing of it was saved, unless this came at the very end." } else { "Stopped. ${d.path.trim()} was not written." }
 }
 
+pub struct ToolEnding {
+    pub word: str
+    /// Everything it said, after what that means.
+    pub output: str
+    /// The same meaning in one line, for when the dialog is hidden.
+    pub status: str
+}
+
+/// What is said of a program that has ended, in its dialog and behind it.
+pub fn tool_ending(d: app.Dump, ok: bool, output: str) -> app.ToolEnding {
+    let program = d.program()
+    if ok {
+        // Stop came too late.
+        if d.stopping && d.restore { return app.ToolEnding { word: "Finished", output: "Finished before it could be stopped: the restore was saved.\n$output", status: "$program finished before it could be stopped: the restore was saved" } }
+        return app.ToolEnding { word: "Finished", output: "Finished\n$output", status: "$program finished" }
+    }
+    let why = app.restrict_note(output)
+    let meaning = why.trim().clone()
+    if d.stopping {
+        // What the output says of the data goes before what a Stop usually leaves.
+        let lead = if why.is_empty() { app.stopped_note(d) } else { "Stopped." }
+        return app.ToolEnding { word: "Stopped", output: "$lead\n$output$why", status: if why.is_empty() { "$program: $lead" } else { "$program was stopped. $meaning" } }
+    }
+    for line in output.lines() { if meaning.is_empty() { meaning = line.trim().clone() } }
+    app.ToolEnding { word: "Failed", output: "Failed\n$output$why", status: if meaning.is_empty() { "$program failed" } else { "$program failed: $meaning" } }
+}
+
 pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {
     let profile = w.tool_profile()
     let no_tunnel = !profile.ssh.is_empty() && w.tunnel_port == 0
@@ -284,6 +313,7 @@ pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {
             d.stopping = false
             d.output = "Running…"
             d.run = run
+            d.database = "Database ${profile.dbname} on ${profile.host}"
             let env = ["${v.0}=${v.1}" for v in tool_env(profile)]
             let creates = if d.restore { "" } else { d.path.trim().clone() }
             outbox.push(app.Effect.RunTool { win: id, run, program: d.tool.clone(), args: app.dump_args(d, profile), password: password.clone(), env: move env, creates: move creates, replace: d.replace })

@@ -11,14 +11,18 @@ pub fn Win.meta_key(w: app.Win) -> dbcore.ConnKey { metadata(w) }
 pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Origin, move statement: dbcore.Statement, move purpose: app.Purpose) -> u64 {
     let job = x.new_job()
     let win = w.id
-    let opens: Option<bool> = if key.meta { .None } else { app.tx_effect(statement.sql) }
+    let opens: Option<bool> = .None
+    let commits: Option<u64> = .None
     if !key.meta {
+        let controls = sqltext.tx_controls(statement.sql)
+        let open = x.expects_tx(w)
+        opens = app.tx_effect(controls)
+        commits = app.last_commit(controls, open)
         // Reads change nothing wherever they run, and these two are how one starts over.
-        statement.in_tx = !(origin is .Data) && !app.leaves_tx_alone(statement.sql) && x.expects_tx(w)
-        let lower = std.text.ascii_lower_str(statement.sql.clone())
-        statement.no_cancel = (origin is .Edit && statement.params is .None) || lower == "begin" || lower == "commit" || lower == "rollback"
+        statement.in_tx = !(origin is .Data) && !app.leaves_tx_alone(controls) && open
+        statement.no_cancel = sqltext.tx_only(controls)
     }
-    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta, opens })
+    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta, opens, commits, no_cancel: statement.no_cancel })
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Run { key, job, origin, statement: move statement } })
     job
 }

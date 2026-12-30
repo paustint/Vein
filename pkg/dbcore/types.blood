@@ -96,6 +96,9 @@ pub enum Event {
     Connected { key: dbcore.ConnKey, server_version: i32 }
     ConnectFailed { key: dbcore.ConnKey, message: str }
     Lost { key: dbcore.ConnKey, message: str }
+    /// Every cancel was sent and the statement goes on, or, with `why`, the last could
+    /// not be delivered. The connection stays as it is until it is disconnected.
+    Unstopped { key: dbcore.ConnKey, why: str }
     Finished { key: dbcore.ConnKey, job: u64, results: Vec<dbcore.ResultSet>, tx: dbcore.TxState, notices: str, ms: u64 }
     Logged { entry: dbcore.LogEntry }
 }

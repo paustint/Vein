@@ -48,35 +48,50 @@ pub fn hazard_reason(sql: str, production: bool) -> str {
 priv fn outside_transaction(sql: str) -> bool {
     let w = words(sql)
     if w.is_empty() { return true }
-    let own: Vec<str> = ["begin", "start", "commit", "rollback", "end", "abort", "vacuum"]
-    if own.contains(w[0]) { return true }
+    let controls = sqltext.tx_controls(sql)
+    if !controls.is_empty() && (controls[0].kind == .Begin || controls[0].kind == .Commit || controls[0].kind == .Rollback || controls[0].kind == .RollbackTo) { return true }
+    if w[0] == "vacuum" { return true }
     if w.len() > 1 && (w[0] == "create" || w[0] == "drop") && w[1] == "database" { return true }
     if w.len() > 1 && w[0] == "alter" && w[1] == "system" { return true }
     w.contains("concurrently")
 }
 
-/// Whether a transaction is open after `sql`, when it says so itself. A
+/// Whether a transaction is open after these, when they say so themselves. A
 /// procedure may commit, so it counts as ending one.
-pub fn tx_effect(sql: str) -> Option<bool> {
+pub fn tx_effect(controls: Vec<sqltext.TxControl>) -> Option<bool> {
     let out: Option<bool> = .None
-    for s in sqltext.split_statements(sql) {
-        let w = words(sql[s.start..s.end].clone())
-        if w.is_empty() { continue }
-        if w[0] == "begin" || w[0] == "start" {
-            out = .Some(true)
-        } else if w[0] == "commit" || w[0] == "end" || w[0] == "abort" || w[0] == "rollback" {
-            if !w.contains("to") && !w.contains("chain") { out = .Some(false) }
-        } else if w[0] == "do" || w[0] == "call" {
-            out = .Some(false)
-        }
-    }
+    for c in controls { if c.open.is_some() { out = c.open } }
     out
 }
 
 /// Statements that make sense whether or not a transaction is open.
-pub fn leaves_tx_alone(sql: str) -> bool {
-    let w = words(sql)
-    !w.is_empty() && (w[0] == "begin" || w[0] == "start" || w[0] == "rollback" || w[0] == "abort")
+pub fn leaves_tx_alone(controls: Vec<sqltext.TxControl>) -> bool {
+    !controls.is_empty() && (controls[0].kind == .Begin || controls[0].kind == .Rollback || controls[0].kind == .RollbackTo)
+}
+
+/// The place of the last statement that may commit, with a transaction open before the
+/// first one or not. A routine cannot commit inside a transaction block.
+pub fn last_commit(controls: Vec<sqltext.TxControl>, was_open: bool) -> Option<u64> {
+    let out: Option<u64> = .None
+    let open = was_open
+    for i in 0..controls.len() {
+        if controls[i].kind == .Commit || (controls[i].kind == .Routine && !open) { out = .Some(i) }
+        if controls[i].kind != .Routine && controls[i].open is .Some(now) { open = now }
+    }
+    out
+}
+
+/// The answer to a commit never arrived: it may have been made, or not.
+pub const COMMIT_UNKNOWN: str = "UNKNOWN whether the transaction was committed: check the data before running it again"
+
+/// Whether the statement that failed, or one after it, was to commit, and the failure
+/// does not say what became of that.
+pub fn commit_unknown(p: app.Pending, results: Vec<dbcore.ResultSet>) -> bool {
+    let .Some(last) = p.commits else { return false }
+    for i in 0..results.len() {
+        if results[i].error is .Some(e) { return i <= last && app.answer_lost(e.sqlstate) }
+    }
+    false
 }
 
 /// In manual-commit mode, opens the transaction the statement will run in (SAFE-02): any
@@ -203,7 +218,7 @@ pub fn show_result(mut q: app.QueryTab, index: u64) {
     q.data.read_only = .Some("Query results are read-only. Open the table to edit.")
 }
 
-pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec<dbcore.ResultSet>, notices: str, ms: u64) {
+pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec<dbcore.ResultSet>, notices: str, ms: u64, unknown: bool = false) {
     if t.query.job != job { return }
     t.query.running = false
     t.query.notices = notices.clone()
@@ -214,7 +229,9 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
     t.query.message = "Done in ${app.took(ms)}"
     if dbcore.first_error(results) is .Some(e) {
         let where_ = if e.sqlstate.is_empty() { "" } else { " [${e.sqlstate}]" }
-        t.query.message = "ERROR$where_: ${e.message}"
+        t.query.message = if unknown { "${app.COMMIT_UNKNOWN} (${e.message})" } else { "ERROR$where_: ${e.message}" }
+        // Running all of it again would do that part twice.
+        if !unknown && results.any({ r => r.tag == "COMMIT" }) { t.query.message.push(" — what came before the COMMIT in it was saved") }
         if !e.detail.is_empty() {
             let detail = e.detail.clone()
             t.query.message.push(" — $detail")

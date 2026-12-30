@@ -56,7 +56,7 @@ pub fn apply_progress(w: app.Win, changes: str) -> str {
     let .Some(a) = w.apply else { return "Applying $changes…" }
     if a.stage is .Rollback { return "Taking it back…" }
     if a.stage is .Commit { return "Committing $changes…" }
-    if a.cancelled { return "Stopping…" }
+    if a.cancelled { return if w.unstopped.is_some() { "Not stopped yet…" } else { "Stopping…" } }
     if a.stage is .Statement && a.steps.len() > 1 { "Applying ${std.num.min(a.next + 1, a.steps.len())} of ${a.steps.len()}…" } else { "Applying $changes…" }
 }
 

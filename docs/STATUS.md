@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-29
 
-## Works (`scripts/check.sh`: 421 tests, trace ok)
+## Works (`scripts/check.sh`: 430 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -11,7 +11,8 @@ restore after restart. The look is `spec/DESIGN.md`, built from `pkg/theme` and 
 300-row page 4 ms. Two code reviews found 40 problems; all are fixed with tests (`REVIEW-2026-12-29.md`).
 Later review rounds are in the same file and in `reviews/`; the second Codex review's 14 findings are fixed (tests V1..V15), and so are the three of the fourth
 (`reviews/2026-12-29-codex-fourth.md`)
-and the five of the fifth (`reviews/2026-12-29-codex-fifth.md`, tests in `testkit/review8_tests.blood`). The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
+and the five of the fifth (`reviews/2026-12-29-codex-fifth.md`, tests in `testkit/review8_tests.blood`)
+and the three of the sixth (`reviews/2026-12-29-codex-sixth.md`, tests in `testkit/review9_tests.blood`). The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 
 ## Not proven
@@ -37,6 +38,8 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - A conflict cannot say whether the row at the key is the same one updated or another one (DECISIONS 43).
 - Find marks and steps through the first 10,000 matches; Replace all takes every one.
 - A restore stopped at the very moment it commits may have been saved; the message says so.
+- A write outside a transaction whose connection is lost is reported as an error, without saying that it may have been saved. Only commits, DO and CALL say so.
+- Stop on `…; commit` in one batch can still reach it while it commits; the server then says which of the two happened.
 - The record sidebar does not resize.
 - Left from the usability audit: the same scratch file open in two windows is only checked when its tab is switched to or on cmd-R.
 - WHERE history written before the password filter existed is not scrubbed.

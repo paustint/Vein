@@ -394,8 +394,60 @@ test "[SQL-06] a Stop that cannot reach the server is reported while the stateme
         let started = std.perf.now_ns()
         d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
         let told = false
-        for e in events { if e is .Lost { message, .. } { told = message.contains("Stop failed") } }
-        assert told && d.idle() && elapsed_ms(started) < 2500
+        for e in events {
+            if e is .Unstopped { why, .. } { told = !why.is_empty() }
+            assert !(e is .Lost { .. })
+        }
+        assert told && !d.idle() && elapsed_ms(started) < 2500
+        // The connection is the user's to close, and good again when the statement ends.
+        d.run_until_idle(mut events)
+        assert outcome(events, 1).0 == "" && scalar(mut d, 2, "select 'here'") == "here"
+        d.shutdown()
+    }
+}
+
+test "[SQL-06] a statement that ignores every cancel is reported once, and its connection is kept" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver { cancel_again_ms: 10 }
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.run_until_idle(mut events)
+        d.execute(run(1, 1, "do $$$$ declare t timestamptz := clock_timestamp() + interval '4 s'; begin while clock_timestamp() < t loop begin perform pg_sleep(0.2); exception when query_canceled then null; end; end loop; end $$$$"), mut events)
+        // Asleep, where it takes a cancel and goes on.
+        std.time.sleep(std.time.millis(300))
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        d.run_until_idle(mut events)
+        let told: u64 = 0
+        for e in events {
+            if e is .Unstopped { why, .. } {
+                assert why.is_empty()
+                told += 1
+            }
+            assert !(e is .Lost { .. })
+        }
+        assert told == 1 && scalar(mut d, 2, "select 'here'") == "here"
+        d.shutdown()
+    }
+}
+
+test "[CONN-07] an answer held back by an undelivered cancel does not cost the open transaction" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver { cancel_delay_ms: 2000 }
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "create temp table w(n int); begin"), mut events)
+        d.run_until_idle(mut events)
+        d.cancel_timeout_ms = 400
+        d.execute(run(1, 2, "insert into w select 1 from pg_sleep(0.2)"), mut events)
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        d.run_until_idle(mut events)
+        let told = false
+        for e in events {
+            if e is .Unstopped { .. } { told = true }
+            assert !(e is .Lost { .. })
+        }
+        assert told && outcome(events, 2).0 == "" && outcome(events, 2).1 is .InTransaction
+        assert scalar(mut d, 3, "select count(*) from w") == "1"
         d.shutdown()
     }
 }

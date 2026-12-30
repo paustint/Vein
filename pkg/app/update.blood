@@ -406,6 +406,14 @@ priv fn disconnect(mut x: app.Ctx, mut w: app.Win) {
 
 /// Forgets statements in flight; their answers are never coming.
 priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
+    // A commit that was sent may have been made, whatever is said of the rest.
+    let unknown: Vec<u64> = []
+    for p in x.pending {
+        if p.win != w.id || p.meta || p.commits is .None || p.purpose is .Apply { continue }
+        w.status = "${app.COMMIT_UNKNOWN} ($reason)"
+        if p.purpose is .Query { tab } { unknown.push(tab) }
+    }
+    let unstopped = std.mem.replace(mut w.unstopped, .None).is_some()
     let i: u64 = 0
     while i < x.pending.len() {
         if x.pending[i].win == w.id { let _ = try x.pending.remove(i) } else { i += 1 }
@@ -426,7 +434,7 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
         w.tabs[t].table.parts_loading = false
         if w.tabs[t].query.running {
             w.tabs[t].query.running = false
-            w.tabs[t].query.message = "Stopped: $reason"
+            w.tabs[t].query.message = if unknown.contains(w.tabs[t].id) { "${app.COMMIT_UNKNOWN} ($reason)" } else if unstopped { "Not stopped, only $reason: it may still be running on the server" } else { "Stopped: $reason" }
         }
     }
     w.sidebar.loading = false
@@ -437,7 +445,7 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
     w.palette = .None
     let dialog = std.mem.replace(mut w.dialog, .Closed)
     match move dialog {
-        .Confirm { .. } | .Review { .. } | .CopyAs { .. } | .Export { .. } | .Import { .. } | .Ddl { .. } => {}
+        .GiveUp | .Confirm { .. } | .Review { .. } | .CopyAs { .. } | .Export { .. } | .Import { .. } | .Ddl { .. } => {}
         .Dump { dump } => { if dump.running { w.dialog = .Dump { dump: move dump } } }
         other => w.dialog = move other
     }
@@ -460,10 +468,32 @@ priv fn apply_url(mut w: app.Win) {
     w.show_form(move form)
 }
 
+pub const COMMIT_SENT: str = "A commit is not stopped once it has been sent. It is still running."
+
+/// Whether leaving the statement that does not stop takes more with it than itself.
+priv fn asks_to_give_up(x: app.Ctx, w: app.Win) -> bool {
+    let .Some(u) = w.unstopped else { return false }
+    u.commit || w.in_transaction() || x.expects_tx(w)
+}
+
+/// Disconnects from a statement that does not stop.
+priv fn give_up(mut x: app.Ctx, mut w: app.Win) {
+    disconnect(mut x, mut w)
+    w.conn_error = "Disconnected. The statement may still be running on the server, and finish there"
+}
+
 priv fn cancel(mut x: app.Ctx, mut w: app.Win) {
     // A statement of an apply can be stopped (it may be waiting on a lock), which
     // rolls the whole apply back. The commit and the rollback are left to finish.
-    if w.apply is .Some(a) && (a.stage is .Commit || a.stage is .Rollback) { return }
+    if w.apply is .Some(a) && a.stage is .Rollback { return }
+    for p in x.pending {
+        if p.win != w.id || p.meta { continue }
+        // The first is the one that is running.
+        if p.no_cancel && p.commits.is_some() { w.unstopped = .Some(app.Unstopped { text: app.COMMIT_SENT, commit: true }) }
+        else { w.unstopped = .None }
+        break
+    }
+    if w.apply is .Some(a) && a.stage is .Commit { return }
     if std.mem.replace(mut w.apply, .None) is .Some(a) {
         let next = move a
         next.cancelled = true
@@ -497,7 +527,7 @@ priv fn take_pending(mut x: app.Ctx, job: u64) -> Option<app.Pending> {
     .None
 }
 
-priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job: u64, move results: Vec<dbcore.ResultSet>, notices: str, ms: u64) {
+priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job: u64, move results: Vec<dbcore.ResultSet>, notices: str, ms: u64, unknown: bool) {
     let failure = dbcore.first_error(results)
     let message = match failure { .Some(e) => e.message.clone(), .None => "" }
     match move purpose {
@@ -602,9 +632,11 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         }
         .Theirs { tab } => { if w.find_tab(tab) is .Some(i) { app.theirs_arrived(mut w.tabs[i].table, job, results, message) } }
         .Query { tab } => {
+            // Said below too: the tab may be closed, or not the one in front.
+            if unknown { w.status = "${app.COMMIT_UNKNOWN} ($message)" }
             let .Some(i) = w.find_tab(tab) else { return }
             if w.tabs[i].query.job != job { return }
-            app.query_arrived(mut x, mut w.tabs[i], job, move results, notices, ms)
+            app.query_arrived(mut x, mut w.tabs[i], job, move results, notices, ms, unknown)
             close_copy(mut w, tab)
         }
         .Resolve { tab } => {
@@ -642,8 +674,8 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         }
         .Tx => w.status = move message
         .Commit => {
-            if failure is .Some(e) && app.answer_lost(e.sqlstate) {
-                w.status = "UNKNOWN whether the transaction was committed: check the data ($message)"
+            if unknown {
+                w.status = "${app.COMMIT_UNKNOWN} ($message)"
             } else if !results.is_empty() && results[0].tag == "ROLLBACK" {
                 w.status = "Nothing was committed: the transaction had failed"
             } else {
@@ -657,7 +689,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             w.server = if said.is_empty() { "?$job" } else { move said }
         }
         .Startup => {
-            if !message.is_empty() { w.status = "Startup SQL failed: $message" }
+            if !message.is_empty() { w.status = if unknown { "Startup SQL: ${app.COMMIT_UNKNOWN} ($message)" } else { "Startup SQL failed: $message" } }
         }
         .PaletteSearch => {
             if message.is_empty() && !results.is_empty() { app.palette_found(mut w, job, results[0]) }
@@ -770,6 +802,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
         .Connected { key, .. } => key
         .ConnectFailed { key, .. } => key
         .Lost { key, .. } => key
+        .Unstopped { key, .. } => key
         .Finished { key, .. } => key
         .Logged { entry } => {
             s.log.push(dbcore.LogEntry { at_ms: entry.at_ms, connection: entry.connection.clone(), origin: entry.origin.clone(), sql: entry.sql.clone(), ms: entry.ms, rows: entry.rows, sqlstate: entry.sqlstate.clone(), error: entry.error.clone(), redacted: entry.redacted })
@@ -836,11 +869,20 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             disconnect(mut s.ctx, mut s.windows[i])
             s.windows[i].conn_error = "Connection lost: $message"
         }
+        .Unstopped { why, .. } => {
+            if key.meta || !(s.windows[i].conn is .Connected) || !s.ctx.session_busy(key.window) { return }
+            let said = why.trim().replace("\n", " ")
+            let text = if said.is_empty() { "Stop was sent several times and the statement goes on. It may still be running on the server." } else { "Stop failed ($said). The statement may still be running on the server." }
+            s.windows[i].unstopped = .Some(app.Unstopped { text: move text })
+        }
         .Finished { job, results, tx, notices, ms, .. } => {
             let was_open = s.windows[i].in_transaction()
             let rolled_back = !key.meta && results.any({ r => r.tag == "ROLLBACK" })
             if !key.meta {
                 s.windows[i].tx = tx
+                // It ended after all, so there is nothing to give up.
+                s.windows[i].unstopped = .None
+                if s.windows[i].dialog is .GiveUp { s.windows[i].dialog = .Closed }
                 track_tx(mut s.ctx, mut s.windows[i])
             }
             let .Some(p) = take_pending(mut s.ctx, job) else { return }
@@ -848,7 +890,8 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             if key.meta && dbcore.first_error(results).is_none() && !s.ctx.pending.any({ p => p.win == key.window && p.meta }) { s.windows[i].meta_retried = false }
             // What a transaction showed may be gone with it (an apply reloads for itself).
             let stale = !key.meta && !(p.purpose is .Apply) && ((was_open && tx is .Idle) || rolled_back)
-            match move p { app.Pending { purpose, .. } => finished(mut s.ctx, mut s.windows[i], move purpose, job, move results, notices, ms) }
+            let unknown = !key.meta && app.commit_unknown(p, results)
+            match move p { app.Pending { purpose, .. } => finished(mut s.ctx, mut s.windows[i], move purpose, job, move results, notices, ms, unknown) }
             if stale { reload_tables(mut s.ctx, mut s.windows[i]) }
         }
         .Logged { .. } => {}
@@ -1721,6 +1764,11 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if app.form_account(s.windows[i].form) == account && s.windows[i].form.password.is_empty() { s.windows[i].form.password = move password }
         }
         .Disconnect => {
+            if s.windows[i].unstopped.is_some() {
+                // Neither Commit nor Roll back can be sent, so this is the way out.
+                if asks_to_give_up(s.ctx, s.windows[i]) { s.windows[i].dialog = .GiveUp } else { give_up(mut s.ctx, mut s.windows[i]) }
+                return
+            }
             if s.windows[i].unsaved() > 0 && !(s.windows[i].tx is .Idle) {
                 s.windows[i].status = "Commit or roll back the open transaction first"
                 return
@@ -2331,29 +2379,32 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
         } })
         .ToolDone { run, ok, output } => {
-            let note = if ok { "Finished" } else { "Failed" }
             if s.windows[i].tool is .Some(d) && d.run == run {
-                let program = d.program()
-                s.windows[i].tool = .None
-                let why = ""
-                for line in output.lines() { if why.is_empty() && !line.trim().is_empty() { why = ": ${line.trim()}" } }
-                s.windows[i].status = if ok { "$program finished" } else { "$program failed$why" }
+                let ending = app.tool_ending(d, ok, output)
+                let hidden = std.mem.replace(mut s.windows[i].tool, .None)
+                s.windows[i].status = ending.status.clone()
+                // What went wrong is kept, to be read when the dialog is opened again.
+                if !ok && move hidden is .Some(kept) {
+                    let d = move kept
+                    d.output = "${d.database}\n${ending.output}"
+                    d.running = false
+                    d.stopping = false
+                    s.windows[i].tool = .Some(move d)
+                    s.windows[i].status.push(". Open Dump or Restore again for all it said")
+                }
                 return
             }
+            let note = if ok { "Finished" } else { "Failed" }
             let dialog = std.mem.replace(mut s.windows[i].dialog, .Closed)
             match move dialog {
                 .Dump { dump } => {
                     let d = move dump
                     if d.run == run {
-                        if d.stopping && !ok {
-                            note = "Stopped"
-                            d.output = "${app.stopped_note(d)}\n$output"
-                        } else {
-                            d.output = "$note\n$output"
-                        }
+                        let ending = app.tool_ending(d, ok, output)
+                        note = ending.word.clone()
+                        d.output = ending.output.clone()
                         d.running = false
                         d.stopping = false
-                        if !ok { d.output.push(app.restrict_note(output)) }
                     }
                     s.windows[i].dialog = .Dump { dump: move d }
                 }
@@ -2549,6 +2600,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let dialog = std.mem.replace(mut s.windows[i].dialog, .Closed)
             match move dialog {
                 .Leave { quit } => confirmed_leave(mut s, i, quit, mut cmds)
+                .GiveUp => { if s.windows[i].unstopped.is_some() { give_up(mut s.ctx, mut s.windows[i]) } }
                 .DiscardTab { tab, close } => {
                     if s.windows[i].find_tab(tab) is .Some(t) {
                         if close {

@@ -32,6 +32,58 @@ priv struct Word {
     depth: u64
 }
 
+/// What a statement does to the transaction around it, by its own first words.
+@derive(Copy, Eq)
+pub enum TxKind {
+    /// Not transaction control.
+    Other
+    Begin
+    /// COMMIT, END, COMMIT PREPARED, PREPARE TRANSACTION: what it leaves behind stays.
+    Commit
+    Rollback
+    RollbackTo
+    /// SAVEPOINT and RELEASE.
+    Savepoint
+    /// DO and CALL, whose body may commit when no transaction is open around them.
+    Routine
+}
+
+@derive(Copy, Eq)
+pub struct TxControl {
+    pub kind: TxKind = .Other
+    /// Whether a transaction is open afterwards, when the statement decides that.
+    pub open: Option<bool> = .None
+}
+
+/// One entry for each statement, in order. Comments, letter case and the semicolon make
+/// no difference. This is the one place that says what is transaction control.
+pub fn tx_controls(sql: str) -> Vec<TxControl> { [tx_control(words) for words in statement_words(sql)] }
+
+/// Whether there is something in `controls`, and all of it only moves a transaction along.
+pub fn tx_only(controls: Vec<TxControl>) -> bool {
+    for c in controls { if c.kind == .Other || c.kind == .Routine { return false } }
+    !controls.is_empty()
+}
+
+priv fn tx_control(words: Vec<Word>) -> TxControl {
+    let first: view str = words[0].text
+    if first == "begin" || first == "start" { return TxControl { kind: .Begin, open: .Some(true) } }
+    if first == "savepoint" || first == "release" { return TxControl { kind: .Savepoint } }
+    if first == "do" || first == "call" { return TxControl { kind: .Routine, open: .Some(false) } }
+    if first == "prepare" && word_is(words, 1, "transaction") { return TxControl { kind: .Commit, open: .Some(false) } }
+    let commits = first == "commit" || first == "end"
+    if !commits && first != "rollback" && first != "abort" { return TxControl {} }
+    let kind: TxKind = if commits { .Commit } else { .Rollback }
+    // A prepared transaction is not the one that is open.
+    if word_is(words, 1, "prepared") { return TxControl { kind } }
+    for i in 1..words.len() {
+        if words[i].text == "to" { return TxControl { kind: .RollbackTo } }
+        // AND CHAIN opens the next one at once; AND NO CHAIN does not.
+        if words[i].text == "chain" && !word_is(words, i - 1, "no") { return TxControl { kind } }
+    }
+    TxControl { kind, open: .Some(false) }
+}
+
 /// Splits at top-level `;`. Semicolons inside parentheses (`CREATE RULE`) and inside
 /// `BEGIN ATOMIC .. END` routine bodies do not split. Comment-only and empty
 /// statements are dropped.

@@ -1,0 +1,235 @@
+/// Regressions for docs/reviews/2026-12-29-codex-sixth.md.
+namespace testkit
+
+priv fn r9_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    // A deferred trigger keeps the commit itself busy.
+    testkit.exec(db, """
+        create table item(id int primary key, name text);
+        create table slow(id int primary key);
+        create function wait() returns trigger language plpgsql as $$$$ begin perform pg_sleep(new.id); return null; end $$$$;
+        create constraint trigger wait after insert on slow deferrable initially deferred for each row execute function wait();
+        create function stubborn() returns int language plpgsql as $$$$ begin loop begin perform pg_sleep(60); exception when query_canceled then null; end; end loop; end $$$$;
+        """)
+}
+
+priv fn r9_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn r9_value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "NULL" }
+}
+
+priv fn r9_dialog(name: str) -> ui.Id { testkit.sheet().child("actions").child(name) }
+
+/// Types over the open query tab's text and runs all of it.
+priv fn r9_run(mut t: testkit.Harness, sql: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(app.editor_focus_id(t.active_tab()))
+    t.cmd('a')
+    t.type_text(sql)
+    t.key(.Enter, ui.Mods { cmd: true, shift: true })
+}
+
+/// Lets what was left running go on until `done`.
+priv fn r9_until(mut t: testkit.Harness, done: |testkit.Harness| -> bool) -> bool needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for _ in 0..1500 {
+        t.pump()
+        if done(t) { return true }
+        std.time.sleep(std.time.millis(10))
+    }
+    false
+}
+
+/// How many statements of that database are asleep, in a commit or in `stubborn`.
+priv fn r9_asleep(db: str) -> str needs { pq.Libpq } { r9_value("postgres", "select count(*)::text from pg_stat_activity where datname = '$db' and wait_event = 'PgSleep'") }
+
+test "[SAFE-02] Stop leaves a typed commit to finish, however it is written, and says so" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_commit")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_r9_commit")
+        t.cmd('t')
+        let n: u64 = 0
+        for typed in ["COMMIT;", "/* all; of it */ end -- now\n;", "commit work"] {
+            n += 1
+            r9_run(mut t, "begin; insert into item values ($n, 'mine'); delete from slow where id = 1; insert into slow values (1)")
+            t.hold = true
+            r9_run(mut t, typed)
+            assert r9_until(mut t, { _ => r9_asleep("dbx_r9_commit") == "1" })
+            t.cmd('.')
+            assert t.shows(app.COMMIT_SENT) && t.w.rect_of(testkit.banner("again")).is_none()
+            assert r9_until(mut t, { h => !h.s.app.windows[0].tabs[0].query.running })
+            t.hold = false
+            t.pump()
+            assert t.shows("COMMIT in") && !t.shows(app.COMMIT_SENT)
+            assert r9_value("dbx_r9_commit", "select count(*)::text from item") == "$n"
+        }
+        r9_drop("dbx_r9_commit")
+    }
+}
+
+test "[SAFE-02] a typed commit whose answer is lost is reported as unknown" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_lost")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_r9_lost")
+        t.cmd('t')
+        for typed in ["commit;", "insert into item values (9, 'x'); commit;"] {
+            r9_run(mut t, "begin; insert into slow values (30)")
+            t.hold = true
+            r9_run(mut t, typed)
+            assert r9_until(mut t, { _ => r9_asleep("dbx_r9_lost") == "1" })
+            testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_r9_lost' and wait_event = 'PgSleep'")
+            assert r9_until(mut t, { h => h.s.app.windows[0].conn is .Disconnected })
+            assert t.shows("UNKNOWN whether the transaction was committed") && !t.shows("ERROR")
+            t.hold = false
+            t.click(testkit.banner("reconnect"))
+        }
+        // One that had answered is not in doubt, nor is what failed with the server's word for it.
+        r9_run(mut t, "begin; insert into item values (1, 'x'); commit; select 1/0")
+        assert t.shows("ERROR [22012]") && t.shows("before the COMMIT in it was saved") && !t.s.app.windows[0].tabs[0].query.message.contains("UNKNOWN")
+        r9_drop("dbx_r9_lost")
+    }
+}
+
+test "[SAFE-02] disconnecting does not cancel a commit on its way, and says that its outcome is unknown" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_leave")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_r9_leave")
+        t.cmd('t')
+        r9_run(mut t, "begin; insert into slow values (2)")
+        t.hold = true
+        r9_run(mut t, "Commit;")
+        assert r9_until(mut t, { _ => r9_asleep("dbx_r9_leave") == "1" })
+        t.cmd('.')
+        t.click(testkit.banner("leave"))
+        assert t.shows("Disconnect before the commit has answered?") && t.s.app.windows[0].conn is .Connected
+        t.click(r9_dialog("discard"))
+        assert t.s.app.windows[0].conn is .Disconnected && t.shows("UNKNOWN whether the transaction was committed")
+        assert r9_until(mut t, { _ => r9_asleep("dbx_r9_leave") == "0" })
+        assert r9_until(mut t, { _ => r9_value("dbx_r9_leave", "select count(*)::text from slow") == "1" })
+        r9_drop("dbx_r9_leave")
+    }
+}
+
+test "[SQL-06] a statement that goes on after every Stop is said to, and can be left without losing a transaction unasked" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_stuck")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.host.driver.cancel_again_ms = 10
+        t.connect("dbx_r9_stuck")
+        t.cmd('t')
+        r9_run(mut t, "begin; insert into item values (1, 'mine')")
+        t.hold = true
+        r9_run(mut t, "select stubborn()")
+        assert r9_until(mut t, { _ => r9_asleep("dbx_r9_stuck") == "1" })
+        t.cmd('.')
+        assert r9_until(mut t, { h => h.shows("It may still be running on the server") })
+        // Nothing was closed, and Stop can be pressed again.
+        assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[0].in_transaction()
+        t.click(testkit.banner("again"))
+        assert r9_until(mut t, { h => h.shows("It may still be running on the server") })
+        t.click(testkit.banner("leave"))
+        assert t.shows("Disconnect and lose the transaction?")
+        t.click(r9_dialog("close"))
+        assert t.s.app.windows[0].conn is .Connected && t.w.rect_of(testkit.banner("leave")).is_some()
+        // The same from the keyboard, where Disconnect asks for a Commit or a Roll back otherwise.
+        t.run_command("disconnect")
+        t.click(r9_dialog("discard"))
+        assert t.s.app.windows[0].conn is .Disconnected && t.shows("may still be running on the server") && !t.shows("Stopped:")
+        t.hold = false
+        t.click(testkit.banner("reconnect"))
+        r9_run(mut t, "select 'back' || 'again' as word")
+        assert t.shows("backagain") && t.w.rect_of(testkit.banner("leave")).is_none()
+
+        // With no transaction open there is nothing to ask.
+        t.hold = true
+        r9_run(mut t, "select stubborn()")
+        assert r9_until(mut t, { _ => r9_asleep("dbx_r9_stuck") == "2" || r9_asleep("dbx_r9_stuck") == "1" })
+        t.cmd('.')
+        assert r9_until(mut t, { h => h.w.rect_of(testkit.banner("leave")).is_some() })
+        t.click(testkit.banner("leave"))
+        assert t.s.app.windows[0].conn is .Disconnected
+        r9_drop("dbx_r9_stuck")
+    }
+}
+
+test "[SQL-06] a statement that ends after all takes the warning and the question with it" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_ends")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_r9_ends")
+        t.cmd('t')
+        r9_run(mut t, "begin; insert into item values (1, 'mine')")
+        // As when the network lets no request through.
+        t.host.driver.cancel_delay_ms = -1
+        t.hold = true
+        r9_run(mut t, "select pg_sleep(3)")
+        t.cmd('.')
+        assert r9_until(mut t, { h => h.shows("Stop failed (") })
+        t.click(testkit.banner("leave"))
+        assert t.shows("Disconnect and lose the transaction?")
+        assert r9_until(mut t, { h => !h.shows("Disconnect and lose the transaction?") })
+        assert t.w.rect_of(testkit.banner("leave")).is_none() && t.s.app.windows[0].in_transaction()
+        t.hold = false
+        r9_run(mut t, "commit")
+        assert r9_value("dbx_r9_ends", "select count(*)::text from item") == "1"
+        r9_drop("dbx_r9_ends")
+    }
+}
+
+test "[IO-05] a restore stopped and hidden keeps what it says of the data" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_hidden")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/part.sql", "rollback;\ninsert into item values (7, 'kept');\ncommit;\nselect pg_sleep(120);\n")?
+        std.sys.write_text("$root/none.sql", "insert into item values (8, 'gone');\nselect pg_sleep(120);\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_r9_hidden")
+        for file in ["part", "none"] {
+            let warning = if file == "part" { "PART OF THE FILE WAS SAVED" } else { "unless this came at the very end" }
+            t.run_command("restore a dump")
+            t.fill(testkit.sheet().child("path"), "$root/$file.sql")
+            t.hold = true
+            t.click(r9_dialog("run"))
+            assert r9_until(mut t, { _ => r9_asleep("dbx_r9_hidden") == "1" })
+            t.click(r9_dialog("stop"))
+            t.click(r9_dialog("close"))
+            assert t.s.app.windows[0].dialog is .Closed && !t.shows(warning)
+            assert r9_until(mut t, { h => h.s.app.windows[0].status.contains(warning) })
+            t.hold = false
+            // The bar says something else by now; the dialog still knows.
+            t.s.app.windows[0].status = ""
+            t.run_command("restore a dump")
+            assert t.shows(warning) && t.shows("Stopped.") && t.shows("Database dbx_r9_hidden on")
+            t.click(r9_dialog("close"))
+        }
+        // Read once, it makes way for a new one.
+        t.run_command("restore a dump")
+        assert !t.shows("Stopped.")
+        assert r9_value("dbx_r9_hidden", "select string_agg(id::text, ',') from item") == "7"
+        r9_drop("dbx_r9_hidden")
+    }
+}
