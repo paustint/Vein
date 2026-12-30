@@ -140,7 +140,7 @@ priv fn note(tab: app.Tab, l: app.Look, mut v: ui.View<app.Act>) {
         v.row("note", ui.Box { h: .Hug, min_h: 32.0, gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 7.0) }) { mut v =>
             theme.icon(mut v, "icon", .Lock, theme.ACCENT_TEXT, 14.0)
             v.row("words", ui.Box { h: .Hug }) { mut v => v.text("t", "Waiting for a lock on ${t.rel.name} held by $who", l.text) }
-            v.button_box("stop", "Stop waiting", .Hug, .Fixed(24.0), l.outline, .Cancel)
+            v.button_box("stop", "Stop waiting", .Hug, .Fixed(24.0), l.outline, .StopWaiting { tab: tab.id, wait: t.lock_no })
         }
         return
     }

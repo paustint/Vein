@@ -29,6 +29,9 @@ priv struct Job {
     silent: bool = false
     /// Cancelled while its guard was being taken: the statement is not to be sent.
     cancelled: bool = false
+    /// Stop was asked for. An import holds on to that, whatever becomes of the request to
+    /// cancel: it never tells the server that the file was all.
+    stopped: bool = false
 }
 
 priv const GUARD: str = "savepoint dbx_read"
@@ -167,7 +170,10 @@ priv fn has_nul(statement: dbcore.Statement) -> bool {
 priv fn send_statement(mut conn: pq.Conn, statement: dbcore.Statement) -> bool needs { pq.Libpq } {
     let sent = match statement.params {
         .Some(p) => conn.send_params(statement.sql, p.clone(), statement.export.is_some())
-        .None => conn.send(statement.sql, statement.row_cap)
+        .None => {
+            let whole = match statement.import { .Some(from) => if from.before.is_empty() { "" } else { "${from.before};\n${statement.sql};\n${from.after}" }, .None => "" }
+            conn.send(if whole.is_empty() { statement.sql } else { whole }, statement.row_cap)
+        }
     }
     conn.feeds = sent && statement.import.is_some()
     sent
@@ -234,7 +240,7 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
             let r = no_reader()
             let refused = open_reader(from, mut r)
             if !refused.is_empty() {
-                unsent(l.key, job.job, refused, "58030", tx, mut events)
+                unsent(l.key, job.job, refused, runtime.FILE_FAILED, tx, mut events)
                 continue
             }
             job.reader = .Some(move r)
@@ -262,6 +268,7 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
             return
         }
         discard_writer(mut job.writer)
+        drop_reader(mut job)
         unsent(l.key, job.job, l.conn.last_error(), if alive { "08006" } else { "08003" }, .Unknown, mut events)
     }
 }
@@ -323,6 +330,7 @@ priv fn stop_current(mut l: Link, delay_ms: i32) needs { pq.Libpq } {
     let job = move running
     // Asked again, it is told again.
     l.told = false
+    job.stopped = true
     if job.phase == 1 {
         // A guard is never interrupted: its failure would abort the transaction.
         job.cancelled = true
@@ -354,6 +362,7 @@ priv fn Driver.close_link(mut d: runtime.Driver, key: dbcore.ConnKey) needs { pq
                 if move current is .Some(job) {
                     let job = move job
                     discard_writer(mut job.writer)
+                    drop_reader(mut job)
                 }
                 conn.close()
             }
@@ -521,6 +530,13 @@ priv fn drain_export(mut l: Link) -> bool needs { pq.Libpq, std.sys.Fs } {
     exporting
 }
 
+priv fn drop_reader(mut job: Job) needs { std.sys.Fs } {
+    if std.mem.replace(mut job.reader, .None) is .Some(was) {
+        let r = move was
+        close_reader(mut r)
+    }
+}
+
 /// Gives the server the next of the file's rows; false when it can take no more for now.
 priv fn feed_copy(mut l: Link, mut events: Vec<dbcore.Event>) -> bool needs { pq.Libpq, std.sys.Fs } {
     let .Some(running) = std.mem.replace(mut l.current, .None) else { return false }
@@ -530,30 +546,32 @@ priv fn feed_copy(mut l: Link, mut events: Vec<dbcore.Event>) -> bool needs { pq
         let r = move was
         let began = std.perf.now_ns()
         // The server does not look for a cancel while it waits for rows.
-        if l.stopping { went_on = l.conn.end_copy("stopped") }
-        else if !r.failed.is_empty() { went_on = l.conn.end_copy(r.failed) }
+        if job.stopped { went_on = l.conn.end_copy("stopped") }
         else {
             loop {
-                if r.out.is_empty() {
-                    if r.ended {
-                        r.closed = true
+                if r.failed.is_empty() && r.out.is_empty() {
+                    if !r.ended { fill(mut r) }
+                    else if still_same(mut r) {
                         went_on = l.conn.end_copy()
+                        // Not taken yet, and it may still be stopped.
+                        r.closed = went_on
                         break
                     }
-                    fill(from, mut r)
-                    if !r.failed.is_empty() {
-                        went_on = l.conn.end_copy(r.failed)
-                        break
-                    }
-                    if r.out.is_empty() { continue }
                 }
-                let step = l.conn.put_copy(r.out.view_of())
-                if step == .Taken { r.out.clear() }
-                else if step == .Answered {
-                    // Its error comes before this one.
-                    went_on = l.conn.end_copy("the server stopped reading")
+                if !r.failed.is_empty() {
+                    went_on = l.conn.end_copy(r.failed)
                     break
-                } else { break }
+                }
+                if !r.out.is_empty() {
+                    let step = l.conn.put_copy(r.out.view_of())
+                    if step == .Taken { r.out.clear() }
+                    else if step == .Answered {
+                        // Its error comes before this one.
+                        went_on = l.conn.end_copy("the server stopped reading")
+                        break
+                    } else { break }
+                }
+                // Also after a piece that completed no record: there may be many of them.
                 if elapsed_ms(began) >= SLICE_MS { break }
             }
         }
@@ -562,9 +580,9 @@ priv fn feed_copy(mut l: Link, mut events: Vec<dbcore.Event>) -> bool needs { pq
             l.conn.copy_mode = 0
             went_on = true
         }
-        if elapsed_ms(r.told_ns) >= TOLD_MS {
+        if r.closed || elapsed_ms(r.told_ns) >= TOLD_MS {
             r.told_ns = std.perf.now_ns()
-            events.push(dbcore.Event.Progress { key: l.key, job: job.job, done: r.at, total: r.size })
+            events.push(dbcore.Event.Progress { key: l.key, job: job.job, done: r.at, total: r.size, sent: if r.closed && r.stream is .Some(all) { .Some(all.rows) } else { .None } })
         }
         job.reader = .Some(move r)
     }
@@ -634,18 +652,26 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
         }
     }
     if job.reader is .Some(r) && job.statement.import is .Some(from) && (job.phase == 0 || job.phase == 2) {
+        // What was sent around it is not told: it is one statement that failed or did not.
+        let answer = dbcore.ResultSet {}
         for n in 0..results.len() {
-            if std.mem.replace(mut results[n].error, .None) is .Some(was) {
-                let e = move was
-                // The server only repeats why it was given up; and that a statement was
-                // stopped is said the same way however it came about.
-                if !r.failed.is_empty() && e.sqlstate == "57014" { e = dbcore.PgError { message: r.failed.clone(), sqlstate: "22P04" } }
-                // Whatever arrived of it, the server never heard that it was all.
-                else if e.sqlstate.starts_with("08") && !r.closed { e = dbcore.PgError { message: "The connection was lost before all of the file was sent: ${e.message.trim()}", sqlstate: "08003" } }
-                else if e.sqlstate != "57014" { e.message = locate(r, from, e) }
-                results[n].error = .Some(move e)
-            }
+            let failed = results[n].error.is_some()
+            if failed || results[n].tag.starts_with("COPY") { answer = std.mem.replace(mut results[n], dbcore.ResultSet {}) }
+            if failed { break }
         }
+        if std.mem.replace(mut answer.error, .None) is .Some(was) {
+            let e = move was
+            let gone = e.sqlstate.starts_with("08") || e.sqlstate.starts_with("57P") || (e.sqlstate.is_empty() && !d.links[i].conn.is_ok())
+            // The server only repeats why it was given up; and that a statement was
+            // stopped is said the same way however it came about.
+            if !r.failed.is_empty() && e.sqlstate == "57014" { e = dbcore.PgError { message: r.failed.clone(), sqlstate: r.code.clone() } }
+            // Whatever arrived of it, the server never heard that it was all.
+            else if gone && !r.closed { e = dbcore.PgError { message: "The connection was lost before all of the file was sent: ${e.message.trim()}", sqlstate: "08003" } }
+            else if e.sqlstate != "57014" { e.message = locate(r, from, e) }
+            answer.error = .Some(move e)
+        }
+        results = []
+        results.push(move answer)
     }
     if last {
         if job.phase == 1 { results = [dbcore.ResultSet { error: .Some(dbcore.PgError { message: "Cancelled before it ran", sqlstate: "57014" }) }] }
@@ -656,6 +682,7 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
     }
     // A statement that never ran, its guard having failed, leaves no file behind.
     discard_writer(mut job.writer)
+    drop_reader(mut job)
     if job.silent {
         let tx = d.links[i].conn.tx_state()
         for gone in std.mem.replace(mut d.links[i].dropped, []) { unsent(d.links[i].key, gone.job, "Cancelled before it ran", "57014", tx, mut events) }

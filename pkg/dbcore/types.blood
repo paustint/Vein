@@ -77,9 +77,8 @@ pub struct ImportFrom {
     pub path: str
     /// What it is called where its lines are named.
     pub name: str
-    /// Its size and when it was last changed, as it was previewed; 0 when that is not known.
-    pub size: u64 = 0
-    pub modified: i64 = 0
+    /// Which file it was when it was previewed (`runtime.file_mark`); empty for any.
+    pub mark: str = ""
     pub delimiter: u8
     pub header: bool
     pub null_text: Option<str>
@@ -87,6 +86,11 @@ pub struct ImportFrom {
     /// Fields of a record, and which of them go to the statement's columns.
     pub width: u64
     pub picks: Vec<u64>
+    /// What the header said; empty when there is none, or it does not matter.
+    pub names: Vec<str> = []
+    /// Sent before and after the COPY in the same message, so that all of it is saved or none.
+    pub before: str = ""
+    pub after: str = ""
 }
 
 @derive(Copy, Eq, Show)
@@ -147,7 +151,9 @@ pub enum Event {
     Unstopped { key: dbcore.ConnKey, job: u64, why: str }
     Finished { key: dbcore.ConnKey, job: u64, results: Vec<dbcore.ResultSet>, tx: dbcore.TxState, notices: str, ms: u64 }
     /// How much of the file it is fed from has been sent.
-    Progress { key: dbcore.ConnKey, job: u64, done: u64, total: u64 }
+    /// `sent` is how many rows it had, once the server was told that this was all: from then on
+    /// it may have saved them.
+    Progress { key: dbcore.ConnKey, job: u64, done: u64, total: u64, sent: Option<u64> = .None }
     Logged { entry: dbcore.LogEntry }
 }
 

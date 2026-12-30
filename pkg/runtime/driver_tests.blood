@@ -648,7 +648,7 @@ test "[CONN-07] A2 a session that ends while nothing runs is noticed from its so
 }
 
 priv fn copy_run(job: u64, sql: str, path: str) -> dbcore.Command {
-    let from = dbcore.ImportFrom { path: path.clone(), name: "in.csv", size: 0, delimiter: ',', header: true, null_text: .Some(""), quoted_null: false, width: 2, picks: [0, 1] }
+    let from = dbcore.ImportFrom { path: path.clone(), name: "in.csv", delimiter: ',', header: true, null_text: .Some(""), quoted_null: false, width: 2, picks: [0, 1] }
     dbcore.Command.Run { key: key(1), job, origin: .User, statement: dbcore.Statement { sql: sql.clone(), import: .Some(move from), keep_tx: true } }
 }
 

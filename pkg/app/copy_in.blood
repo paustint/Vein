@@ -18,6 +18,57 @@ pub fn file_size(n: u64) -> str {
     "${n / 1000000000}.${n / 100000000 % 10} GB"
 }
 
+/// The table a file was previewed for, as it was then: the server, the table's oid, and what
+/// each of its columns is.
+pub struct Aim {
+    pub server: str = ""
+    pub oid: str = ""
+    pub columns: Vec<app.AimColumn> = []
+}
+
+pub struct AimColumn {
+    pub name: str
+    pub attnum: str
+    pub type_id: str
+}
+
+pub fn aim_at(w: app.Win, i: u64) -> app.Aim {
+    let t = w.tabs[i].table
+    let .Some(m) = t.meta else { return app.Aim {} }
+    app.Aim { server: w.server.clone(), oid: t.rel.oid.clone(), columns: [app.AimColumn { name: c.name.clone(), attnum: c.attnum.clone(), type_id: c.type_id.clone() } for c in m.columns] }
+}
+
+/// SQLSTATE of an import that found another table, or other columns, than were previewed.
+pub const ELSEWHERE: str = "VN001"
+
+pub const COPY_UNKNOWN: str = "UNKNOWN whether the rows of the file were imported: check the table before importing it again"
+
+priv fn refuses(text: str) -> str { "raise exception using errcode = '${app.ELSEWHERE}', message = ${dollar(text)};" }
+
+/// What is sent around the COPY, in one transaction with it. The first block holds the table
+/// and spares the sending; the second counts, since only then is it certain which table the
+/// COPY's name meant and that nobody can alter that one any more.
+priv fn checks(rel: model.Relation, p: app.ImportPlan) -> (str, str) {
+    let name = model.relation_name(rel)
+    let lines: Vec<str> = []
+    let moved = refuses("${rel.name} was renamed, dropped or replaced since the file was previewed. Preview it again")
+    lines.push("if pg_catalog.to_regclass(${dollar(name)})::pg_catalog.oid is distinct from ${p.aim.oid}::pg_catalog.oid then $moved end if;")
+    for c in p.aim.columns {
+        if !p.mapping.contains(c.name) { continue }
+        let changed = refuses("column ${c.name} of ${rel.name} was renamed, dropped or changed since the file was previewed. Preview it again")
+        // The name as it is now, whatever the transaction's snapshot can see. The type can
+        // only be read through that, so an old snapshot is not asked about it.
+        lines.push("if (pg_catalog.pg_identify_object_as_address('pg_catalog.pg_class'::pg_catalog.regclass, ${p.aim.oid}::pg_catalog.oid, ${c.attnum})).object_names[3] is distinct from ${dollar(c.name)} then $changed end if;")
+        if !c.type_id.is_empty() { lines.push("if pg_catalog.current_setting('transaction_isolation') in ('read committed', 'read uncommitted') and not exists (select from pg_catalog.pg_attribute where attrelid = ${p.aim.oid}::pg_catalog.oid and attnum = ${c.attnum} and atttypid::text || '/' || atttypmod::text = '${c.type_id}') then $changed end if;") }
+    }
+    let same = std.text.join(lines, "\n  ")
+    // Whoever may insert only into some columns may not lock, but may copy.
+    let hold = "begin\n    execute ${dollar("LOCK TABLE ONLY $name IN ROW EXCLUSIVE MODE")};\n  exception when insufficient_privilege or undefined_table or invalid_schema_name or wrong_object_type then null;\n  end;"
+    // Behind a pooler each transaction may reach a different server.
+    let here = if p.aim.server.is_empty() || p.aim.server.starts_with("?") { "" } else { "if ($IDENTITY_SQL) is distinct from ${dollar(p.aim.server)} then ${refuses("this is another server or database than the file was previewed for. Preview it again")} end if;" }
+    ("DO ${dollar("\nbegin\n  $here\n  $hold\n  $same\nend\n")}", "DO ${dollar("\nbegin\n  $same\nend\n")}")
+}
+
 /// The statement and what it is fed with.
 priv fn copy_statement(rel: model.Relation, p: app.ImportPlan) -> dbcore.Statement {
     let names: Vec<str> = []
@@ -28,17 +79,20 @@ priv fn copy_statement(rel: model.Relation, p: app.ImportPlan) -> dbcore.Stateme
         picks.push(c)
     }
     let sql = "copy ${model.relation_name(rel)} (${std.text.join(names, ", ")}) from stdin"
+    let (before, after) = checks(rel, p)
     let from = dbcore.ImportFrom {
         path: p.path.clone()
         name: app.file_title(p.path)
-        size: p.size
-        modified: p.modified
+        mark: p.mark.clone()
         delimiter: p.separator()
         header: p.header
         null_text: if p.null_rule is .Never { .None } else { .Some(p.null_text.clone()) }
         quoted_null: p.null_rule is .Quoted
         width: p.columns.len()
         picks: move picks
+        names: if p.header { [c.clone() for c in p.columns] } else { [] }
+        before: move before
+        after: move after
     }
     // Inside an open transaction a failure takes back its own rows and nothing else.
     dbcore.Statement { sql: move sql, import: .Some(move from), keep_tx: true }
@@ -53,6 +107,7 @@ pub fn start_copy(mut x: app.Ctx, mut w: app.Win) {
         else if w.locked() { "This connection is read-only" }
         else if w.apply.is_some() { "Wait for the changes being applied" }
         else if !w.tabs[t].table.staged.is_empty() { "Apply or discard the staged changes of the table first" }
+        else if !app.is_oid(p.aim.oid) || p.aim.server != w.server { "The table was still being read when the file was previewed. Preview it again" }
         else { app.import_refusal(w.tabs[t].table, p) ?? "" }
     if p.run.is_some() {}
     else if !refusal.is_empty() { p.note = move refusal }
@@ -87,7 +142,13 @@ priv fn change_run(mut w: app.Win, body: |mut app.CopyRun| -> ()) {
     w.import_plan = .Some(move p)
 }
 
-pub fn copy_went_on(mut w: app.Win, job: u64, done: u64, total: u64) {
+pub fn copy_went_on(mut x: app.Ctx, mut w: app.Win, job: u64, done: u64, total: u64, sent: Option<u64>) {
+    // Kept with the job, not the dialog: it counts when the connection is lost.
+    if sent.is_some() {
+        for k in 0..x.pending.len() {
+            if x.pending[k].job == job && x.pending[k].purpose is .CopyIn { tab, .. } { x.pending[k].purpose = .CopyIn { tab, sent } }
+        }
+    }
     if w.copying() == job && job != 0 { change_run(mut w, { mut r => {
         r.done = done
         r.total = total
@@ -98,37 +159,45 @@ pub fn copy_stops(mut w: app.Win) { change_run(mut w, { mut r => r.stopping = tr
 
 /// The server's answer. The dialog stays with the reason when nothing was imported, so that
 /// the file can be mended and tried again.
-pub fn copy_done(mut x: app.Ctx, mut w: app.Win, tab: u64, job: u64, results: Vec<dbcore.ResultSet>, unknown: str) {
+pub fn copy_done(mut x: app.Ctx, mut w: app.Win, tab: u64, job: u64, results: Vec<dbcore.ResultSet>, unknown: bool, sent: Option<u64>) {
     let mine = w.copying() == job
     let failure = dbcore.first_error(results)
     if failure is .Some(e) {
-        let stopped = e.sqlstate == "57014"
+        // A time limit of the server's, or somebody else, stops it with the same code.
+        let asked = mine && w.import_plan is .Some(p) && p.run is .Some(r) && r.stopping
         let more = if e.detail.is_empty() { "" } else { " (${grid.display_text(e.detail, 200)})" }
-        let said = if !unknown.is_empty() { "$unknown (${e.message})" } else if stopped { "Stopped: nothing was imported" } else { "Nothing was imported. ${e.message}$more" }
+        let said = if unknown { "${app.COPY_UNKNOWN} (${e.message})" } else if asked && e.sqlstate == "57014" { "Stopped: nothing was imported" } else { "Nothing was imported. ${e.message}$more" }
+        let elsewhere = e.sqlstate == app.ELSEWHERE
         if mine && std.mem.replace(mut w.import_plan, .None) is .Some(plan) {
             let p = move plan
             // The dialog goes with the connection.
-            if e.sqlstate.starts_with("08") { w.status = said.clone() }
-            // Another file than was shown has to be looked at again.
-            if e.sqlstate == "58030" { w.dialog = .Import { tab: p.tab, path: p.path.clone(), error: said.clone() } }
+            if unknown || e.sqlstate.starts_with("08") { w.status = said.clone() }
+            // Another file, or another table, than was shown has to be looked at again.
+            if e.sqlstate == "58030" || elsewhere { w.dialog = .Import { tab: p.tab, path: p.path.clone(), error: said.clone() } }
             else {
                 p.run = .None
                 p.note = said.clone()
                 w.import_plan = .Some(move p)
             }
         } else { w.status = said.clone() }
+        if elsewhere && w.find_tab(tab) is .Some(i) { read_again(mut x, mut w, i) }
         return
     }
     let n: i64 = 0
     for r in results { n += r.affected }
     let count = std.num.max(n, 0).to_u64()
+    let given: Vec<str> = []
     if mine {
+        if w.import_plan is .Some(p) && w.find_tab(tab) is .Some(i) && w.tabs[i].table.meta is .Some(m) { given = model.past_sequences(m, p.mapping) }
         w.import_plan = .None
         w.dialog = .Closed
     }
     let .Some(i) = w.find_tab(tab) else { return }
     let rows = if count == 1 { "1 row" } else { "${app.grouped(count)} rows" }
-    w.status = "$rows imported into ${w.tabs[i].table.rel.name}${if w.tx is .Idle { "" } else { ". Commit to keep them" }}"
+    let status = "$rows imported into ${w.tabs[i].table.rel.name}${if w.tx is .Idle { "" } else { ". Commit to keep them" }}"
+    if sent is .Some(all) && all > count { status.push(". The file has ${app.grouped(all)}: a trigger of the table left out the others") }
+    if !given.is_empty() && count > 0 { status.push(". They were given values of ${std.text.join(given, ", ")}: the sequence behind it was not moved past them") }
+    w.status = move status
     w.tabs[i].table.forget_count()
     app.load_page(mut x, mut w, i)
 }

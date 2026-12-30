@@ -148,7 +148,7 @@ pub fn values_menu(w: app.Win, i: u64, row: u64, col: u64, page: u64) -> Vec<app
     out.push(app.Entry { key: "line", line: true })
     if !t.data.is_required(col) {
         let on = t.data.value(row, col) is .None && !t.data.by_default(row, col)
-        out.push(app.Entry { key: "null", label: "NULL", icon: if on { .Check } else { .Ban }, act: .RowDo { tab, row, col: .Some(col), page, what: .Null } })
+        out.push(app.Entry { key: "null", label: "NULL", icon: if on { .Check } else { .Ban }, act: .CellPickNull { tab, row, col, page } })
     }
     out.push(app.Entry { key: "type", label: "Type a value", icon: .Pencil, act: .CellType { tab, row, col, page } })
     out
@@ -173,6 +173,13 @@ pub fn light_value(mut w: app.Win) {
         m.sub_at = found.1.clone()
         w.context = .Some(move m)
     }
+}
+
+/// Stages NULL for one cell. The row menu's own entry is the one for all that are selected.
+pub fn pick_null(mut w: app.Win, tab: u64, row: u64, col: u64, page: u64) {
+    let .Some(i) = w.find_tab(tab) else { return }
+    if page != w.tabs[i].table.loaded || !may_set(w, i, row, col) || w.tabs[i].table.data.is_required(col) { return }
+    app.stage_nulls(mut w.tabs[i].table, [row], [col])
 }
 
 /// Stages a picked value.

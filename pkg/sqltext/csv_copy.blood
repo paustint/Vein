@@ -8,7 +8,14 @@ pub struct CopyOptions {
     pub width: u64
     /// Which of them are sent, in the order of the statement's columns.
     pub picks: Vec<u64>
+    /// What the header has to say; empty when anything will do.
+    pub names: Vec<str> = []
+    /// Bytes one record may have: it is held whole, and a quote that is never closed makes
+    /// one of all that follows it.
+    pub longest: u64 = RECORD_MAX
 }
+
+pub const RECORD_MAX: u64 = 64000000
 
 @derive(Copy, Eq)
 priv enum CsvAt {
@@ -36,6 +43,8 @@ pub struct CopyStream {
     priv returned: bool = false
     priv headed: bool = false
     priv begun: bool = false
+    /// Bytes of the record so far.
+    priv held: u64 = 0
     /// Records sent so far.
     pub rows: u64 = 0
     /// Where the distance between a record's number and its line changes.
@@ -66,6 +75,8 @@ pub fn CopyStream.feed(mut s: CopyStream, piece: [u8], mut out: std.bytes.Bytes)
     while i < piece.len() {
         let c = piece[i]
         i += 1
+        s.held += 1
+        if s.held > s.options.longest { fail CsvError { line: s.record_line, fault: .TooLong } }
         let after_return = s.returned
         s.returned = c == '\r'
         match s.at {
@@ -135,12 +146,30 @@ priv fn CopyStream.end_record(mut s: CopyStream, mut out: std.bytes.Bytes) fails
         if s.wide {
             let _ = std.bytes.to_str(s.text.view_of()) catch { std.Malformed { .. } => fail CsvError { line, fault: .NotUtf8 } }
         }
-        if heads { s.headed = true } else { s.send(line, mut out) }
+        if heads {
+            if !s.options.names.is_empty() && !s.is_header() { fail CsvError { line, fault: .OtherHeader } }
+            s.headed = true
+        } else { s.send(line, mut out) }
     }
     s.text.clear()
     s.ends.clear()
     s.marks.clear()
     s.wide = false
+    s.held = 0
+}
+
+/// Whether the record just read names the columns that were expected, in their order.
+priv fn CopyStream.is_header(s: CopyStream) -> bool {
+    if s.options.names.len() != s.ends.len() { return false }
+    let bytes = s.text.view_of()
+    let from: u64 = 0
+    for f in 0..s.ends.len() {
+        let name = s.options.names[f].clone()
+        if name.len() != s.ends[f] - from { return false }
+        for i in 0..name.len() { if bytes[from + i] != name.byte(i) { return false } }
+        from = s.ends[f]
+    }
+    true
 }
 
 priv fn CopyStream.send(mut s: CopyStream, line: u64, mut out: std.bytes.Bytes) {
@@ -198,6 +227,8 @@ pub fn CsvError.words(e: CsvError) -> str {
         .BareQuote => "a quote inside a field that is not quoted"
         .FieldCount { expected, got } => "$got fields where $expected are expected"
         .NotUtf8 => "the text is not UTF-8"
+        .TooLong => "the record that begins here is longer than ${RECORD_MAX / 1000000} MB. A quote may not be closed"
+        .OtherHeader => "the columns are not those that were previewed"
     }
     "Invalid CSV at line ${e.line}: $what"
 }

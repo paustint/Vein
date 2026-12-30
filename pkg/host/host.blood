@@ -22,7 +22,7 @@ pub struct Host {
     priv copies: Vec<Rename> = []
     /// Searches for a program still running.
     priv finds: Vec<Find> = []
-    priv tunnels: Vec<host.Tunnel> = []
+    pub tunnels: Vec<host.Tunnel> = []
     /// Set for a run that must leave the last session as it is.
     pub keep_session: bool = false
     /// A CSV file larger than this is not staged but copied into the table (IO-07).
@@ -127,9 +127,9 @@ priv fn read(path: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// Its length, and when it was last changed.
-priv fn size_of(path: str) -> (u64, i64) needs { std.sys.Fs } {
+priv fn size_of(path: str) -> (u64, str) needs { std.sys.Fs } {
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
-    match found { .Some(st) => if st.kind is .File { (st.len, st.modified.ns) } else { (0, 0) }, .None => (0, 0) }
+    match found { .Some(st) => if st.kind is .File { (st.len, runtime.file_mark(st)) } else { (0, "") }, .None => (0, "") }
 }
 
 priv const HEAD: u64 = 262144
@@ -598,15 +598,16 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
         }
         .ReadImport { win, tab, path, run } => {
             let at = expand(h, path)
-            let (size, modified) = size_of(at)
+            // Before it is read: what changes after this is noticed when it is imported.
+            let (size, mark) = size_of(at)
             // JSON has no beginning that could be read by itself.
             if size > h.large_import && !std.text.ascii_lower_str(path.clone()).ends_with(".json") {
                 let head = read_head(at)
-                out.push(app.Msg { win, act: if head.is_empty() { .ImportFailed { run, reason: "Could not read the start of $path as lines of UTF-8 text" } } else { .ImportLoaded { tab, run, text: move head, size, modified, partial: true } } })
+                out.push(app.Msg { win, act: if head.is_empty() { .ImportFailed { run, reason: "Could not read the start of $path as lines of UTF-8 text" } } else { .ImportLoaded { tab, run, text: move head, size, mark: mark.clone(), partial: true } } })
                 return
             }
             match read(at) {
-                .Some(text) => out.push(app.Msg { win, act: .ImportLoaded { tab, run, text: text.clone(), size, modified } })
+                .Some(text) => out.push(app.Msg { win, act: .ImportLoaded { tab, run, text: text.clone(), size, mark: mark.clone() } })
                 .None => out.push(app.Msg { win, act: .ImportFailed { run, reason: "Could not read $path as UTF-8 text" } })
             }
         }
@@ -642,10 +643,11 @@ priv fn deliver(move events: Vec<dbcore.Event>, mut out: Vec<app.Msg>) {
 /// Collects whatever the database has sent, without blocking.
 pub fn Host.tick(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     collect_tools(mut h, mut out)
-    watch_tunnels(mut h, mut out)
     let events: Vec<dbcore.Event> = []
     h.driver.tick(mut events)
     deliver(move events, mut out)
+    // After what the server said: once a tunnel is lost nothing more is heard of it.
+    watch_tunnels(mut h, mut out)
 }
 
 /// Blocks until the database is idle. For tests and tools.
@@ -680,7 +682,7 @@ priv fn expand_export(h: host.Host, move command: dbcore.Command) -> dbcore.Comm
                 s.export = .Some(move next)
             }
             if s.import is .Some(from) {
-                let next = dbcore.ImportFrom { path: follow(expand(h, from.path)), name: from.name.clone(), size: from.size, modified: from.modified, delimiter: from.delimiter, header: from.header, null_text: from.null_text.clone(), quoted_null: from.quoted_null, width: from.width, picks: from.picks.clone() }
+                let next = dbcore.ImportFrom { path: follow(expand(h, from.path)), name: from.name.clone(), mark: from.mark.clone(), delimiter: from.delimiter, header: from.header, null_text: from.null_text.clone(), quoted_null: from.quoted_null, width: from.width, picks: from.picks.clone(), names: [n.clone() for n in from.names], before: from.before.clone(), after: from.after.clone() }
                 s.import = .Some(move next)
             }
             .Run { key, job, origin, statement: move s }

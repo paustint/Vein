@@ -516,6 +516,7 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
     for p in x.pending {
         if p.win != w.id || p.meta { continue }
         if first && (p.purpose is .Query { .. } | .Commit | .Startup | .Ddl { .. }) { doubt = p.doubt() }
+        if doubt.is_empty() && p.purpose is .CopyIn { sent: all, .. } { doubt = if first && all.is_some() && !p.doubt().is_empty() { app.COPY_UNKNOWN.clone() } else { "Nothing was imported" } }
         if first && p.purpose is .Query { tab } { sent = tab }
         first = false
     }
@@ -910,7 +911,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             let done = app.Ddl { op, schema: schema.clone(), table: table.clone(), name: name.clone(), kind: kind.clone(), oid: oid.clone() }
             app.ddl_done(mut x, mut w, done, job, message, unknown, notices)
         }
-        .CopyIn { tab } => app.copy_done(mut x, mut w, tab, job, results, unknown)
+        .CopyIn { tab, sent } => app.copy_done(mut x, mut w, tab, job, results, !unknown.is_empty(), sent)
         .Tx => w.status = move message
         .Commit => {
             if !unknown.is_empty() {
@@ -1432,7 +1433,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             // The lists are read on another connection, which sees what is saved.
             if !key.meta && s.windows[i].catalog_changed && tx is .Idle { refresh_catalog(mut s.ctx, mut s.windows[i]) }
         }
-        .Progress { job, done, total, .. } => app.copy_went_on(mut s.windows[i], job, done, total)
+        .Progress { job, done, total, sent, .. } => app.copy_went_on(mut s.ctx, mut s.windows[i], job, done, total, sent)
         .Logged { .. } => {}
     }
 }
@@ -2514,6 +2515,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             focus_active(s.windows[i], mut cmds)
         }
         .CellSet { tab, row, col, page, value, one } => app.set_cell(mut s.windows[i], tab, row, col, page, value, one)
+        .CellPickNull { tab, row, col, page } => app.pick_null(mut s.windows[i], tab, row, col, page)
         .CellType { tab, row, col, page } => {
             let .Some(t) = s.windows[i].find_tab(tab) else { return }
             if page != s.windows[i].tabs[t].table.loaded { return }
@@ -3016,12 +3018,13 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             s.windows[i].import_plan = .Some(move p)
         }
         .Export { format } => export(mut s.ctx, mut s.windows[i], format)
-        .ImportLoaded { tab, run, text, size, modified, partial } => {
+        .ImportLoaded { tab, run, text, size, mark, partial } => {
             if run != s.windows[i].import_run || !(s.windows[i].dialog is .Import { .. }) { return }
             let .Some(pair) = dialog_path(s.windows[i]) else { return }
             let .Some(t) = s.windows[i].find_tab(tab) else { return }
             if pair.0 != tab { return }
-            let plan = app.new_plan(tab, pair.1.trim().clone(), text, s.windows[i].tabs[t].table.data.columns, s.windows[i].tabs[t].table.json_columns(), size, modified, partial)
+            let plan = app.new_plan(tab, pair.1.trim().clone(), text, s.windows[i].tabs[t].table.data.columns, s.windows[i].tabs[t].table.json_columns(), size, mark, partial)
+            plan.aim = app.aim_at(s.windows[i], t)
             s.windows[i].dialog = .Import { tab, path: pair.1.clone(), error: plan.error.clone() }
             s.windows[i].import_plan = .Some(move plan)
         }
@@ -3167,11 +3170,13 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             // The program in front is what is meant, not a statement behind it.
             if s.windows[i].dialog is .Dump { dump } && dump.running { app.stop_dump(mut s.ctx, mut s.windows[i]) } else if !app.call_off(mut s.windows[i]) { cancel(mut s.ctx, mut s.windows[i]) }
         }
+        .StopWaiting { tab, wait } => app.stop_wait(mut s.ctx, mut s.windows[i], tab, wait)
         .StopAgain { job } => {
             // An apply is stopped as a whole; it is nobody's but the one that is running.
             if s.windows[i].apply.is_some() { cancel(mut s.ctx, mut s.windows[i]) }
             else if s.ctx.pending.any({ p => p.job == job && p.win == s.windows[i].id && !p.meta }) {
                 s.windows[i].unstopped = .None
+                if s.windows[i].copying() == job { app.copy_stops(mut s.windows[i]) }
                 s.ctx.outbox.push(app.Effect.Db { command: dbcore.Command.Stop { key: s.windows[i].session_key(), jobs: [job] } })
             }
         }

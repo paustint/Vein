@@ -144,8 +144,10 @@ pub struct TableTab {
     pub backs_job: u64 = 0
     pub backs_error: str = ""
     /// Who holds the table so that it cannot be read, while that is waited for (DATA-17);
-    /// the question who does now, and when it is asked next.
+    /// which wait this is, the
+    /// question who does now, and when it is asked next.
     pub lock_wait: Option<str> = .None
+    pub lock_no: u64 = 0
     pub lock_job: u64 = 0
     pub lock_next: u64 = 0
     pub lock_step: u64 = 0
@@ -532,7 +534,8 @@ pub enum Purpose {
     Structure { tab: u64 }
     Storage { tab: u64 }
     Referencing { tab: u64 }
-    CopyIn { tab: u64 }
+    /// `sent`: the rows of the file, once the server was told that this was all.
+    CopyIn { tab: u64, sent: Option<u64> = .None }
     Labels { tab: u64, type_oid: u32 }
     /// Who holds a table that is waited for, and whom the session's statement waits for.
     Holder { tab: u64 }
@@ -908,6 +911,8 @@ pub enum Act {
     RecordPick { column: str }
     /// A value picked from a cell's menu; `one` is that cell and not all that are selected.
     CellSet { tab: u64, row: u64, col: u64, page: u64, value: str, one: bool }
+    /// NULL for that cell, whatever else is selected.
+    CellPickNull { tab: u64, row: u64, col: u64, page: u64 }
     /// Types into the cell after all.
     CellType { tab: u64, row: u64, col: u64, page: u64 }
     /// The bar beside an editor: its first line, and where the thumb is held.
@@ -971,7 +976,7 @@ pub enum Act {
     Import
     Export { format: dbcore.ExportFormat }
     /// `size` is the file's; `partial` that `text` is only its start.
-    ImportLoaded { tab: u64, run: u64, text: str, size: u64 = 0, modified: i64 = 0, partial: bool = false }
+    ImportLoaded { tab: u64, run: u64, text: str, size: u64 = 0, mark: str = "", partial: bool = false }
     ImportFailed { run: u64, reason: str }
     // Query tab
     Editor { tab: u64, msg: editor.Msg }
@@ -979,6 +984,8 @@ pub enum Act {
     RunAll
     ConfirmRun
     Cancel
+    /// Stops waiting for a table's lock: that wait of that tab and nothing else.
+    StopWaiting { tab: u64, wait: u64 }
     /// Stops that job and nothing else.
     StopAgain { job: u64 }
     ShowResult { index: u64 }

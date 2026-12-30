@@ -27,6 +27,10 @@ pub enum CsvFault {
     FieldCount { expected: u64, got: u64 }
     /// Only a file read in pieces: a whole one was text already.
     NotUtf8
+    /// Longer than one may be to be read in pieces.
+    TooLong
+    /// The first line does not name the columns that were expected.
+    OtherHeader
 }
 
 @derive(Copy, Eq)

@@ -97,3 +97,30 @@ test "[IO-07] the start of a file is cut after its last whole record" {
     assert sqltext.whole_records("a,b\n1,\"x\ny\"\n2,\"z\n") == "a,b\n1,\"x\ny\"\n"
     assert sqltext.whole_records("no end") == ""
 }
+
+test "[IO-07] D3 a header other than the one previewed is refused before a row is sent" {
+    for pair in [("a,b\n1,2\n", true), ("b,a\n1,2\n", false), ("a,\"b\"\n1,2\n", true), ("ab,\n1,2\n", false), ("a,bb\n1,2\n", false)] {
+        let s = sqltext.copy_stream(CopyOptions { csv: CsvOptions {}, width: 2, picks: [0, 1], names: ["a", "b"] })
+        let out = std.bytes.Bytes.new()
+        let fault: Option<CsvFault> = .None
+        s.feed(std.bytes.of_str(pair.0).view_of(), mut out) catch { CsvError { line, fault: f } => {
+            assert line == 1
+            fault = .Some(f)
+        } }
+        if pair.1 { assert fault is .None && s.rows == 1 } else { assert fault == .Some(.OtherHeader) && out.is_empty() }
+    }
+}
+
+test "[IO-07] D7 a record longer than one may be is refused at the line it begins on, not held" {
+    let s = sqltext.copy_stream(CopyOptions { csv: CsvOptions {}, width: 1, picks: [0], longest: 10 })
+    let out = std.bytes.Bytes.new()
+    let failed = false
+    // Ten bytes with its line end still fit.
+    s.feed(std.bytes.of_str("a\n123456789\n\"1\n2\n").view_of(), mut out) catch { CsvError { .. } => failed = true }
+    assert !failed && s.rows == 1
+    s.feed(std.bytes.of_str("345678").view_of(), mut out) catch { CsvError { line, fault } => {
+        failed = true
+        assert line == 3 && fault == .TooLong && CsvError { line, fault }.words().contains("A quote may not be closed")
+    } }
+    assert failed
+}

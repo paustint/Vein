@@ -390,6 +390,11 @@ pub fn Staged.past_sequence(s: model.Staged, meta: model.TableMeta) -> Vec<str> 
     [c.name.clone() for c in meta.columns if (c.identity || c.default.starts_with("nextval(")) && s.inserts.any({ cells => cells.any({ e => e.column == c.name && e.value.is_some() }) })]
 }
 
+/// Those of the columns a file fills that a sequence feeds.
+pub fn past_sequences(meta: model.TableMeta, filled: Vec<str>) -> Vec<str> {
+    [c.name.clone() for c in meta.columns if (c.identity || c.default.starts_with("nextval(")) && filled.contains(c.name)]
+}
+
 /// The same statements with values written in, for the preview (EDIT-03). Never executed.
 pub fn preview_sql(statements: Vec<model.Sql>) -> str {
     let lines: Vec<str> = []

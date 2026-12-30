@@ -1,0 +1,417 @@
+/// The review of the COPY import and the lock waits (`docs/reviews/2026-12-30-codex-batch-three-review.md`).
+namespace testkit
+
+priv const RQ_SQL: str = "create table item(id int primary key, a text, b text)"
+
+/// Previews a file for the open table and has it go straight in.
+priv fn rq_preview(mut t: testkit.Harness, path: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    ci_preview(mut t, path)
+    if hh_win(t).import_plan is .Some(p) && !p.partial { t.click(ci_id("direct")) }
+}
+
+priv fn rq_count(db: str, table: str = "item") -> str needs { pq.Libpq } { ci_one(db, "select count(*) from $table") }
+
+priv fn rq_waiting(db: str) -> bool needs { pq.Libpq } {
+    testkit.query("postgres", "select 1 from pg_stat_activity where datname = '$db' and wait_event_type = 'Lock'").rows.len() == 1
+}
+
+test "[IO-07] D1 a stopped import stays stopped when the request to cancel it failed and the lock is let go" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_stop", RQ_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,a\n1,x\n2,y\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_stop", "item")
+        rq_preview(mut t, "$root/in.csv")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rq_stop"))
+        defer other.close()
+        // Reading may go on, so that only the import waits.
+        let _ = other.run("begin; lock table item in share mode")
+        t.hold = true
+        t.click(ra_button("import"))
+        assert r9_until(mut t, { h => rq_waiting("dbx_rq_stop") })
+        t.host.driver.cancel_delay_ms = -1
+        t.click(ra_button("stop"))
+        assert r9_until(mut t, { h => h.s.app.windows[0].unstopped.is_some() })
+        let _ = other.run("rollback")
+        assert r9_until(mut t, { h => h.shows("Stopped: nothing was imported") })
+        assert rq_count("dbx_rq_stop") == "0" && hh_win(t).conn is .Connected
+        t.host.driver.cancel_delay_ms = 0
+        t.hold = false
+        dl_drop("dbx_rq_stop")
+    }
+}
+
+test "[IO-07] D2 a table that took the name since the preview gets no rows, nor do columns that changed places" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_name", RQ_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,a,b\n1,x,y\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_name", "item")
+        rq_preview(mut t, "$root/in.csv")
+        testkit.exec("dbx_rq_name", "alter table item rename to item_old; $RQ_SQL")
+        t.click(ra_button("import"))
+        assert t.shows("Nothing was imported. item was renamed, dropped or replaced since the file was previewed")
+        assert rq_count("dbx_rq_name") == "0" && rq_count("dbx_rq_name", "item_old") == "0"
+        // It has to be previewed again, for the table as it is now.
+        assert hh_win(t).import_plan is .None
+        rq_preview(mut t, "$root/in.csv")
+        testkit.exec("dbx_rq_name", "alter table item rename a to c; alter table item rename b to a; alter table item rename c to b")
+        t.click(ra_button("import"))
+        assert t.shows("Nothing was imported. column a of item was renamed, dropped or changed") && rq_count("dbx_rq_name") == "0"
+        rq_preview(mut t, "$root/in.csv")
+        testkit.exec("dbx_rq_name", "alter table item alter b type varchar(9)")
+        t.click(ra_button("import"))
+        assert t.shows("Nothing was imported. column b of item was renamed, dropped or changed") && rq_count("dbx_rq_name") == "0"
+        rq_preview(mut t, "$root/in.csv")
+        t.click(ra_button("import"))
+        assert t.shows("1 row imported into item") && ci_one("dbx_rq_name", "select a || b from item") == "xy"
+        // The name changes hands while the import waits for it.
+        testkit.exec("dbx_rq_name", "truncate item")
+        rq_preview(mut t, "$root/in.csv")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rq_name"))
+        defer other.close()
+        let _ = other.run("begin; alter table item rename to item_older; $RQ_SQL")
+        t.hold = true
+        t.click(ra_button("import"))
+        assert r9_until(mut t, { h => rq_waiting("dbx_rq_name") })
+        let _ = other.run("commit")
+        t.hold = false
+        t.pump()
+        assert t.shows("Nothing was imported. item was renamed") && rq_count("dbx_rq_name") == "0" && rq_count("dbx_rq_name", "item_older") == "0"
+        dl_drop("dbx_rq_name")
+    }
+}
+
+test "[IO-07] D2 in an open transaction a refused import costs nothing else, also with an old snapshot" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_tx", RQ_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,a,b\n1,x,y\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_tx", "item")
+        r4_sql(mut t, "create table mine(n int)")
+        r4_sql(mut t, "begin isolation level repeatable read; insert into mine values (1)")
+        rq_preview(mut t, "$root/in.csv")
+        testkit.exec("dbx_rq_tx", "alter table item rename a to c; alter table item rename b to a; alter table item rename c to b")
+        t.click(ra_button("import"))
+        assert t.shows("column a of item was renamed, dropped or changed") && hh_win(t).tx is .InTransaction
+        rq_preview(mut t, "$root/in.csv")
+        t.click(ra_button("import"))
+        assert t.shows("1 row imported into item. Commit to keep them")
+        t.run_command("commit")
+        assert rq_count("dbx_rq_tx", "mine") == "1" && ci_one("dbx_rq_tx", "select a || b from item") == "xy"
+        dl_drop("dbx_rq_tx")
+    }
+}
+
+test "[IO-07] D2 whoever may insert only into some columns can still import into those" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_grant", RQ_SQL)
+        testkit.exec("dbx_rq_grant", "drop role if exists dbx_rq_some; create role dbx_rq_some; grant select, insert (id, a) on item to dbx_rq_some")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,a\n1,x\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_grant", "item")
+        r4_sql(mut t, "set role dbx_rq_some")
+        rq_preview(mut t, "$root/in.csv")
+        t.click(ra_button("import"))
+        assert t.shows("1 row imported into item") && rq_count("dbx_rq_grant") == "1"
+        // Nothing can be held for them beforehand: which table it was is seen after the rows.
+        rq_preview(mut t, "$root/in.csv")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rq_grant"))
+        defer other.close()
+        let _ = other.run("begin; alter table item rename to item_old; $RQ_SQL; grant select, insert (id, a) on item to dbx_rq_some")
+        t.hold = true
+        t.click(ra_button("import"))
+        assert r9_until(mut t, { h => rq_waiting("dbx_rq_grant") })
+        let _ = other.run("commit")
+        t.hold = false
+        t.pump()
+        assert t.shows("Nothing was imported. item was renamed") && rq_count("dbx_rq_grant") == "0" && rq_count("dbx_rq_grant", "item_old") == "1"
+        dl_drop("dbx_rq_grant")
+        testkit.exec("postgres", "drop role dbx_rq_some")
+    }
+}
+
+test "[IO-07] D3 another file of the same length and date is not taken for the one previewed" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_file", RQ_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_file", "item")
+        // Written over, or put in its place.
+        for by in ["write", "rename"] {
+            std.sys.write_text("$root/in.csv", "id,a,b\n1,x,y\n")?
+            let was = std.sys.Fs.stat("$root/in.csv")?
+            rq_preview(mut t, "$root/in.csv")
+            let to = if by == "write" { "$root/in.csv" } else { "$root/new.csv" }
+            std.sys.write_text(to, "id,b,a\n1,x,y\n")?
+            std.sys.Fs.set_times(to, .Omit, .At { value: was.modified })?
+            if by == "rename" { std.sys.Fs.rename(to, "$root/in.csv")? }
+            let now = std.sys.Fs.stat("$root/in.csv")?
+            assert now.modified.ns == was.modified.ns && now.len == was.len
+            t.click(ra_button("import"))
+            assert t.shows("changed since it was previewed") && rq_count("dbx_rq_file") == "0"
+            t.key(.Escape)
+        }
+        dl_drop("dbx_rq_file")
+    }
+}
+
+test "[IO-07] D3 a file replaced while it is read is not spliced with the new one" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_mid", CI_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", ci_rows(200000))?
+        std.sys.write_text("$root/new.csv", ci_rows(200000).replace("item", "ITEM"))?
+        let was = std.sys.Fs.stat("$root/in.csv")?
+        std.sys.Fs.set_times("$root/new.csv", .Omit, .At { value: was.modified })?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_mid", "item")
+        rq_preview(mut t, "$root/in.csv")
+        t.hold = true
+        t.click(ra_button("import"))
+        assert r9_until(mut t, { h => h.s.app.windows[0].import_plan is .Some(p) && p.run is .Some(r) && r.done > 0 })
+        std.sys.Fs.rename("$root/new.csv", "$root/in.csv")?
+        assert r9_until(mut t, { h => h.shows("Nothing was imported. The file was changed while it was being read") })
+        assert rq_count("dbx_rq_mid") == "0"
+        // As with any other file, it is looked at first.
+        assert hh_win(t).import_plan is .None
+        t.hold = false
+        dl_drop("dbx_rq_mid")
+    }
+}
+
+test "[IO-07] D4 a tunnel lost after all of the file was sent leaves the outcome UNKNOWN; before that nothing was imported" {
+    provide { pq.Libpq, std.sys.Host } {
+        // The commit takes its time: the rows were all sent by then.
+        dl_seed("dbx_rq_tunnel", "$RQ_SQL; create function late() returns trigger language plpgsql as $$$$ begin perform pg_sleep(1); return null; end $$$$; create constraint trigger late after insert on item deferrable initially deferred for each row execute function late()")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,a\n1,x\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_tunnel", "item")
+        for sent in [true, false] {
+            let other = pq.connect_blocking(testkit.conninfo("dbx_rq_tunnel"))
+            defer other.close()
+            rq_preview(mut t, "$root/in.csv")
+            if !sent { let _ = other.run("begin; lock table item in share mode") }
+            t.hold = true
+            t.click(ra_button("import"))
+            if sent { assert r9_until(mut t, { h => r9_asleep("dbx_rq_tunnel") == "1" }) }
+            else { assert r9_until(mut t, { h => rq_waiting("dbx_rq_tunnel") }) }
+            t.s.app.windows[0].tunnel = 77
+            r4_act(mut t, .TunnelLost { tunnel: 77, message: "Broken pipe" })
+            t.paint()
+            assert !(hh_win(t).conn is .Connected) && t.shows("The SSH tunnel closed")
+            let status = hh_win(t).status.clone()
+            if sent { assert status.starts_with(app.COPY_UNKNOWN) } else { assert status.starts_with("Nothing was imported") }
+            t.hold = false
+            if sent {
+                t.pump()
+                t.run_command("connect")
+                if !(hh_win(t).conn is .Connected) { t.click(t.form("actions").child("connect")) }
+                assert hh_win(t).conn is .Connected
+            }
+        }
+        dl_drop("dbx_rq_tunnel")
+    }
+}
+
+test "[IO-07] D4 what the server is told in the moment a tunnel ends counts before the tunnel does" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_order", "$RQ_SQL; create function late() returns trigger language plpgsql as $$$$ begin perform pg_sleep(1); return null; end $$$$; create constraint trigger late after insert on item deferrable initially deferred for each row execute function late()")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,a\n1,x\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_order", "item")
+        rq_preview(mut t, "$root/in.csv")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rq_order"))
+        defer other.close()
+        let _ = other.run("begin; lock table item in share mode")
+        t.hold = true
+        t.click(ra_button("import"))
+        assert r9_until(mut t, { h => rq_waiting("dbx_rq_order") })
+        let _ = other.run("rollback")
+        // The server asks for the rows, and before they are sent the tunnel is gone.
+        std.time.sleep(std.time.millis(200))
+        t.s.app.windows[0].tunnel = 77
+        t.host.tunnels.push(host.Tunnel { id: 77, win: 1, prefix: "$root/ssh", port: 20001, since_ns: 0, dest: "b", target: "db", remote: 5432, ready: true })
+        std.sys.write_text("$root/ssh.status", "255")?
+        assert r9_until(mut t, { h => !(h.s.app.windows[0].conn is .Connected) })
+        let status = hh_win(t).status.clone()
+        assert status.starts_with(app.COPY_UNKNOWN)
+        t.hold = false
+        dl_drop("dbx_rq_order")
+    }
+}
+
+test "[EDIT-13] D5 NULL picked for one cell leaves the rest of the selection alone" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_null", "create table item(id int primary key, ok bool, note text); insert into item select g, true, 'n' || g from generate_series(1, 3) g")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_null", "item")
+        let (x, y) = t.cell(0, 2)
+        t.click_at(x, y)
+        t.key(.Down, ui.Mods { shift: true })
+        t.key(.Left, ui.Mods { shift: true })
+        let sel = hh_tab(t).grid.selection(hh_tab(t).table.data)
+        assert sel is .Some(s) && s.rows().len() == 2 && s.cols.len() == 2
+        t.run_command("set cell to: true")
+        t.click(testkit.context("null"))
+        let data = hh_tab(t).table.data
+        assert hh_tab(t).table.staged.count() == 1 && data.value(1, 1) is .None
+        assert data.value(0, 1) == .Some("t") && data.value(0, 2) == .Some("n1") && data.value(1, 2) == .Some("n2")
+        dl_drop("dbx_rq_null")
+    }
+}
+
+test "[DATA-17] D6 Stop waiting on one table leaves an apply on another alone" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_wait", "create table held(id int primary key); create table slow(id int primary key, note text); insert into slow values (1, 'old'); create function late() returns trigger language plpgsql as $$$$ begin perform pg_sleep(1); return new; end $$$$; create trigger late before update on slow for each row execute function late()")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rq_wait"))
+        defer other.close()
+        hh_open(mut t, "dbx_rq_wait", "slow")
+        let _ = other.run("begin; lock table held in access exclusive mode")
+        t.click_table("held")
+        assert t.shows("Waiting for a lock on held")
+        t.run_command("previous tab")
+        t.edit_cell(0, 1, "new")
+        t.cmd('s')
+        t.hold = true
+        t.cmd('s')
+        t.key(.Enter)
+        assert r9_until(mut t, { h => r9_asleep("dbx_rq_wait") == "1" })
+        t.run_command("next tab")
+        let wait = hh_tab(t).table.lock_no
+        t.click(app.body_id().child("note").child("stop"))
+        assert t.shows("Stopped waiting for the lock on held") && hh_win(t).apply is .Some(a) && !a.cancelled
+        assert r9_until(mut t, { h => h.s.app.windows[0].apply is .None })
+        assert ci_one("dbx_rq_wait", "select note from slow") == "new"
+        t.hold = false
+        // A press meant for that wait does not end the next one.
+        t.click(app.body_id().child("note").child("retry"))
+        assert t.shows("Waiting for a lock on held")
+        r4_act(mut t, .StopWaiting { tab: hh_tab(t).id, wait })
+        assert hh_tab(t).table.lock_wait is .Some(_)
+        let _ = other.run("rollback")
+        dl_drop("dbx_rq_wait")
+    }
+}
+
+test "[IO-07] D7 a quote that is never closed in a large file leaves the window alive and Stop working" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_quote", RQ_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let text = std.bytes.Bytes.new()
+        text.push_str("id,a\n")
+        for i in 1u64..100001 { text.push_str("$i,x\n") }
+        text.push_str("0,\"open\n")
+        for i in 1u64..1000001 { text.push_str("$i,xxxxxxxx\n") }
+        std.sys.write_text("$root/in.csv", text.to_str() ?? "")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.host.large_import = 300000
+        hh_open(mut t, "dbx_rq_quote", "item")
+        rq_preview(mut t, "$root/in.csv")
+        t.hold = true
+        t.click(ra_button("import"))
+        // Past where the quote opened.
+        assert r9_until(mut t, { h => h.s.app.windows[0].import_plan is .Some(p) && p.run is .Some(r) && r.done > 1000000 })
+        assert t.shows("Importing… ")
+        t.click(ra_button("stop"))
+        assert r9_until(mut t, { h => h.shows("Stopped: nothing was imported") })
+        t.click(ra_button("import"))
+        assert r9_until(mut t, { h => h.shows("Nothing was imported. Invalid CSV at line 100002: a quote opened here is never closed") })
+        assert rq_count("dbx_rq_quote") == "0"
+        t.hold = false
+        dl_drop("dbx_rq_quote")
+    }
+}
+
+test "[IO-07] E1 rows a trigger leaves out, and a sequence left behind, are said" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_said", "create table item(id serial primary key, a text); create function skip() returns trigger language plpgsql as $$$$ begin if new.a = 'no' then return null; end if; return new; end $$$$; create trigger skip before insert on item for each row execute function skip()")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/some.csv", "a\nyes\nno\nno\n")?
+        std.sys.write_text("$root/ids.csv", "id,a\n7,yes\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_said", "item")
+        rq_preview(mut t, "$root/some.csv")
+        t.click(ra_button("import"))
+        assert t.shows("1 row imported into item. The file has 3: a trigger of the table left out the others") && !t.shows("sequence")
+        rq_preview(mut t, "$root/ids.csv")
+        t.click(ra_button("import"))
+        assert t.shows("1 row imported into item. They were given values of id: the sequence behind it was not moved past them") && !t.shows("The file has")
+        dl_drop("dbx_rq_said")
+    }
+}
+
+test "[IO-07] E2 an import ended by a time limit or by somebody else is not said to have been stopped here, nor to be unknown" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rq_limit", RQ_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,a\n1,x\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rq_limit", "item")
+        r4_sql(mut t, "set statement_timeout = 300")
+        rq_preview(mut t, "$root/in.csv")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rq_limit"))
+        defer other.close()
+        let _ = other.run("begin; lock table item in share mode")
+        t.click(ra_button("import"))
+        assert t.shows("Nothing was imported. canceling statement due to statement timeout") && !t.shows("Stopped")
+        t.key(.Escape)
+        r4_sql(mut t, "set statement_timeout = 0")
+        rq_preview(mut t, "$root/in.csv")
+        t.hold = true
+        t.click(ra_button("import"))
+        assert r9_until(mut t, { h => rq_waiting("dbx_rq_limit") })
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_rq_limit' and wait_event_type = 'Lock'")
+        assert r9_until(mut t, { h => !(h.s.app.windows[0].conn is .Connected) })
+        let status = hh_win(t).status.clone()
+        assert status.starts_with("Nothing was imported. The connection was lost before all of the file was sent") && !status.contains("UNKNOWN")
+        t.hold = false
+        dl_drop("dbx_rq_limit")
+    }
+}

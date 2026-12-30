@@ -112,3 +112,6 @@
 | 108 | 2026-12-30 | CSV files over 4 MB are not staged but copied; smaller ones may be | Staged rows are held in memory and are for looking at |  |
 | 109 | 2026-12-30 | Vein parses the CSV itself and sends COPY's text format, not the file | Mapping, NULL rules and error lines are the same whether rows are staged or copied |  |
 | 110 | 2026-12-30 | A COPY import is one statement. In an open transaction it runs under a savepoint; it is refused while the table has staged changes | All rows or none, without costing the work before it |  |
+| 111 | 2026-12-30 | A COPY import is sent in one message with a PL/pgSQL check before and after it: same server, same table by oid, same columns by number | COPY goes by name, and a name may change hands at any moment; one message is one transaction, also behind a pooler | Needs PL/pgSQL. The log shows the COPY only |
+| 112 | 2026-12-30 | A previewed file is known by device, inode, length and both its times, the system's own among them | Length and date survive a copy or a restore | Changing only its permissions or attributes asks for a new preview too |
+| 113 | 2026-12-30 | A CSV record read for COPY may have 64 MB | A quote never closed would otherwise take in the whole file |  |

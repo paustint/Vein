@@ -127,3 +127,7 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - libpq: during COPY FROM STDIN an error of the server's is not reported before `PQputCopyEnd`. `shim.c` takes input that is no notice for the answer. Do not call `PQconsumeInput` elsewhere while feeding, or it is missed.
 - Postgres: with a table under ACCESS EXCLUSIVE, `format_type`, `pg_get_constraintdef` (tried on 16) and `pg_locks` answer; `pg_get_expr` waits.
 - Tab in the harness does not reach controls below the visible part of a scrolling form.
+- `std.os.Fd` is linear. To keep one in a plain struct, hold `std.os.into_raw(move fd)` (an `i32`) and wrap it with `std.os.from_raw` for each use, taking it out again.
+- Postgres: several statements in one simple message may include `LOCK TABLE` and a `COPY … FROM STDIN`; they are one transaction, and a failure of the last undoes the COPY.
+- Postgres: `pg_identify_object_as_address` reads a column's present name even under an old snapshot; `pg_attribute` does not.
+- Replacing a file by rename, or any change of its attributes, moves the ctime of the old inode, which an open descriptor sees.

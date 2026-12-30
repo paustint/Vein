@@ -156,3 +156,8 @@ catalog; libpq keeps a COPY error to itself until the end, so the shim watches f
 previewed, so its time counts too; a connection lost before the end of the file was said to be UNKNOWN when nothing can have been saved. The import dialog was
 rendered headless and looked at. Tests in `testkit/route_tests`, `values_tests`, `locks_tests`, `browse_tests`, `copy_tests`, `runtime/driver_tests`,
 `sqltext/csv_copy_tests` and `pq/shim_test.c`. Changed on purpose in older tests: A2 (the session is asked only when idle), CAT-03, and one that used a table lock to keep the session busy.
+
+## 2026-12-30 the review of the COPY import
+All seven findings of `reviews/2026-12-30-codex-batch-three-review.md` were real; its Outcome lists each, with four more found while looking the import over. The worst: a
+stopped import could still be sent whole when the cancel failed, and a table that took over the name since the preview got the rows. Tests D1..D7, E1 and E2 in
+`testkit/review17_tests.blood` and `sqltext/csv_copy_tests.blood`; the fixes were taken out one by one to see them fail.

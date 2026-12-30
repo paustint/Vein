@@ -31,6 +31,7 @@ priv fn holder_of(w: app.Win, row: Vec<Option<str>>) -> str {
 /// The table is held: says so, and looks again until it is free or the wait is stopped.
 pub fn wait_for_table(mut x: app.Ctx, mut w: app.Win, i: u64, row: Vec<Option<str>>) {
     let who = holder_of(w, row)
+    if w.tabs[i].table.lock_wait is .None { w.tabs[i].table.lock_no += 1 }
     w.tabs[i].table.lock_wait = .Some(who)
     w.tabs[i].table.loading = true
     w.tabs[i].table.lock_job = 0
@@ -56,6 +57,16 @@ pub fn holder_arrived(mut x: app.Ctx, mut w: app.Win, tab: u64, job: u64, result
 pub fn stop_waiting(mut x: app.Ctx, mut w: app.Win) -> bool {
     if w.active >= w.tabs.len() || !(w.tabs[w.active].kind is .Table) { return false }
     let i = w.active
+    end_wait(mut x, mut w, i)
+}
+
+/// Stops one tab's wait, unless it has ended by now. What the session runs goes on.
+pub fn stop_wait(mut x: app.Ctx, mut w: app.Win, tab: u64, wait: u64) {
+    let .Some(i) = w.find_tab(tab) else { return }
+    if w.tabs[i].table.lock_no == wait { let _ = end_wait(mut x, mut w, i) }
+}
+
+priv fn end_wait(mut x: app.Ctx, mut w: app.Win, i: u64) -> bool {
     let .Some(who) = std.mem.replace(mut w.tabs[i].table.lock_wait, .None) else { return false }
     let id = w.tabs[i].id
     let k: u64 = 0

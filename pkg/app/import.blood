@@ -34,7 +34,9 @@ pub struct ImportPlan {
     /// Table columns that hold JSON: a JSON file's strings stay JSON for them.
     priv json: Vec<str> = []
     pub error: str = ""
-    pub modified: i64 = 0
+    /// Which file it was (`runtime.file_mark`), and which table it was shown for.
+    pub mark: str = ""
+    pub aim: app.Aim = app.Aim {}
     /// Bytes of the file. When only its start was read, it is too large to be staged.
     pub size: u64 = 0
     pub partial: bool = false
@@ -133,8 +135,8 @@ pub fn reparse(mut p: app.ImportPlan, targets: Vec<str>) {
     }
 }
 
-pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>, move json: Vec<str> = [], size: u64 = 0, modified: i64 = 0, partial: bool = false) -> app.ImportPlan {
-    let p = app.ImportPlan { tab, path: path.clone(), text: text.clone(), json: move json, size, modified, partial, direct: partial }
+pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>, move json: Vec<str> = [], size: u64 = 0, mark: str = "", partial: bool = false) -> app.ImportPlan {
+    let p = app.ImportPlan { tab, path: path.clone(), text: text.clone(), json: move json, size, mark: mark.clone(), partial, direct: partial }
     app.reparse(mut p, targets)
     p
 }
