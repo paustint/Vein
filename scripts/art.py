@@ -142,6 +142,53 @@ def divider():
 </svg>
 '''
 
+# The app icon: macOS grid, an 824 px rounded square on a 1024 canvas.
+ICON_V = [(228, 262), (408, 262), (512, 610), (616, 262), (796, 262), (600, 790), (424, 790)]
+
+def icon(small=False):
+    """A bold V with a vein running through it. `small` drops the detail that turns to mud below 64 px."""
+    rng = random.Random(11)
+    if small:
+        pts = [(186, 236), (404, 236), (512, 590), (620, 236), (838, 236), (616, 808), (408, 808)]
+        v = "M" + "L".join(f"{x} {y}" for x, y in pts) + "Z"
+    else:
+        v = ragged(ICON_V, rng, 3.5, 26)
+    behind = [
+        (((960, 190), (800, 200), (820, 440), (650, 520)), 46, 20),
+        (((844, 292), (900, 420), (820, 500), (960, 620)), 22, 8),
+        (((650, 520), (560, 560), (300, 420), (60, 480)), 18, 4),
+        (((600, 700), (640, 800), (760, 760), (820, 940)), 20, 6),
+        (((360, 470), (260, 400), (260, 200), (150, 110)), 16, 3),
+        (((300, 360), (220, 350), (170, 420), (90, 370)), 8, 2),
+    ]
+    inside = [
+        (((262, 200), (400, 380), (400, 620), (512, 742)), 58, 40),
+        (((512, 742), (610, 640), (600, 420), (760, 228)), 40, 30),
+        (((392, 472), (430, 420), (380, 360), (420, 250)), 20, 8),
+        (((600, 500), (660, 510), (680, 420), (740, 420)), 18, 6),
+    ]
+    detail = "" if small else halftone(behind, 1024, 1024, 11.0)
+    vein = "" if small else halftone(inside, 1024, 1024, 8.5)
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="ground" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#231013"/><stop offset=".55" stop-color="{BG}"/><stop offset="1" stop-color="{BG}"/></linearGradient>
+<linearGradient id="blood" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#ff3d57"/><stop offset=".5" stop-color="{RED}"/><stop offset="1" stop-color="#8f0b22"/></linearGradient>
+<clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+<clipPath id="vee"><path d="{v}"/></clipPath>
+</defs>
+<rect x="100" y="112" width="824" height="824" rx="185" fill="#000" opacity=".28"/>
+<g clip-path="url(#tile)">
+<rect x="100" y="100" width="824" height="824" fill="url(#ground)"/>
+{detail}
+<path fill="url(#blood)" stroke="{BG}" stroke-width="30" stroke-linejoin="round" paint-order="stroke" d="{v}"/>
+<g clip-path="url(#vee)">{vein}</g>
+</g>
+<rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="{WHITE}" stroke-opacity=".12" stroke-width="4"/>
+</svg>
+'''
+
 OUT.mkdir(parents=True, exist_ok=True)
 (OUT / "banner.svg").write_text(banner())
 (OUT / "divider.svg").write_text(divider())
+(OUT / "icon.svg").write_text(icon())
+(OUT / "icon-small.svg").write_text(icon(small=True))
