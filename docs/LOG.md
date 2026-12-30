@@ -132,3 +132,11 @@ All eight findings of `reviews/2026-12-30-codex-features-review.md` were real; i
 to its neighbour, a late search changed what Return did in the palette, a restart could send a password down another SSH route, and a commented selection could still run its
 first line. Tests F1..F8 in `testkit/review14_tests.blood`; the fixes were taken out one by one to see them fail. One run of the full suite failed the older test of a
 statement that goes on after every Stop (`testkit/review9_tests.blood`); alone and in the next full run it passed. The cause was not looked for.
+
+## 2026-12-30 the rest of the gaps
+The test of a statement that goes on after every Stop failed under load because a cancel could land between two inner blocks of its loop, which really ended it: the test
+was at fault. It passed 60 times out of 60 under 14 busy loops after the fix. Then, from the gaps list: Structure with triggers, comments, partitions and sizes; filters over
+any column, with OR, edited in place, and with more operators; Referenced by; redo and revert; Settings; the record sidebar's width, in-place editor and EMPTY button.
+Found on the way: Refresh with Structure open lost its indexes, an old answer about a structure could be taken for a new one, and a table under a lock hung the view.
+Tests in `testkit/structure_tests`, `filter_tests`, `back_tests`, `redo_tests`, `settings_tests` and `record_tests`. Rendered headless and looked at: structure, chips,
+settings, large text in grid and editor, the in-place editor.

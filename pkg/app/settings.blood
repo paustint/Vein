@@ -1,0 +1,159 @@
+/// Settings (WIN-08): the size of the text, rows on a page, and where saved queries live.
+namespace app
+
+pub const TEXT_LEAST: u64 = 9
+pub const TEXT_MOST: u64 = 24
+/// What a page of a table may hold.
+pub const ROW_CHOICES: [u64; 4] = [100, 300, 500, 1000]
+
+/// The size of the text in the grid; the editor's is a point more.
+pub fn text_size(p: model.Prefs) -> u64 { if p.text_size >= TEXT_LEAST && p.text_size <= TEXT_MOST { p.text_size } else { grid.TEXT_PT.to_u64() } }
+
+priv fn offered(rows: u64) -> bool {
+    for n in ROW_CHOICES { if n == rows { return true } }
+    false
+}
+
+pub fn rows_a_page(p: model.Prefs) -> u64 { if offered(p.page_rows) { p.page_rows } else { model.PAGE_SIZE } }
+
+/// `delta` points more or less, or back to how it came for 0.
+pub fn change_text(mut x: app.Ctx, delta: i64) {
+    let now = app.text_size(x.prefs)
+    let next = if delta == 0 { grid.TEXT_PT.to_u64() } else if delta > 0 { std.num.min(now + 1, TEXT_MOST) } else { std.num.max(now - 1, TEXT_LEAST) }
+    if next == now { return }
+    x.prefs.text_size = next
+    app.save_prefs(mut x)
+}
+
+priv fn size_grid(mut t: app.Tab, pt: f32) {
+    if t.grid.pt == pt { return }
+    if t.kind is .Table { t.grid.set_text(t.table.data, pt) } else { t.grid.set_text(t.query.data, pt) }
+}
+
+/// Gives every grid and editor the size asked for, whenever it was made.
+pub fn settle_text(mut s: app.App) {
+    let pt = app.text_size(s.ctx.prefs).to_f32()
+    let sql = pt + editor.TEXT_PT - grid.TEXT_PT
+    for i in 0..s.windows.len() {
+        for t in 0..s.windows[i].tabs.len() {
+            size_grid(mut s.windows[i].tabs[t], pt)
+            s.windows[i].tabs[t].query.editor.set_text(sql)
+        }
+        if !(s.windows[i].dialog is .Cell { cell } && cell.editor.pt != sql) { continue }
+        match std.mem.replace(mut s.windows[i].dialog, .Closed) {
+            .Cell { cell } => {
+                let c = move cell
+                c.editor.set_text(sql)
+                s.windows[i].dialog = .Cell { cell: move c }
+            }
+            other => s.windows[i].dialog = move other
+        }
+    }
+}
+
+/// Changes how many rows a page has. The table in front of each window starts over with
+/// it; another keeps the page it is on until it next goes to its first.
+pub fn change_rows(mut s: app.App, rows: u64) {
+    if !offered(rows) || rows == app.rows_a_page(s.ctx.prefs) { return }
+    s.ctx.prefs.page_rows = rows
+    app.save_prefs(mut s.ctx)
+    for k in 0..s.windows.len() {
+        let t = s.windows[k].active
+        if t >= s.windows[k].tabs.len() || !(s.windows[k].tabs[t].kind is .Table) || !(s.windows[k].conn is .Connected) { continue }
+        if s.windows[k].tabs[t].table.meta is .None || s.windows[k].tabs[t].table.base.is_empty() { continue }
+        app.restart(mut s.ctx, mut s.windows[k], t)
+    }
+}
+
+/// Asks the host whether the folder can be used; `folder_ready` goes on from there.
+pub fn use_folder(mut x: app.Ctx, mut w: app.Win) {
+    let .Settings { folder, .. } = w.dialog else { return }
+    let path = folder.trim().clone()
+    while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if !path.is_empty() && !app.is_path(path) {
+        w.dialog = .Settings { folder: folder.clone(), error: "Enter the whole path, from / or ~/" }
+        return
+    }
+    x.outbox.push(app.Effect.TryScratch { win: w.id, path: move path })
+}
+
+/// The folder at `path` is there and can be written to, or `error` says why not. Tabs keep
+/// the files they have: a saved query of the old folder goes on by its whole path, and
+/// one that is in the new folder by its name there.
+pub fn folder_ready(mut s: app.App, i: u64, path: str, standard: bool, error: str) {
+    if !(s.windows[i].dialog is .Settings { .. }) { return }
+    if !error.is_empty() {
+        s.windows[i].dialog = .Settings { folder: path.clone(), error: error.clone() }
+        return
+    }
+    if path == s.ctx.scratch_dir {
+        s.windows[i].dialog = .Settings { folder: path.clone(), note: "Saved queries are kept there" }
+        return
+    }
+    // A save on its way may still come back with another name in the old folder.
+    let saving = false
+    for w in s.windows { for t in w.tabs { if t.kind is .Query && t.query.saving > 0 { saving = true } } }
+    if saving {
+        s.ctx.outbox.push(app.Effect.TryScratch { win: s.windows[i].id, path: if standard { "" } else { path.clone() } })
+        return
+    }
+    let old = "${s.ctx.scratch_dir}/"
+    let new = "$path/"
+    for k in 0..s.windows.len() {
+        if s.windows[k].dialog is .DeleteFile { .. } | .FileName { .. } | .FolderName { .. } { s.windows[k].dialog = .Closed }
+        for t in 0..s.windows[k].tabs.len() {
+            if !(s.windows[k].tabs[t].kind is .Query) { continue }
+            s.windows[k].tabs[t].query.folder = ""
+            let file = s.windows[k].tabs[t].query.file.clone()
+            if file.is_empty() { continue }
+            if !app.is_path(file) { file = "$old$file" }
+            if file.starts_with(new) && app.safe_parts(file[new.len()..file.len()]) { file = file[new.len()..file.len()].clone() }
+            s.windows[k].tabs[t].query.file = move file
+        }
+    }
+    s.ctx.scratch_dir = path.clone()
+    s.ctx.prefs.scratch_dir = if standard { "" } else { path.clone() }
+    s.ctx.scratch_files = []
+    s.ctx.scratch_folders = []
+    s.ctx.outbox.push(app.Effect.UseScratch { path: path.clone() })
+    app.save_prefs(mut s.ctx)
+    s.ctx.outbox.push(app.Effect.ListScratch)
+    s.windows[i].dialog = .Settings { folder: path.clone(), note: "Saved queries are kept there now. Files in the old folder were left where they are" }
+}
+
+pub fn settings_dialog(s: app.App, folder: str, error: str, note: str, l: app.Look, mut v: ui.View<app.Act>) {
+    app.dialog_head(mut v, "Settings", "", l)
+    let size = app.text_size(s.ctx.prefs)
+    v.row("text", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed(150.0), h: .Hug }) { mut v => v.text("t", "Text size", l.text) }
+        app.button(mut v, "smaller", "−", l.outline, .TextSize { delta: -1 })
+        v.describe_label("Smaller text")
+        v.row("size", ui.Box { w: .Fixed(44.0), h: .Hug, justify: .Center }) { mut v => v.text("t", "$size pt", l.text) }
+        app.button(mut v, "larger", "+", l.outline, .TextSize { delta: 1 })
+        v.describe_label("Larger text")
+        if size != grid.TEXT_PT.to_u64() { app.button(mut v, "usual", "Usual size", l.ghost, .TextSize { delta: 0 }) }
+        app.gap(mut v, "fill")
+        v.text("keys", "⌘+   ⌘−   ⌘0", l.faint)
+    }
+    v.row("rows", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed(150.0), h: .Hug }) { mut v => v.text("t", "Rows on a page", l.text) }
+        let now = app.rows_a_page(s.ctx.prefs)
+        for n in ROW_CHOICES {
+            app.button(mut v, "rows$n", "$n", if n == now { l.primary } else { l.outline }, .PageRows { rows: n })
+            v.describe(if n == now { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "")
+        }
+    }
+    app.rule_h(mut v, "rule", l)
+    app.text_line(mut v, "folder_name", "Folder for saved queries", l.text)
+    v.field("folder", "Folder for saved queries", folder, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.SettingsFolder { text: x } })
+    v.on_key(.Enter, ui.Mods {}, app.Act.UseFolder)
+    v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
+    if !error.is_empty() { app.text_line(mut v, "error", error, l.bad) }
+    else { app.text_line(mut v, "note", if note.is_empty() { "Files are not moved. Tabs that are open keep the files they have." } else { note.clone() }, l.note) }
+    app.dialog_actions(mut v) { mut v =>
+        if !s.ctx.prefs.scratch_dir.is_empty() { app.button(mut v, "standard", "Usual folder", l.ghost, .UsualFolder) }
+        app.gap(mut v, "fill")
+        if folder.trim() != s.ctx.scratch_dir { app.button(mut v, "use", "Use this folder", l.outline, .UseFolder) }
+        app.button(mut v, "close", "Done", l.primary, .CloseDialog)
+    }
+}

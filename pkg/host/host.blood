@@ -8,6 +8,7 @@ pub struct Host {
     pub config_dir: str
     /// Holds the user's .sql files (SQL-02).
     pub scratch_dir: str
+    usual_dir: str
     /// Programs started and not yet reported (IO-05).
     priv jobs: Vec<ToolJob> = []
     priv last_tool: u64 = 0
@@ -48,7 +49,8 @@ priv struct ToolJob {
     run: u64
 }
 
-pub fn open(config_dir: str, scratch_dir: str) -> host.Host needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+/// `usual_dir` holds the saved queries, unless the settings name another folder.
+pub fn open(config_dir: str, usual_dir: str) -> host.Host needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     make_dirs(config_dir)
     // Closes the folder, and what an earlier version left readable in it.
     let chmod = std.sys.command("/bin/chmod")
@@ -60,18 +62,13 @@ pub fn open(config_dir: str, scratch_dir: str) -> host.Host needs { std.sys.Fs, 
     find.args = [config_dir.clone(), "-maxdepth", "1", "-type", "f", "(", "-name", "tool-*", "-o", "-name", "ssh-*", "-o", "-name", "find-*", ")", "-mtime", "+2", "-delete"]
     find.timeout_ns = 10000000000
     let _: Option<std.sys.Output> = try std.sys.Process.run(find)
-    let fresh = !exists(scratch_dir)
-    make_dirs(scratch_dir)
-    // One that is there already is as open as the user left it.
-    if fresh {
-        let close = std.sys.command("/bin/chmod")
-        close.args = ["go-rwx", scratch_dir.clone()]
-        close.timeout_ns = 10000000000
-        let _: Option<std.sys.Output> = try std.sys.Process.run(close)
-    }
+    let scratch_dir = usual_dir.clone()
+    if read("$config_dir/prefs.json") is .Some(text) && model.decode_prefs(text) is .Some(p) && !p.scratch_dir.is_empty() { scratch_dir = p.scratch_dir.clone() }
+    // A folder that was chosen and is gone, with its disk perhaps, is not made anew.
+    if scratch_dir == usual_dir { private_dirs(scratch_dir) }
     let tool_dirs: Vec<str> = ["/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin", "/opt/homebrew/bin", "/usr/local/bin", "/Applications/Postgres.app/Contents/Versions/latest/bin"]
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
-    host.Host { driver: runtime.new_driver("$config_dir/log.jsonl"), config_dir: config_dir.clone(), scratch_dir: scratch_dir.clone(), tool_dirs: move tool_dirs, home: move home }
+    host.Host { driver: runtime.new_driver("$config_dir/log.jsonl"), config_dir: config_dir.clone(), scratch_dir: move scratch_dir, usual_dir: usual_dir.clone(), tool_dirs: move tool_dirs, home: move home }
 }
 
 /// The folder to use for what used to be in `old`: moved to `new`, once, and only
@@ -82,6 +79,31 @@ pub fn adopt(old: str, new: str) -> str needs { std.sys.Fs } {
     if there.is_some() || before is .None { return new.clone() }
     let moved = try std.sys.Fs.rename(old, new)
     if moved is .Ok(_) { new.clone() } else { old.clone() }
+}
+
+/// Makes the folder, closed to others. One that is there already is as open as it was left.
+priv fn private_dirs(path: str) needs { std.sys.Fs, std.sys.Process } {
+    if exists(path) { return }
+    make_dirs(path)
+    let close = std.sys.command("/bin/chmod")
+    close.args = ["go-rwx", path.clone()]
+    close.timeout_ns = 10000000000
+    let _: Option<std.sys.Output> = try std.sys.Process.run(close)
+}
+
+/// Makes sure of a folder to keep saved queries in, and tries that it can be written to.
+priv fn try_scratch(h: host.Host, win: u64, path: str) -> app.Msg needs { std.sys.Fs, std.sys.Process } {
+    let dir = if path.is_empty() { h.usual_dir.clone() } else { expand(h, path) }
+    private_dirs(dir)
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(dir)
+    let error = ""
+    if !(found is .Some(st) && !(st.kind is .File)) { error = "That is not a folder, and one could not be made there" } else {
+        let probe = unused_path("$dir/.vein-test")
+        if !write_private(probe, "") { error = "Files cannot be written in that folder" }
+        let _ = try std.sys.Fs.remove(probe)
+    }
+    let standard = dir == h.usual_dir
+    app.Msg { win, act: .ScratchReady { path: move dir, standard, error: move error } }
 }
 
 priv fn make_dirs(path: str) needs { std.sys.Fs } {
@@ -509,6 +531,8 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
                 out.push(app.Msg { win, act: .Status { text: "Could not read $file" } })
             }
         }
+        .TryScratch { win, path } => out.push(try_scratch(h, win, path))
+        .UseScratch { path } => h.scratch_dir = path.clone()
         .SavePrefs { json } => {
             if !write_private("${h.config_dir}/prefs.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save preferences" } }) }
         }

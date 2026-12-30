@@ -163,6 +163,8 @@ pub struct ForeignKey {
     pub table: str
     pub table_oid: str
     pub targets: Vec<str> = []
+    /// What kind of table that is.
+    pub kind: str = "r"
 }
 
 /// One row per column of each foreign key.
@@ -182,18 +184,112 @@ pub fn parse_foreign_keys(r: dbcore.ResultSet) -> Vec<model.ForeignKey> {
     out
 }
 
-/// A line of the structure view: an index, constraint, referencing key or view body.
+/// The keys of other tables that point at this one, a row for each of their columns: `columns`
+/// are the other table's, `targets` this one's. What partitions repeat of a key of the table
+/// they are of is left out.
+pub const REFERENCING_SQL: str = "select c.oid::text, c.conname, a.attname, n.nspname, t.relname, t.oid::text, b.attname, t.relkind::text from pg_catalog.pg_constraint c cross join lateral rows from (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey)) with ordinality as k(there, here, ord) join pg_catalog.pg_class t on t.oid = c.conrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.there join pg_catalog.pg_attribute b on b.attrelid = c.confrelid and b.attnum = k.here where c.confrelid = $1::oid and c.contype = 'f' and not exists (select from pg_catalog.pg_constraint p where p.oid = c.conparentid and p.confrelid = c.confrelid) order by n.nspname, t.relname, c.conname, c.oid, k.ord"
+
+pub fn parse_referencing(r: dbcore.ResultSet) -> Vec<model.ForeignKey> {
+    let out: Vec<model.ForeignKey> = []
+    let last = ""
+    for row in r.rows {
+        if cell(row, 0) != last {
+            last = cell(row, 0)
+            out.push(model.ForeignKey { name: cell(row, 1), schema: cell(row, 3), table: cell(row, 4), table_oid: cell(row, 5), kind: cell(row, 7) })
+        }
+        let n = out.len() - 1
+        out[n].columns.push(cell(row, 2))
+        out[n].targets.push(cell(row, 6))
+    }
+    out
+}
+
+/// A line of the structure view: an index, constraint, trigger and so on.
 pub struct StructurePart {
-    /// index, constraint, referenced or view.
+    /// index, constraint, referenced, trigger, view, comment, column_comment or partition_key.
     pub kind: str
     pub name: str
     pub definition: str
+    /// What a trigger's definition leaves out: that it is disabled, or fires at other times.
+    pub note: str = ""
 }
 
-pub const STRUCTURE_SQL: str = "select 'index' as kind, c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as def from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = $1::oid union all select 'constraint', conname::text, pg_catalog.pg_get_constraintdef(oid) from pg_catalog.pg_constraint where conrelid = $1::oid union all select 'referenced', conrelid::regclass::text || ' ' || conname, pg_catalog.pg_get_constraintdef(oid) from pg_catalog.pg_constraint where confrelid = $1::oid union all select 'view', '', pg_catalog.pg_get_viewdef(oid, true) from pg_catalog.pg_class where oid = $1::oid and relkind in ('v','m') order by 1, 2"
+pub const STRUCTURE_SQL: str = "select 'index' as kind, c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as def, '' as note from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = $1::oid union all select 'constraint', conname::text, pg_catalog.pg_get_constraintdef(oid), '' from pg_catalog.pg_constraint where conrelid = $1::oid union all select 'referenced', conrelid::regclass::text || ' ' || conname, pg_catalog.pg_get_constraintdef(oid), '' from pg_catalog.pg_constraint where confrelid = $1::oid union all select 'view', '', pg_catalog.pg_get_viewdef(oid, true), '' from pg_catalog.pg_class where oid = $1::oid and relkind in ('v','m') union all select 'trigger', tgname::text, pg_catalog.pg_get_triggerdef(oid), case tgenabled when 'D' then 'disabled' when 'R' then 'replica only' when 'A' then 'always' else '' end from pg_catalog.pg_trigger where tgrelid = $1::oid and not tgisinternal union all select 'comment', '', pg_catalog.obj_description(oid, 'pg_class'), '' from pg_catalog.pg_class where oid = $1::oid and pg_catalog.obj_description(oid, 'pg_class') is not null union all select 'column_comment', attname::text, pg_catalog.col_description(attrelid, attnum), '' from pg_catalog.pg_attribute where attrelid = $1::oid and attnum > 0 and not attisdropped and pg_catalog.col_description(attrelid, attnum) is not null union all select 'partition_key', '', pg_catalog.pg_get_partkeydef(oid), '' from pg_catalog.pg_class where oid = $1::oid and relkind = 'p' order by 1, 2"
 
 pub fn parse_structure(r: dbcore.ResultSet) -> Vec<model.StructurePart> {
-    [model.StructurePart { kind: cell(row, 0), name: cell(row, 1), definition: cell(row, 2) } for row in r.rows]
+    [model.StructurePart { kind: cell(row, 0), name: cell(row, 1), definition: cell(row, 2), note: cell(row, 3) } for row in r.rows]
+}
+
+/// The server locks a table to write out what is defined on it, and to measure it. Whoever
+/// holds the table, perhaps an open transaction of this very window, would keep the
+/// catalog's connection waiting with everything else that is asked of it.
+priv const NO_WAITING: str = "select pg_catalog.set_config('lock_timeout', '1000', true)"
+
+/// STRUCTURE_SQL as it is sent: with every name spelled out, and giving up on a locked table.
+/// The third result is its own.
+pub fn structure_sql(oid: str) -> str { model.spelled_out([NO_WAITING, model.STRUCTURE_SQL], oid) }
+
+/// Partitions listed in the structure view; a table may have thousands.
+pub const PARTITIONS_LISTED: u64 = 200
+
+/// Before version 14 a table that was never analyzed looks like an empty one.
+/// How large a table is, and the tables it is made of or is a part of. Asked apart from the
+/// rest: with many partitions it takes longer, and one that is locked is enough to refuse it.
+pub fn storage_sql(oid: str) -> str {
+    let leaves = "(select c.oid as id where c.relkind <> 'p' union all select relid::oid from pg_catalog.pg_partition_tree(c.oid) where c.relkind = 'p' and isleaf) t join pg_catalog.pg_class l on l.oid = t.id"
+    model.spelled_out([
+        NO_WAITING.clone()
+        "select c.relkind::text, coalesce(z.known, 0)::text, coalesce(z.unknown, 0)::text, pg_catalog.pg_size_pretty(coalesce(z.heap, 0)), pg_catalog.pg_size_pretty(coalesce(z.indexes, 0)), pg_catalog.pg_size_pretty(coalesce(z.heap + z.indexes, 0)) from pg_catalog.pg_class c cross join lateral (select sum(greatest(l.reltuples, 0)::numeric)::bigint as known, count(*) filter (where l.reltuples < 0 or l.reltuples = 0 and l.relpages = 0 and pg_catalog.current_setting('server_version_num')::int < 140000) as unknown, sum(pg_catalog.pg_table_size(l.oid)) as heap, sum(pg_catalog.pg_indexes_size(l.oid)) as indexes from $leaves) z where c.oid = $$1::oid and c.relkind in ('r','p','m')"
+        "select s.oid::text, n.nspname, s.relname, s.relkind::text, coalesce(pg_catalog.pg_get_expr(s.relpartbound, s.oid), ''), pg_catalog.pg_size_pretty(pg_catalog.pg_total_relation_size(s.oid)), s.n::text from (select c.oid, c.relname, c.relnamespace, c.relkind, c.relpartbound, count(*) over () as n from pg_catalog.pg_inherits i join pg_catalog.pg_class c on c.oid = i.inhrelid where i.inhparent = $$1::oid order by c.relname, c.oid limit ${model.PARTITIONS_LISTED}) s join pg_catalog.pg_namespace n on n.oid = s.relnamespace order by s.relname, s.oid"
+        "select c.oid::text, n.nspname, c.relname, c.relkind::text, coalesce(pg_catalog.pg_get_expr(me.relpartbound, me.oid), '') from pg_catalog.pg_inherits i join pg_catalog.pg_class c on c.oid = i.inhparent join pg_catalog.pg_namespace n on n.oid = c.relnamespace join pg_catalog.pg_class me on me.oid = i.inhrelid where i.inhrelid = $$1::oid order by i.inhseqno"
+    ], oid)
+}
+
+/// A table that is a part of this one, or that this one is a part of.
+pub struct Kin {
+    pub rel: model.Relation
+    /// The values it holds, as `FOR VALUES …`; empty when it only inherits.
+    pub bound: str
+    pub size: str = ""
+}
+
+pub struct Storage {
+    /// Whether it has rows of its own to be counted; a view has not.
+    pub sized: bool = false
+    /// The planner's estimate, and of how many of its tables there is none.
+    pub rows: str = "0"
+    pub unknown: str = "0"
+    pub table: str = ""
+    pub indexes: str = ""
+    pub total: str = ""
+    pub children: Vec<model.Kin> = []
+    /// How many children there are, those not listed too.
+    pub child_count: str = "0"
+    pub parents: Vec<model.Kin> = []
+    /// Why nothing of this is known.
+    pub failed: str = ""
+}
+
+/// Reads the answers to `storage_sql`.
+pub fn parse_storage(got: Vec<dbcore.ResultSet>) -> model.Storage {
+    let out = model.Storage {}
+    if got.len() < 5 { return out }
+    for row in got[2].rows {
+        out.sized = true
+        out.rows = cell(row, 1)
+        out.unknown = cell(row, 2)
+        out.table = cell(row, 3)
+        out.indexes = cell(row, 4)
+        out.total = cell(row, 5)
+    }
+    for row in got[3].rows {
+        out.child_count = cell(row, 6)
+        out.children.push(model.Kin { rel: model.Relation { oid: cell(row, 0), schema: cell(row, 1), name: cell(row, 2), kind: cell(row, 3) }, bound: cell(row, 4), size: cell(row, 5) })
+    }
+    for row in got[4].rows {
+        out.parents.push(model.Kin { rel: model.Relation { oid: cell(row, 0), schema: cell(row, 1), name: cell(row, 2), kind: cell(row, 3) }, bound: cell(row, 4) })
+    }
+    out
 }
 
 /// The columns that take a value only with OVERRIDING SYSTEM VALUE.
@@ -252,7 +348,9 @@ pub fn ddl(rel: model.Relation, meta: model.TableMeta, parts: Vec<model.Structur
             }
         }
         let body = std.text.join(lines, ",\n")
-        out.push("create table $name (\n$body\n);\n")
+        let split = ""
+        for p in parts { if p.kind == "partition_key" { split = " partition by ${p.definition}" } }
+        out.push("create table $name (\n$body\n)$split;\n")
     }
     for p in parts {
         if p.kind != "index" { continue }
@@ -260,6 +358,18 @@ pub fn ddl(rel: model.Relation, meta: model.TableMeta, parts: Vec<model.Structur
         let owned = false
         for c in parts { if c.kind == "constraint" && c.name == p.name { owned = true } }
         if !owned { out.push("${p.definition};\n") }
+    }
+    for p in parts {
+        if p.kind != "trigger" { continue }
+        out.push("${p.definition};\n")
+        let how = match p.note { "disabled" => "disable", "replica only" => "enable replica", "always" => "enable always", _ => "" }
+        if !how.is_empty() { out.push("alter table $name $how trigger ${sqltext.quote_ident(p.name) ?? "\"\""};\n") }
+    }
+    let noun = match rel.kind { "v" => "view", "m" => "materialized view", _ => "table" }
+    for p in parts {
+        let text = sqltext.quote_literal(p.definition) ?? "''"
+        if p.kind == "comment" { out.push("comment on $noun $name is $text;\n") }
+        if p.kind == "column_comment" { out.push("comment on column $name.${sqltext.quote_ident(p.name) ?? "\"\""} is $text;\n") }
     }
     out
 }

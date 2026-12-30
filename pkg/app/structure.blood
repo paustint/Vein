@@ -1,0 +1,238 @@
+/// The structure view of a table: what it lists, when that is read, and how it is copied
+/// (CAT-07). The view, the menu and the clipboard all take their lines from
+/// `structure_lines`, so what is copied is what is seen.
+namespace app
+
+pub struct PartLine {
+    /// Heading of the section it stands in.
+    pub title: str
+    pub key: str
+    pub icon: Option<theme.Icon> = .None
+    pub ink: u32 = theme.MUTED
+    pub name: str = ""
+    /// A type or a size, in a column of its own.
+    pub kind: str = ""
+    pub rest: str = ""
+    /// What copying it gives: SQL where it is SQL. Empty for a remark.
+    pub copy: str = ""
+    /// A table it names, to be opened.
+    pub open: Option<model.Relation> = .None
+    /// Text of several lines, shown whole.
+    pub body: bool = false
+}
+
+pub fn TableTab.forget_structure(mut t: app.TableTab) {
+    t.parts = .None
+    t.storage = .None
+    t.backs = .None
+    t.structure_lost()
+}
+
+/// The reads on their way will not be answered.
+pub fn TableTab.structure_lost(mut t: app.TableTab) {
+    t.parts_job = 0
+    t.storage_job = 0
+    t.backs_job = 0
+    t.backs_error = ""
+    t.parts_failed = false
+}
+
+/// Reads what a structure on screen lacks, and nothing for one that is not looked at.
+pub fn settle_structures(mut s: app.App) {
+    for i in 0..s.windows.len() {
+        if !(s.windows[i].conn is .Connected) || s.windows[i].meta_down { continue }
+        // What points at a table is asked when a menu that lists it opens.
+        let about: u64 = if s.windows[i].context is .Some(c) { match c.target { .Row { tab, .. } => tab, .Back { tab, .. } => tab, _ => 0 } } else { 0 }
+        for n in 0..s.windows[i].tabs.len() {
+            if s.windows[i].tabs[n].id == about { read_backs(mut s, i, n) }
+            let w = s.windows[i]
+            let t = s.windows[i].tabs[n].table
+            let seen = t.show_structure && n == w.active
+            if !(w.tabs[n].kind is .Table) || t.meta is .None || t.rel.oid.is_empty() || !(seen || t.ddl_wanted) { continue }
+            let tab = w.tabs[n].id
+            let oid = t.rel.oid.clone()
+            if t.parts is .None && t.parts_job == 0 && !t.parts_failed {
+                let job = app.send(mut s.ctx, s.windows[i], s.windows[i].meta_key(), .Catalog, dbcore.Statement { sql: model.structure_sql(oid) }, .Structure { tab })
+                s.windows[i].tabs[n].table.parts_job = job
+            }
+            if seen && s.windows[i].tabs[n].table.storage is .None && s.windows[i].tabs[n].table.storage_job == 0 {
+                let job = app.send(mut s.ctx, s.windows[i], s.windows[i].meta_key(), .Catalog, dbcore.Statement { sql: model.storage_sql(oid) }, .Storage { tab })
+                s.windows[i].tabs[n].table.storage_job = job
+            }
+        }
+    }
+}
+
+/// Why the catalog did not answer about a table.
+pub fn unread(e: dbcore.PgError) -> str { if e.sqlstate == "55P03" { "the table is locked by another session or an open transaction. Refresh to try again" } else { e.message.clone() } }
+
+priv fn read_backs(mut s: app.App, i: u64, n: u64) {
+    let w = s.windows[i]
+    let t = w.tabs[n].table
+    if !(w.tabs[n].kind is .Table) || !app.is_oid(t.rel.oid) || t.backs.is_some() || t.backs_job != 0 || !t.backs_error.is_empty() { return }
+    let tab = w.tabs[n].id
+    let oid = t.rel.oid.clone()
+    let job = app.catalog(mut s.ctx, s.windows[i], model.REFERENCING_SQL, [.Some(oid)], .Referencing { tab })
+    s.windows[i].tabs[n].table.backs_job = job
+}
+
+priv fn estimate(z: model.Storage) -> str {
+    let rows: Option<u64> = try std.num.parse_u64(z.rows.clone())
+    let n = rows ?? 0
+    if z.unknown == "0" { return "about ${app.grouped(n)}" }
+    if n == 0 { "not known: never analyzed" } else { "about ${app.grouped(n)}, without the parts that were never analyzed" }
+}
+
+priv fn kin_line(title: str, key: str, k: model.Kin) -> app.PartLine {
+    let name = app.full_name(k.rel.schema, k.rel.name)
+    let rest = if k.bound.is_empty() { "inherits" } else { k.bound.clone() }
+    app.PartLine { title: title.clone(), key: key.clone(), icon: .Some(.Table2), name: name.clone(), kind: k.size.clone(), rest: rest.clone(), copy: "$name $rest", open: .Some(k.rel.clone()) }
+}
+
+/// Every line of the structure view, in order.
+pub fn structure_lines(t: app.TableTab) -> Vec<app.PartLine> {
+    let out: Vec<app.PartLine> = []
+    let .Some(meta) = t.meta else { return out }
+    let none: Vec<model.StructurePart> = []
+    let parts = t.parts ?? none
+    let about = "ABOUT"
+    for p in parts {
+        if p.kind == "comment" { out.push(app.PartLine { title: about.clone(), key: "comment", name: "Comment", rest: p.definition.clone(), copy: p.definition.clone() }) }
+        if p.kind == "partition_key" { out.push(app.PartLine { title: about.clone(), key: "split", name: "Partitioned by", rest: p.definition.clone(), copy: p.definition.clone() }) }
+    }
+    if t.storage is .Some(z) {
+        if !z.failed.is_empty() { out.push(app.PartLine { title: about.clone(), key: "unread", name: "Size", rest: "not read: ${z.failed}" }) }
+        if z.sized {
+            let rows = estimate(z)
+            out.push(app.PartLine { title: about.clone(), key: "rows", name: "Rows", rest: rows.clone(), copy: rows.clone() })
+            let size = "${z.total} (table ${z.table}, indexes ${z.indexes})"
+            out.push(app.PartLine { title: about.clone(), key: "size", name: "Size", rest: size.clone(), copy: size.clone() })
+        }
+        for n in 0..z.parents.len() {
+            let k = z.parents[n]
+            let of = app.full_name(k.rel.schema, k.rel.name)
+            let text = if k.bound.is_empty() { of.clone() } else { "$of ${k.bound}" }
+            out.push(app.PartLine { title: about.clone(), key: "parent$n", name: if k.bound.is_empty() { "Inherits" } else { "Partition of" }, rest: text.clone(), copy: text.clone(), open: .Some(k.rel.clone()) })
+        }
+    }
+    let said: Map<str, str> = []
+    for p in parts { if p.kind == "column_comment" { said.insert(p.name.clone(), p.definition.clone()) } }
+    for n in 0..meta.columns.len() {
+        let c = meta.columns[n]
+        let keyed = meta.key.contains(c.name)
+        let rest: Vec<str> = []
+        if keyed { rest.push("KEY") }
+        if c.not_null { rest.push("NOT NULL") }
+        if !c.default.is_empty() { rest.push(if c.generated { "generated ${c.default}" } else { "default ${c.default}" }) }
+        if c.identity { rest.push(if c.always { "identity, always" } else { "identity" }) }
+        if said.lookup(c.name) is .Some(text) { rest.push(text.clone()) }
+        let words = std.text.join(rest, "  ·  ")
+        out.push(app.PartLine { title: "COLUMNS", key: "c$n", icon: if keyed { .Some(.KeyRound) } else { .None }, ink: theme.WARNING, name: c.name.clone(), kind: c.type_name.clone(), rest: words.clone(), copy: "${c.name} ${c.type_name}${if words.is_empty() { "" } else { "  $words" }}" })
+    }
+    for n in 0..t.fks.len() {
+        let fk = t.fks[n]
+        let here = std.text.join([c.clone() for c in fk.columns], ", ")
+        let there = std.text.join([c.clone() for c in fk.targets], ", ")
+        let text = "($here) references ${fk.schema}.${fk.table} ($there)"
+        out.push(app.PartLine { title: "FOREIGN KEYS", key: "fk$n", icon: .Some(.Link2), name: fk.name.clone(), rest: text.clone(), copy: "${fk.name} $text" })
+    }
+    let kinds: Vec<str> = ["index", "constraint", "referenced", "trigger"]
+    let titles: Vec<str> = ["INDEXES", "CONSTRAINTS", "REFERENCED BY", "TRIGGERS"]
+    let icons: Vec<theme.Icon> = [.ListOrdered, .CircleDot, .Link2, .Terminal]
+    for g in 0..kinds.len() {
+        for n in 0..parts.len() {
+            let p = parts[n]
+            if p.kind != kinds[g] { continue }
+            // An index and a trigger are whole statements; the others are named by what
+            // stands before them.
+            let whole = g == 0 || g == 3
+            let rest = if p.note.is_empty() { p.definition.clone() } else { "(${p.note})  ${p.definition}" }
+            out.push(app.PartLine { title: titles[g].clone(), key: "p$n", icon: .Some(icons[g]), name: p.name.clone(), rest: move rest, copy: if whole { p.definition.clone() } else { "${p.name} ${p.definition}" } })
+        }
+    }
+    if t.storage is .Some(z) && !z.children.is_empty() {
+        let parted = t.rel.kind == "p"
+        let title = if parted { "PARTITIONS" } else { "INHERITED BY" }
+        for n in 0..z.children.len() { out.push(kin_line(title, "kid$n", z.children[n])) }
+        let all: Option<u64> = try std.num.parse_u64(z.child_count.clone())
+        let more = std.num.max(all ?? 0, z.children.len()) - z.children.len()
+        if more > 0 { out.push(app.PartLine { title: title.clone(), key: "more", rest: "and ${app.grouped(more)} more, not listed" }) }
+    }
+    for p in parts {
+        if p.kind == "view" { out.push(app.PartLine { title: "DEFINITION", key: "view", rest: p.definition.clone(), copy: p.definition.clone(), body: true }) }
+    }
+    out
+}
+
+/// All of it as text, for the clipboard.
+pub fn structure_text(t: app.TableTab) -> str {
+    let out = "${app.full_name(t.rel.schema, t.rel.name)}\n"
+    let title = ""
+    for p in app.structure_lines(t) {
+        if p.title != title {
+            title = p.title.clone()
+            out.push("\n$title\n")
+        }
+        if p.body {
+            out.push("${p.rest}\n")
+            continue
+        }
+        let cells: Vec<str> = []
+        for c in [p.name.clone(), p.kind.clone(), p.rest.clone()] { if !c.is_empty() { cells.push(c.clone()) } }
+        out.push("${std.text.join(cells, "\t")}\n")
+    }
+    out
+}
+
+/// Heights of a heading and of the space after the last line.
+priv const TITLE_ROW: f32 = 38.0
+
+priv fn part_title(mut v: ui.View<app.Act>, key: str, text: str, l: app.Look) {
+    v.row(key, ui.Box { h: .Fixed(TITLE_ROW), align: .End, pad: ui.Insets.xy(16.0, 8.0) }) { mut v => v.text("t", text, l.section) }
+}
+
+/// A line: a name, what it is, and the rest.
+priv fn part_row(mut v: ui.View<app.Act>, p: app.PartLine, lit: bool, l: app.Look) {
+    v.row(p.key, ui.Box { h: .Fixed(app.LINE_H), gap: 10.0, align: .Center, style: if lit { l.on } else { l.item }, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        if p.icon is .Some(which) { theme.icon(mut v, "icon", which, p.ink, 13.0) } else { v.spacer("icon", .Fixed(13.0), .Fixed(13.0)) }
+        v.text_box("name", p.name, .Fixed(220.0), .Hug, l.text)
+        // Code, a type or a definition, in the second column; what is said of it in the third.
+        if !p.kind.is_empty() {
+            v.text_box("kind", p.kind, .Fixed(210.0), .Fixed(app.TEXT_H), l.code)
+            v.text_box("rest", grid.display_text(p.rest, 400), .Fill, .Fixed(app.TEXT_H), l.note)
+        } else {
+            v.text_box("rest", grid.display_text(p.rest, 400), .Fill, .Fixed(app.TEXT_H), if p.title == "ABOUT" { l.soft } else { l.code })
+        }
+        if p.open is .Some(rel) { app.icon_button(mut v, "open", .Table2, "Open ${rel.name}", theme.MUTED, l.reveal, .OpenRelation { rel: rel.clone() }, 21.0, 13.0) }
+        if !p.copy.is_empty() { app.icon_button(mut v, "copy", .Copy, "Copy ${if p.name.is_empty() { "this" } else { p.name.clone() }}", theme.MUTED, l.reveal, .CopyText { text: p.copy.clone() }, 21.0, 13.0) }
+    }
+}
+
+pub fn structure(w: app.Win, t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
+    v.scroll("structure", ui.Box { h: .Fill }) { mut v =>
+        let title = ""
+        for p in app.structure_lines(t) {
+            if p.title != title {
+                title = p.title.clone()
+                part_title(mut v, "h$title", title, l)
+            }
+            let name = p.name.clone()
+            let copy = p.copy.clone()
+            let rel = p.open.clone()
+            if p.body {
+                v.col(p.key, ui.Box { h: .Hug }) { mut v =>
+                    let k: u64 = 0
+                    for line in p.rest.lines() {
+                        v.row("v$k", ui.Box { h: .Fixed(app.TEXT_H), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => v.text("t", line, l.code) }
+                        k += 1
+                    }
+                }
+            } else {
+                let lit = w.context is .Some(c) && c.target is .Part { text: open, name: of, .. } && open == copy && of == name
+                part_row(mut v, p, lit, l)
+            }
+            if !copy.is_empty() { app.on_context(mut v, { => .Part { name: name.clone(), text: copy.clone(), open: rel.clone() } }) }
+        }
+        v.spacer("end", .Fill, .Fixed(16.0))
+    }
+}

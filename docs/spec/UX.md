@@ -25,7 +25,7 @@ scratch files, every command), cmd-Enter run (cmd-shift-Enter all), cmd-. cancel
 cmd-S apply/save, cmd-Z undo, cmd-R refresh, cmd-O open a .sql file,
 cmd-L filter schemas, cmd-shift-L log, cmd-shift-F search tables,
 cmd-F columns (find in the editor, filter in a result), cmd-E WHERE, cmd-K filter by cell (cmd-shift-K exclude),
-cmd-B follow foreign key, cmd-I record sidebar, cmd-shift-C copy special,
+cmd-B follow foreign key, cmd-shift-B referenced by, cmd-shift-Z redo, cmd-, settings, cmd-plus / cmd-minus / cmd-0 text size, cmd-I record sidebar, cmd-shift-C copy special,
 cmd-shift-[ and ] previous/next tab, cmd-1 to cmd-9 a tab by number (9 is the last),
 cmd-/ comment lines, cmd-V one value into a cell.
 
@@ -38,6 +38,12 @@ either back.
 The inline list of names takes up, down, Return, Tab and Escape only while it is on screen; its foot says so.
 A foreign key's cell ends in an arrow in the accent's colour, and a NULL has none. With several keys the choice opens as a
 menu at the arrow. A selection count appears in the status bar from two rows on.
+
+Filter chips: a press on a chip edits it, its ✕ removes it. Between two chips stands `and` or `or`; a press turns it over. Chips
+joined with `or` stand in brackets, as they do in the SQL.
+
+A text of several lines opens in the record sidebar where its field was. Going elsewhere stages it, Escape asks once. When its row
+is no longer the one shown, the same editor stands in a dialog: text being typed is never out of sight.
 
 Right-click menus open at the pointer, one pixel off it, and move in from the window's edges; a
 submenu opens beside its entry, or on the other side when there is no room. Order: open, copy, add,

@@ -192,7 +192,7 @@ test "[DATA-04] a filter for NULL has no value to fill in" {
         po_open(mut t, "dbx_po_null")
         t.pick_filter_column("price")
         t.click(testkit.in_body("filter").child("op_box").child("op"))
-        t.click(testkit.in_body("filter").child("op_box").child("anchor").child("panel").child("opt8"))
+        t.click(testkit.in_body("filter").child("op_box").child("anchor").child("panel").child("opt13"))
         assert t.w.rect_of(t.filter_value()).is_none()
         // The keyboard is on the button that adds it.
         t.key(.Enter)

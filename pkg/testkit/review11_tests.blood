@@ -359,7 +359,7 @@ test "[DATA-03] a count and an export are of the rows on screen while others are
         t.click(testkit.status("count"))
         assert t.shows("1 row found")
         // The chip that is dropped is the one that was pressed.
-        t.click(testkit.in_body("chips").child("chip0"))
+        t.click(testkit.in_body("chips").child("chip0").child("x"))
         assert ra_table(t).base.len() == 5
         r4_drop("dbx_rb_wait")
     }

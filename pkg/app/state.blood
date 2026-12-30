@@ -110,6 +110,10 @@ pub struct TableTab {
     pub filter_column: str = ""
     pub filter_op: model.FilterOp = .Eq
     pub filter_value: str = ""
+    /// The filter being put together looks in every column.
+    pub filter_everywhere: bool = false
+    /// The filter that is being changed; nothing while a new one is put together.
+    pub filter_edit: Option<model.Filter> = .None
     pub filter_menu: app.FilterMenu = app.FilterMenu.Closed
     /// The filter row is showing, and whether it takes SQL instead of a column.
     pub filter_open: bool = false
@@ -130,9 +134,18 @@ pub struct TableTab {
     pub locked: bool = false
     pub show_hidden_columns: bool = false
     pub fks: Vec<model.ForeignKey> = []
-    /// Indexes, constraints and view text, loaded when the structure is first shown.
+    /// The keys that point here, read when a row's menu first asks, and why they were not.
+    pub backs: Option<Vec<model.ForeignKey>> = .None
+    pub backs_job: u64 = 0
+    pub backs_error: str = ""
+    /// Indexes, constraints and view text, loaded when the structure is first shown, and
+    /// the read that will bring them. One that failed is not repeated by itself.
     pub parts: Option<Vec<model.StructurePart>> = .None
-    pub parts_loading: bool = false
+    pub parts_job: u64 = 0
+    pub parts_failed: bool = false
+    /// The same for sizes and partitions, which may have to wait for a lock.
+    pub storage: Option<model.Storage> = .None
+    pub storage_job: u64 = 0
     /// What it was opened for, done once its rows are there.
     pub wanted: app.OpenFor = app.OpenFor.Data
     /// The table that was meant for: another of its name is not.
@@ -323,6 +336,7 @@ pub enum Dialog {
     Dump { dump: app.Dump, scroll: app.DialogScroll = app.DialogScroll {} }
     QueryLog
     Ddl { ddl: app.Ddl }
+    Settings { folder: str, error: str = "", note: str = "" }
 }
 
 /// Where the apply state machine is (EDIT-04).
@@ -424,6 +438,9 @@ pub struct Win {
     pub status: str = ""
     pub palette: Option<app.Palette> = .None
     pub show_record: bool = false
+    pub record_w: f32 = app.RECORD_W
+    /// Where the pointer took hold of its edge.
+    pub record_grab: Option<f32> = .None
     /// The sidebar is folded away.
     pub side_hidden: bool = false
     /// What the sidebar was dragged to, and where its edge is held.
@@ -466,6 +483,8 @@ pub enum Purpose {
     PaletteSearch
     ForeignKeys { tab: u64 }
     Structure { tab: u64 }
+    Storage { tab: u64 }
+    Referencing { tab: u64 }
     /// The oid of a table known by name.
     Resolve { tab: u64 }
     Startup
@@ -535,6 +554,10 @@ pub enum Effect {
     /// Answers with `ExportExists` rather than overwriting unless `replace`.
     WriteExport { win: u64, tab: u64, path: str, text: str, format: dbcore.ExportFormat, replace: bool, note: str }
     SavePrefs { json: str }
+    /// Makes the folder if it is not there; answers `ScratchReady`. Empty: the usual one.
+    TryScratch { win: u64, path: str }
+    /// What relative names of saved queries are in from now on.
+    UseScratch { path: str }
     /// Reload a tab's file if it changed on disk and the tab has nothing unsaved (SQL-03).
     CheckScratch { win: u64, tab: u64, file: str, text: str }
     RenameScratch { win: u64, from: str, to: str }
@@ -591,6 +614,7 @@ pub struct Ctx {
     pub pending: Vec<app.Pending> = []
     /// Paths relative to the scratch folder, `/` between folders.
     pub scratch_files: Vec<str> = []
+    pub scratch_dir: str = ""
     pub scratch_folders: Vec<str> = []
     pub prefs: model.Prefs = model.Prefs {}
     /// The session file as last saved, and whether the windows are being torn down.
@@ -700,6 +724,8 @@ pub enum Act {
     NewObject { kind: app.NewKind, schema: str }
     AskDdl { op: app.DdlOp, on: app.DdlOn }
     CopyText { text: str }
+    /// Everything the structure view lists.
+    CopyStructure
     CloseOthers { tab: u64 }
     RefreshSchemas
     RefreshSchema { oid: str }
@@ -758,14 +784,28 @@ pub enum Act {
     PickFilterOp { op: model.FilterOp }
     /// Takes back the last staged change.
     Undo
+    Redo
+    /// Gives up what is staged in the selected cells, or in the rows they are in.
+    Revert { rows: bool }
     /// The pointer came over, or left, a place with a shape of its own.
     Pointer { shape: ui.PointerCursor }
     CycleFilterOp
     /// Asks again for the page that failed.
     RetryPage
     FilterValue { text: str }
+    /// Adds the filter that was put together, or puts it in the place of the one being changed.
     AddFilter
+    /// The same, joined to the filter before it with OR.
+    AddFilterOr
     RemoveFilter { index: u64 }
+    /// Puts a filter back in the filter row, to be changed.
+    EditFilter { index: u64 }
+    CancelFilterEdit
+    /// Joins a filter to the one before it the other way: OR for AND.
+    JoinFilter { index: u64 }
+    FilterEverywhere
+    /// Starts a filter that looks in every column.
+    SearchRows
     WhereText { text: str }
     ApplyWhere
     FocusWhere
@@ -801,6 +841,8 @@ pub enum Act {
     RecordRow { delta: i64 }
     /// NULL for a field of the record sidebar.
     RecordNull { row: u64, id: str, col: u64, page: u64 }
+    /// Makes a field that holds nothing hold empty text.
+    RecordEmpty { row: u64, id: str, col: u64, page: u64 }
     /// The bar beside an editor: its first line, and where the thumb is held.
     EditorBar { tab: u64, top: u64, grab: Option<f32> }
     /// The bar under it: the first column shown.
@@ -819,6 +861,8 @@ pub enum Act {
     CopyDdl
     CopyPlan
     SideDrag { phase: grid.Phase, x: f32 }
+    RecordDrag { phase: grid.Phase, x: f32 }
+    RecordBy { delta: f32 }
     /// Wider or narrower by `delta`; zero puts the sidebar back.
     SideBy { delta: f32 }
     /// The log's upper edge, dragged to `y`.
@@ -991,13 +1035,21 @@ pub enum Act {
     /// The value on screen laid out, or as it is stored.
     SwapValue
     /// Opens a cell of the active tab, for the record sidebar.
-    OpenCell { row: u64, id: str, col: u64, page: u64 }
+    OpenCell { row: u64, id: str, col: u64, page: u64, beside: bool = false }
+    CellWindow
     DiscardAndClose
     Primary
     Status { text: str }
     /// A report from the database driver; `win` is ignored.
     Db { event: dbcore.Event }
     ScratchListed { files: Vec<str> }
+    ScratchReady { path: str, standard: bool, error: str }
+    OpenSettings
+    TextSize { delta: i64 }
+    PageRows { rows: u64 }
+    SettingsFolder { text: str }
+    UseFolder
+    UsualFolder
     /// Wakes the app so the host can read the database; changes nothing.
     Tick
 }
@@ -1016,6 +1068,7 @@ pub fn App.add_window(mut s: app.App) -> u64 {
     s.last_window += 1
     let w = app.Win { id: s.last_window }
     if s.ctx.prefs.side_width > 0 { w.side_w = s.ctx.prefs.side_width.to_f32() }
+    if s.ctx.prefs.record_width > 0 { w.record_w = s.ctx.prefs.record_width.to_f32() }
     if s.ctx.prefs.log_height > 0 { w.log_h = s.ctx.prefs.log_height.to_f32() }
     if !s.profiles.is_empty() {
         w.show_form(app.form_of(s.profiles[0]))

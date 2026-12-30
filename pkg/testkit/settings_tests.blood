@@ -1,0 +1,182 @@
+/// Settings: the size of the text, rows on a page, and the folder of saved queries (WIN-08).
+namespace testkit
+
+priv fn se_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn se_seed(db: str) needs { pq.Libpq } {
+    se_drop(db)
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, "create table item (id int primary key, name text); insert into item select g, 'name ' || g from generate_series(1, 700) g")
+}
+
+priv fn se_tab(t: testkit.Harness) -> view app.Tab from t {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active]
+}
+
+priv fn se_open(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("public")
+    t.click_table("item")
+}
+
+priv fn se_read(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? "<missing>"
+}
+
+test "[WIN-08] cmd-plus and cmd-minus change the size of the text, in the grid and the editor, for good" {
+    provide { pq.Libpq, std.sys.Host } {
+        se_seed("dbx_se_text")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        se_open(mut t, "dbx_se_text")
+        let row = se_tab(t).grid.row_h()
+        let wide = se_tab(t).grid.width(se_tab(t).table.data, 1)
+        for _ in 0..5 { t.cmd('=') }
+        t.chord('+')
+        assert se_tab(t).grid.pt == 19.0 && se_tab(t).grid.row_h() > row + 10.0 && se_tab(t).grid.width(se_tab(t).table.data, 1) > wide
+        // What is under the pointer is what is picked, at any size.
+        t.click_at(t.cell(6, 1).0, t.cell(6, 1).1)
+        assert se_tab(t).grid.cursor == grid.CellRef { row: 6, col: 1 }
+        t.edit_cell(5, 1, "bigger")
+        assert se_tab(t).table.data.value(5, 1) is .Some(v) && v == "bigger"
+        // The last row can be reached and seen whole.
+        t.key(.End, ui.Mods { cmd: true })
+        let (last, foot) = t.cell(se_tab(t).grid.cursor.row - se_tab(t).grid.top, 1)
+        t.click_at(last, foot)
+        assert se_tab(t).grid.cursor.row == 299
+        t.cmd('-')
+        assert se_tab(t).grid.pt == 18.0
+        // The editor, in a tab opened since, and a click in it.
+        t.cmd('t')
+        t.type_text("select 1;")
+        t.key(.Enter)
+        t.type_text("select 2;")
+        t.key(.Enter)
+        t.type_text("select 3")
+        let .Some(r) = t.w.rect_of(app.editor_focus_id(t.active_tab())) else {
+            assert false
+            return
+        }
+        let high = se_tab(t).query.editor.line_h()
+        assert se_tab(t).query.editor.pt == 19.0 && high > editor.LINE_H
+        t.click_at(r.x + 200.0, r.y + high * 1.5)
+        assert se_tab(t).query.editor.caret() == 19
+        t.close()
+        let u = testkit.restart(root, [])
+        defer u.close()
+        assert app.text_size(u.s.app.ctx.prefs) == 18
+        u.cmd('0')
+        assert app.text_size(u.s.app.ctx.prefs) == 13
+        for _ in 0..30 { u.cmd('-') }
+        assert app.text_size(u.s.app.ctx.prefs) == app.TEXT_LEAST
+        se_drop("dbx_se_text")
+    }
+}
+
+test "[WIN-08] a column's width is kept for the usual size of text, whatever size it was dragged at" {
+    provide { pq.Libpq, std.sys.Host } {
+        se_seed("dbx_se_wide")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        se_open(mut t, "dbx_se_wide")
+        for _ in 0..13 { t.cmd('=') }
+        assert app.text_size(t.s.app.ctx.prefs) == 24
+        let (x, y) = t.cell(0, 1)
+        let half = se_tab(t).grid.width(se_tab(t).table.data, 1) / 2.0
+        let top = y - se_tab(t).grid.row_h()
+        t.send(.Move { x: x + half, y: top })
+        t.send(.Down { x: x + half, y: top })
+        t.send(.Move { x: x + half + 100.0, y: top })
+        t.send(.Up { x: x + half + 100.0, y: top })
+        let big = se_tab(t).grid.width(se_tab(t).table.data, 1)
+        assert big > half * 2.0 + 90.0
+        t.cmd('0')
+        let small = se_tab(t).grid.width(se_tab(t).table.data, 1)
+        assert small < big * 0.6
+        t.cmd('w')
+        t.click_table("item")
+        assert std.f32.abs(se_tab(t).grid.width(se_tab(t).table.data, 1) - small) < 2.0
+        se_drop("dbx_se_wide")
+    }
+}
+
+test "[WIN-08] the rows on a page are as many as was chosen, page after page" {
+    provide { pq.Libpq, std.sys.Host } {
+        se_seed("dbx_se_rows")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        se_open(mut t, "dbx_se_rows")
+        assert se_tab(t).table.base.len() == 300
+        t.run_command("next page")
+        assert t.shows("Rows 301–600")
+        t.cmd(',')
+        assert t.shows("Rows on a page")
+        t.click(app.dialog_id().child("rows").child("rows100"))
+        assert se_tab(t).table.base.len() == 100 && se_tab(t).table.query.page == 0
+        t.key(.Escape)
+        assert t.shows("Rows 1–100")
+        t.run_command("next page")
+        t.run_command("next page")
+        assert t.shows("Rows 201–300") && se_tab(t).table.base[0][0] is .Some(id) && id == "201"
+        t.close()
+        let u = testkit.restart(root, [])
+        defer u.close()
+        assert app.rows_a_page(u.s.app.ctx.prefs) == 100
+        se_drop("dbx_se_rows")
+    }
+}
+
+test "[WIN-08] saved queries go to the folder that was chosen, and open tabs keep their files" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        t.connect("postgres")
+        t.cmd('t')
+        t.type_text("select 'old'")
+        assert se_read("$root/scratch/query-1.sql") == "select 'old'"
+        std.sys.Fs.make_dir_all("$root/mine/team")?
+        std.sys.write_text("$root/mine/query-1.sql", "select 'theirs'")?
+        t.cmd(',')
+        let folder = app.dialog_id().child("folder")
+        // Not a whole path, and a place where no folder can be.
+        t.fill(folder, "mine")
+        t.key(.Enter)
+        assert t.shows("Enter the whole path")
+        t.fill(folder, "$root/mine/query-1.sql")
+        t.key(.Enter)
+        assert t.shows("not a folder") && t.s.app.ctx.scratch_dir == "$root/scratch"
+        t.fill(folder, "$root/mine/")
+        t.click(app.dialog_id().child("actions").child("use"))
+        assert t.s.app.ctx.scratch_dir == "$root/mine" && t.s.app.ctx.scratch_files.len() == 1 && t.shows("left where they are")
+        t.key(.Escape)
+        // The open tab goes on in its own file, not in the one of that name in the new folder.
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text(" ")
+        assert se_read("$root/scratch/query-1.sql").trim() == "select 'old'" && se_read("$root/scratch/query-1.sql") != "select 'old'"
+        assert se_read("$root/mine/query-1.sql") == "select 'theirs'"
+        // A new one is saved in the new folder.
+        t.cmd('t')
+        t.type_text("select 'new'")
+        assert se_read("$root/mine/query-2.sql") == "select 'new'" && se_read("$root/scratch/query-2.sql") == "<missing>"
+        t.close()
+        let u = testkit.restart(root, [])
+        defer u.close()
+        assert u.s.app.ctx.scratch_dir == "$root/mine"
+        assert u.s.app.windows[0].tabs[0].query.editor.text().trim() == "select 'old'" && u.s.app.windows[0].tabs[1].query.editor.text() == "select 'new'"
+        // Back to where they usually are: each tab is again known by its name there.
+        u.cmd(',')
+        u.click(app.dialog_id().child("actions").child("standard"))
+        assert u.s.app.ctx.scratch_dir == "$root/scratch" && u.s.app.ctx.prefs.scratch_dir.is_empty()
+        assert u.s.app.windows[0].tabs[0].query.file == "query-1.sql" && u.s.app.windows[0].tabs[1].query.file == "$root/mine/query-2.sql"
+    }
+}

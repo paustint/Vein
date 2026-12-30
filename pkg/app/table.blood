@@ -208,6 +208,31 @@ pub fn TableTab.filtered(t: app.TableTab) -> bool {
     !q.filters.is_empty() || !q.raw_where.trim().is_empty()
 }
 
+/// Puts a filter in the filter row, to be changed there.
+pub fn TableTab.take_filter(mut t: app.TableTab, move f: model.Filter) {
+    t.filter_everywhere = f.everywhere
+    if !f.everywhere { t.filter_column = f.column.clone() }
+    t.filter_op = f.op
+    t.filter_value = f.value.clone()
+}
+
+pub fn TableTab.end_filter_edit(mut t: app.TableTab) {
+    if t.filter_edit.is_none() { return }
+    t.filter_edit = .None
+    t.filter_value = ""
+}
+
+/// Where the `index`th of the filters on screen stands among those being asked for, which
+/// may lack it already.
+pub fn TableTab.filter_place(t: app.TableTab, index: u64) -> Option<u64> {
+    let here = t.here().query.filters
+    if index >= here.len() { return .None }
+    let all = t.query.filters
+    if index < all.len() && all[index].asks_same(here[index]) { return .Some(index) }
+    for n in 0..all.len() { if all[n].asks_same(here[index]) { return .Some(n) } }
+    .None
+}
+
 /// The page asked for is not coming: goes back to what the rows on screen are. What was
 /// asked is kept for `RetryPage`, and a filter just added as a draft.
 pub fn TableTab.fall_back(mut t: app.TableTab) {
@@ -217,11 +242,18 @@ pub fn TableTab.fall_back(mut t: app.TableTab) {
     t.failed = .Some(app.Asked { query: model.copy_query(t.query), guard: t.restored_where.clone() })
     let .Some(was) = t.shown else { return }
     let n = t.query.filters.len()
+    let was_edit: Option<model.Filter> = .None
     if n > was.query.filters.len() && !(t.query.filters[n - 1].op is .Distinct | .NoneOf) {
-        t.filter_column = t.query.filters[n - 1].column.clone()
-        t.filter_op = t.query.filters[n - 1].op
-        t.filter_value = t.query.filters[n - 1].value.clone()
+        t.take_filter(model.copy_filter(t.query.filters[n - 1]))
+    } else if n == was.query.filters.len() {
+        // One that was changed goes on being changed.
+        for k in 0..n { if !t.query.filters[k].asks_same(was.query.filters[k]) { was_edit = .Some(model.copy_filter(was.query.filters[k])) } }
+        for k in 0..n { if !t.query.filters[k].asks_same(was.query.filters[k]) {
+            t.take_filter(model.copy_filter(t.query.filters[k]))
+            break
+        } }
     }
+    if was_edit.is_some() { t.filter_edit = move was_edit }
     let query = model.copy_query(was.query)
     let guard = was.guard.clone()
     t.query = move query
@@ -254,6 +286,8 @@ pub fn load_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
         w.tabs[i].table.deferred = true
         return
     }
+    // Later pages go on from a first one of the same size.
+    if w.tabs[i].table.query.page == 0 { w.tabs[i].table.query.page_size = app.rows_a_page(x.prefs) }
     let sql = model.page_sql(w.tabs[i].table.rel, meta, w.tabs[i].table.query)
     let job = app.bound(mut x, w, .Data, move sql, .Page { tab: w.tabs[i].id }, w.tabs[i].table.guarded())
     w.tabs[i].table.loading = true
@@ -299,7 +333,7 @@ pub fn page_arrived(mut t: app.TableTab, result: dbcore.ResultSet) {
     t.failed = .None
     // A count asked for while these were on their way was about the rows before them.
     let before = t.here().query
-    if before.raw_where != t.query.raw_where || !same_filters(before.filters, t.query.filters) { t.forget_count() }
+    if before.raw_where != t.query.raw_where || !model.same_filters(before.filters, t.query.filters) { t.forget_count() }
     t.shown = .Some(app.Asked { query: model.copy_query(t.query), guard: t.restored_where.clone() })
     if t.notice == app.ROLLED_BACK { t.notice = "" }
     // The statement fetched `xmin` whenever the table itself allows editing.
@@ -488,6 +522,77 @@ pub fn undo(mut t: app.TableTab) {
     }
     t.conflict = []
     t.notice = "Undid the last change"
+    t.refresh()
+}
+
+/// Makes the change again that undo took back.
+pub fn redo(mut t: app.TableTab) {
+    if t.applying {
+        t.notice = "Wait for the changes being applied"
+        return
+    }
+    if !t.editable() { return }
+    if !t.staged.redo() {
+        t.notice = "Nothing to redo"
+        return
+    }
+    t.conflict = []
+    t.notice = "Redid the change"
+    t.refresh()
+}
+
+/// Whether anything is staged in these rows, or with `cols` in those cells of them.
+pub fn TableTab.touched(t: app.TableTab, rows: Vec<u64>, cols: Option<Vec<u64>>) -> bool {
+    for r in rows {
+        if r >= t.base.len() {
+            let n = r - t.base.len()
+            if n >= t.staged.inserts.len() { continue }
+            let .Some(some) = cols else { return true }
+            for c in some { if c < t.data.columns.len() && t.staged.inserts[n].any({ e => e.column == t.data.columns[c] }) { return true } }
+            continue
+        }
+        let .Some(i) = t.staged.find(key_of(t, r)) else { continue }
+        let .Some(some) = cols else { return true }
+        // An edit under a deletion is not to be seen, and goes with the row.
+        if t.staged.rows[i].delete { continue }
+        for c in some { if c < t.data.columns.len() && t.staged.rows[i].cells.any({ e => e.column == t.data.columns[c] }) { return true } }
+    }
+    false
+}
+
+/// Gives up what is staged in these rows, given top to bottom, or in some cells of them, as
+/// one change that undo brings back. A new row goes; a cell of one goes back to its default.
+pub fn revert(mut t: app.TableTab, rows: Vec<u64>, cols: Option<Vec<u64>>) {
+    if t.applying || !t.editable() { return }
+    if !t.touched(rows, cols) {
+        t.notice = "Nothing is staged there"
+        return
+    }
+    t.staged.remember()
+    let k = rows.len()
+    while k > 0 {
+        k -= 1
+        let r = rows[k]
+        if r >= t.base.len() {
+            let n = r - t.base.len()
+            if n >= t.staged.inserts.len() { continue }
+            match cols {
+                .None => t.staged.remove_insert(n)
+                .Some(some) => {
+                    let gone = [t.data.columns[c].clone() for c in some if c < t.data.columns.len()]
+                    t.staged.inserts[n] = [model.CellEdit { column: e.column.clone(), value: e.value.clone() } for e in t.staged.inserts[n] if !gone.contains(e.column)]
+                }
+            }
+            continue
+        }
+        let key = key_of(t, r)
+        let .Some(i) = t.staged.find(key) else { continue }
+        match cols {
+            .None => t.staged.drop_row(i)
+            .Some(some) => { if !t.staged.rows[i].delete { for c in some { if c < t.data.columns.len() { t.staged.drop_cell(key, t.data.columns[c]) } } } }
+        }
+    }
+    t.notice = if cols.is_some() { "Reverted" } else if rows.len() == 1 { "Reverted the row" } else { "Reverted the rows" }
     t.refresh()
 }
 
@@ -757,7 +862,9 @@ pub fn export_sql(t: app.TableTab) -> model.Sql {
     q.page_size = 0
     q.after = []
     // No key columns means no xmin column in the output.
-    model.page_sql(t.rel, model.TableMeta {}, q)
+    let columns: Vec<model.ColumnInfo> = []
+    if t.meta is .Some(m) { for c in m.columns { columns.push(model.ColumnInfo { name: c.name.clone(), type_name: "" }) } }
+    model.page_sql(t.rel, model.TableMeta { columns }, q)
 }
 
 /// A result that is all here, as a file of the given format.

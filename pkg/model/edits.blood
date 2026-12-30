@@ -45,6 +45,10 @@ pub struct Staged {
     pub bound: Vec<dbcore.Column> = []
     /// Earlier states, newest last.
     pub history: Vec<model.Snapshot> = []
+    /// States that undo went back from, nearest last. They hold while the changes are still
+    /// as the last undo or redo left them, which is kept in `left`.
+    pub future: Vec<model.Snapshot> = []
+    pub left: Option<model.Snapshot> = .None
 }
 
 priv fn copy_edit(r: model.RowEdit) -> model.RowEdit {
@@ -70,33 +74,71 @@ priv fn Staged.matches(s: model.Staged, past: model.Snapshot) -> bool {
     true
 }
 
+priv fn Staged.snapshot(s: model.Staged) -> model.Snapshot {
+    let inserts: Vec<Vec<model.CellEdit>> = []
+    for cells in s.inserts { inserts.push([copy_cell(c) for c in cells]) }
+    model.Snapshot { rows: [copy_edit(r) for r in s.rows], inserts: move inserts, origins: [o.clone() for o in s.origins], insert_ids: s.insert_ids.clone() }
+}
+
+priv fn Staged.restore(mut s: model.Staged, move past: model.Snapshot) {
+    match move past { model.Snapshot { rows, inserts, origins, insert_ids } => {
+        s.rows = move rows
+        s.inserts = move inserts
+        s.origins = move origins
+        s.insert_ids = move insert_ids
+    } }
+    s.left = .Some(s.snapshot())
+}
+
 /// Notes the present state, to come back to it with `undo`. Call before a change.
 pub fn Staged.remember(mut s: model.Staged) {
     if s.history.len() >= model.UNDO_KEEP { let _ = try s.history.remove(0) }
-    let rows = [copy_edit(r) for r in s.rows]
-    let inserts: Vec<Vec<model.CellEdit>> = []
-    for cells in s.inserts { inserts.push([copy_cell(c) for c in cells]) }
-    s.history.push(model.Snapshot { rows: move rows, inserts: move inserts, origins: [o.clone() for o in s.origins], insert_ids: s.insert_ids.clone() })
+    s.history.push(s.snapshot())
 }
+
+/// Whether nothing was changed since the last undo or redo.
+priv fn Staged.untouched(s: model.Staged) -> bool { match s.left { .Some(at) => s.matches(at), .None => false } }
 
 /// Goes back to the last state that differs; false when there is none.
 pub fn Staged.undo(mut s: model.Staged) -> bool {
+    // What was undone before a new change is no longer what comes next.
+    if !s.untouched() { s.future.clear() }
     loop {
         let taken: Option<model.Snapshot> = try s.history.pop()
         let .Some(past) = move taken else { return false }
         if s.matches(past) { continue }
-        s.rows = [copy_edit(r) for r in past.rows]
-        let inserts: Vec<Vec<model.CellEdit>> = []
-        for cells in past.inserts { inserts.push([copy_cell(c) for c in cells]) }
-        s.inserts = move inserts
-        s.origins = [o.clone() for o in past.origins]
-        s.insert_ids = past.insert_ids.clone()
+        s.future.push(s.snapshot())
+        s.restore(move past)
         return true
     }
 }
 
-/// Undo does not reach back past this point.
-pub fn Staged.forget(mut s: model.Staged) { s.history.clear() }
+/// Makes the change again that undo took back; false when there is none.
+pub fn Staged.redo(mut s: model.Staged) -> bool {
+    if !s.untouched() {
+        s.future.clear()
+        return false
+    }
+    let taken: Option<model.Snapshot> = try s.future.pop()
+    let .Some(next) = move taken else { return false }
+    s.remember()
+    s.restore(move next)
+    true
+}
+
+/// Undo and redo do not reach past this point.
+pub fn Staged.forget(mut s: model.Staged) {
+    s.history.clear()
+    s.future.clear()
+    s.left = .None
+}
+
+/// Gives up the edit of one cell of a row.
+pub fn Staged.drop_cell(mut s: model.Staged, key: Vec<str>, column: str) {
+    let .Some(i) = s.find(key) else { return }
+    s.rows[i].cells = [copy_cell(c) for c in s.rows[i].cells if c.column != column]
+    if s.rows[i].cells.is_empty() && !s.rows[i].delete { s.drop_row(i) }
+}
 
 priv fn same(a: Vec<str>, b: Vec<str>) -> bool {
     if a.len() != b.len() { return false }
@@ -168,7 +210,7 @@ pub fn Staged.clear(mut s: model.Staged) {
     s.inserts.clear()
     s.origins.clear()
     s.insert_ids.clear()
-    s.history.clear()
+    s.forget()
     s.table = ""
     s.bound = []
 }

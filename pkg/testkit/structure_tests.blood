@@ -1,0 +1,205 @@
+/// The structure view: what it reads and when, and what is copied from it (CAT-07).
+namespace testkit
+
+priv fn st_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn st_seed(db: str) needs { pq.Libpq } {
+    st_drop(db)
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, r#"
+create schema shop;
+create function shop.touch() returns trigger language plpgsql as $fn$ begin return new; end $fn$;
+create table shop.item (id int primary key, name text not null, price numeric default 1);
+insert into shop.item select n, 'i' || n from generate_series(1, 1234) n;
+create index item_name on shop.item (name);
+create trigger stamp before update on shop.item for each row execute function shop.touch();
+create trigger quiet after insert on shop.item for each row execute function shop.touch();
+alter table shop.item disable trigger quiet;
+comment on table shop.item is 'Things for sale; it''s all here';
+comment on column shop.item.price is 'Without tax';
+create table shop.sale (id int, at date not null, primary key (id, at)) partition by range (at);
+create table shop.sale_2025 partition of shop.sale for values from ('2025-01-01') to ('2026-01-01');
+create table shop.sale_2026 partition of shop.sale for values from ('2026-01-01') to ('2027-01-01');
+insert into shop.sale select n, '2025-06-01' from generate_series(1, 50) n;
+create view shop.cheap as select id from shop.item where price < 4;
+comment on view shop.cheap is 'The cheap ones';
+analyze shop.item;
+"#)
+}
+
+priv fn st_open(mut t: testkit.Harness, db: str, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table(name)
+}
+
+priv fn st_table(t: testkit.Harness) -> view app.TableTab from t {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active].table
+}
+
+/// The line of a section that goes by a name.
+priv fn st_line(t: testkit.Harness, title: str, name: str) -> ui.Id {
+    for p in app.structure_lines(st_table(t)) { if p.title == title && p.name == name { return testkit.in_body("structure").child(p.key) } }
+    testkit.in_body("none")
+}
+
+priv fn st_reads(t: testkit.Harness, what: str) -> u64 {
+    let n: u64 = 0
+    for e in t.s.app.log { if e.sql.contains(what) { n += 1 } }
+    n
+}
+
+test "[CAT-07] the structure shows triggers, comments, rows and sizes, and reads them only when it is opened" {
+    provide { pq.Libpq, std.sys.Host } {
+        st_seed("dbx_st_show")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        st_open(mut t, "dbx_st_show", "item")
+        assert st_reads(t, "pg_table_size") == 0 && st_reads(t, "pg_get_triggerdef") == 0
+        t.click(testkit.action("structure"))
+        assert t.shows("CREATE TRIGGER stamp BEFORE UPDATE ON shop.item") && t.shows("(disabled)")
+        assert t.shows("Things for sale; it's all here") && t.shows("Without tax") && t.shows("about 1,234")
+        let size = testkit.query("dbx_st_show", "select pg_size_pretty(pg_total_relation_size('shop.item'))").rows[0][0].clone() ?? "?"
+        assert t.shows("$size (table ")
+        assert st_reads(t, "pg_table_size") == 1 && st_reads(t, "pg_get_triggerdef") == 1
+        // Going back and forth asks nothing again; a refresh does, and leaves nothing out.
+        t.click(testkit.action("data"))
+        t.click(testkit.action("structure"))
+        assert st_reads(t, "pg_table_size") == 1
+        testkit.exec("dbx_st_show", "comment on table shop.item is 'Said anew'; drop trigger stamp on shop.item")
+        t.click(testkit.action("refresh"))
+        assert t.shows("Said anew") && !t.shows("CREATE TRIGGER stamp") && t.shows("item_name") && !t.shows("Loading")
+        assert st_reads(t, "pg_table_size") == 2 && st_reads(t, "pg_get_triggerdef") == 2
+        // Data in front: a refresh reads rows and not the structure.
+        t.click(testkit.action("data"))
+        t.click(testkit.action("refresh"))
+        assert st_reads(t, "pg_get_triggerdef") == 2
+        t.click(testkit.action("structure"))
+        assert st_reads(t, "pg_get_triggerdef") == 3 && t.shows("Said anew")
+        st_drop("dbx_st_show")
+    }
+}
+
+test "[CAT-07] a line of the structure, all of it, or its DDL is copied as it is shown" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        st_seed("dbx_st_copy")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        st_open(mut t, "dbx_st_copy", "item")
+        t.click(testkit.action("structure"))
+        t.click(st_line(t, "INDEXES", "item_name").child("copy"))
+        assert t.clipboard == "CREATE INDEX item_name ON shop.item USING btree (name)"
+        t.right_click(st_line(t, "COLUMNS", "price"))
+        t.click(testkit.context("copy"))
+        assert t.clipboard == "price numeric  default 1  ·  Without tax"
+        t.right_click(st_line(t, "COLUMNS", "price"))
+        t.click(testkit.context("copy_name"))
+        assert t.clipboard == "price"
+        // From the keyboard.
+        t.run_command("structure: copy stamp")
+        assert t.clipboard == "CREATE TRIGGER stamp BEFORE UPDATE ON shop.item FOR EACH ROW EXECUTE FUNCTION shop.touch()"
+        t.click(testkit.action("copy_all"))
+        let all = t.clipboard.clone()
+        assert all.starts_with("shop.item\n") && all.contains("Rows\tabout 1,234") && all.contains("\nTRIGGERS\n") && all.contains("price\tnumeric\tdefault 1  ·  Without tax")
+        for p in app.structure_lines(st_table(t)) { assert all.contains(p.rest) }
+        // The DDL makes the same table again, with its comments and with the disabled trigger off.
+        t.click(testkit.action("ddl"))
+        testkit.exec("dbx_st_copy", "drop table shop.item cascade")
+        testkit.exec("dbx_st_copy", t.clipboard)
+        let got = testkit.query("dbx_st_copy", "select obj_description('shop.item'::regclass), col_description('shop.item'::regclass, 3), (select string_agg(tgname || tgenabled::text, ',' order by tgname) from pg_trigger where tgrelid = 'shop.item'::regclass)")
+        assert got.rows[0][0] is .Some(a) && a == "Things for sale; it's all here"
+        assert got.rows[0][1] is .Some(b) && b == "Without tax"
+        assert got.rows[0][2] is .Some(c) && c == "quietD,stampO"
+        st_drop("dbx_st_copy")
+    }
+}
+
+test "[CAT-07] partitions are listed with their bounds and open from there, and a partition names what it is of" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        st_seed("dbx_st_parts")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        st_open(mut t, "dbx_st_parts", "sale")
+        t.click(testkit.action("structure"))
+        assert t.shows("RANGE (at)") && t.shows("PARTITIONS") && t.shows("shop.sale_2026") && t.shows("FROM ('2025-01-01') TO ('2026-01-01')")
+        assert t.shows("not known: never analyzed")
+        t.click(testkit.action("ddl"))
+        let ddl = t.clipboard.clone()
+        assert ddl.contains(") partition by RANGE (at);")
+        t.right_click(st_line(t, "PARTITIONS", "shop.sale_2025"))
+        t.click(testkit.context("open"))
+        assert st_table(t).rel.name == "sale_2025" && st_table(t).data.rows.len() == 50 && !st_table(t).show_structure
+        t.click(testkit.action("structure"))
+        assert t.shows("Partition of") && t.shows("shop.sale FOR VALUES FROM ('2025-01-01')")
+        t.run_command("open shop.sale")
+        assert st_table(t).rel.name == "sale"
+        // Analyzed and empty is not the same as never analyzed.
+        testkit.exec("dbx_st_parts", "truncate shop.sale; analyze shop.sale")
+        t.click(testkit.action("structure"))
+        t.click(testkit.action("refresh"))
+        assert t.shows("about 0") && !t.shows("never analyzed")
+        // A view has a definition and a comment, and no size.
+        t.click_table("cheap")
+        t.click(testkit.action("structure"))
+        assert t.shows("The cheap ones") && t.shows("WHERE price <") && !t.shows("indexes 0")
+        t.click(testkit.action("ddl"))
+        assert t.clipboard.contains("comment on view \"shop\".\"cheap\" is 'The cheap ones';")
+        st_drop("dbx_st_parts")
+    }
+}
+
+test "[CAT-07] a locked table says that its structure cannot be read, and the catalog goes on answering" {
+    provide { pq.Libpq, std.sys.Host } {
+        st_seed("dbx_st_lock")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        st_open(mut t, "dbx_st_lock", "item")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_st_lock"))
+        let _ = other.run("begin; lock table shop.item in access exclusive mode")
+        t.click(testkit.action("structure"))
+        t.wait(3000)
+        assert t.shows("Structure not read: the table is locked") && t.shows("Size") && !t.shows("INDEXES") && !t.shows("Loading")
+        // It is not asked again by itself, and other tables are read as ever.
+        assert st_reads(t, "pg_get_triggerdef") == 1
+        t.click_table("sale")
+        t.click(testkit.action("structure"))
+        assert t.shows("RANGE (at)") && t.shows("shop.sale_2026")
+        t.click_table("item")
+        let _ = other.run("rollback")
+        other.close()
+        t.click(testkit.action("refresh"))
+        assert t.shows("about 1,234") && t.shows("CREATE TRIGGER stamp") && !t.shows("not read")
+        st_drop("dbx_st_lock")
+    }
+}
+
+test "[CAT-07] an answer from before a refresh is not taken for the table as it is" {
+    provide { pq.Libpq, std.sys.Host } {
+        st_seed("dbx_st_old")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        st_open(mut t, "dbx_st_old", "item")
+        t.hold = true
+        t.click(testkit.action("structure"))
+        let first = st_table(t).parts_job
+        t.click(testkit.action("refresh"))
+        // It is read once the columns are there again.
+        assert first != 0 && st_table(t).parts is .None
+        t.hold = false
+        t.pump()
+        assert t.shows("item_name") && st_table(t).parts_job == 0 && st_table(t).storage_job == 0
+        assert st_reads(t, "pg_get_triggerdef") == 2
+        st_drop("dbx_st_old")
+    }
+}

@@ -9,6 +9,15 @@ pub enum FilterOp {
     /// What excluding a cell's value means: rows holding NULL stay, as `!=` and `not in`
     /// would not have it.
     Distinct, NoneOf
+    /// These keep NULL rows too: what holds nothing does not contain the text.
+    NotContains, NotRegex
+    EndsWith, Regex, RegexAnyCase
+}
+
+/// The operators to pick from, in the order they are listed.
+pub fn filter_ops(everywhere: bool) -> Vec<model.FilterOp> {
+    if everywhere { return [.Contains, .NotContains, .StartsWith, .EndsWith, .Eq, .Regex, .RegexAnyCase, .NotRegex] }
+    [.Eq, .Ne, .Lt, .Le, .Gt, .Ge, .Contains, .NotContains, .StartsWith, .EndsWith, .Regex, .RegexAnyCase, .NotRegex, .IsNull, .NotNull, .In, .NotIn]
 }
 
 pub fn FilterOp.label(op: model.FilterOp) -> str {
@@ -27,6 +36,11 @@ pub fn FilterOp.label(op: model.FilterOp) -> str {
         .NotIn => "not in"
         .Distinct => "is distinct from"
         .NoneOf => "is NULL or not in"
+        .NotContains => "does not contain"
+        .NotRegex => "does not match regex"
+        .EndsWith => "ends with"
+        .Regex => "matches regex"
+        .RegexAnyCase => "matches regex, any case"
     }
 }
 
@@ -38,6 +52,46 @@ pub struct Filter {
     pub op: model.FilterOp
     /// Ignored for IsNull and NotNull; comma separated for In, NotIn and NoneOf.
     pub value: str = ""
+    /// Looks in every column, as text; `column` is empty then.
+    pub everywhere: bool = false
+    /// Joined to the one before it with OR. Filters joined so stand together: `a or b and c`
+    /// is `(a or b) and c`.
+    pub or_: bool = false
+}
+
+pub const ANY_COLUMN: str = "Any column"
+
+pub fn Filter.subject(f: model.Filter) -> str { if f.everywhere { model.ANY_COLUMN.clone() } else { f.column.clone() } }
+
+/// The filter in words.
+pub fn Filter.words(f: model.Filter, value: str) -> str { if f.op.takes_value() { "${f.subject()} ${f.op.label()} $value" } else { "${f.subject()} ${f.op.label()}" } }
+
+/// Whether two filters ask for the same, however they are joined to others.
+pub fn Filter.asks_same(a: model.Filter, b: model.Filter) -> bool { a.column == b.column && a.op == b.op && a.value == b.value && a.everywhere == b.everywhere }
+
+pub fn same_filters(a: Vec<model.Filter>, b: Vec<model.Filter>) -> bool {
+    if a.len() != b.len() { return false }
+    for n in 0..a.len() { if !a[n].asks_same(b[n]) || (n > 0 && a[n].or_ != b[n].or_) { return false } }
+    true
+}
+
+/// The filters without some of them. One that was joined with OR to a first one that goes
+/// becomes the first of what is left, and is not joined to whatever stood before.
+pub fn keep_filters(all: Vec<model.Filter>, keep: |u64| -> bool) -> Vec<model.Filter> {
+    let out: Vec<model.Filter> = []
+    let headless = false
+    for n in 0..all.len() {
+        if !all[n].or_ { headless = false }
+        if !keep(n) {
+            if !all[n].or_ { headless = true }
+            continue
+        }
+        let f = model.copy_filter(all[n])
+        if headless || out.is_empty() { f.or_ = false }
+        headless = false
+        out.push(move f)
+    }
+    out
 }
 
 pub struct Sort {
@@ -62,7 +116,7 @@ pub struct Sql {
     pub params: Vec<Option<str>> = []
 }
 
-pub fn copy_filter(f: model.Filter) -> model.Filter { model.Filter { column: f.column.clone(), op: f.op, value: f.value.clone() } }
+pub fn copy_filter(f: model.Filter) -> model.Filter { model.Filter { column: f.column.clone(), op: f.op, value: f.value.clone(), everywhere: f.everywhere, or_: f.or_ } }
 
 pub fn copy_query(q: model.Query) -> model.Query {
     model.Query {
@@ -84,42 +138,83 @@ pub fn keyset(meta: model.TableMeta, q: model.Query) -> bool {
     !meta.key.is_empty() && q.sort.is_empty()
 }
 
-/// Appends the WHERE conditions of filters and raw text, adding their parameters.
-priv fn conditions(q: model.Query, mut params: Vec<Option<str>>) -> Vec<str> {
-    let out: Vec<str> = []
-    for f in q.filters {
-        let col = ident(f.column)
-        let n = params.len() + 1
-        match f.op {
-            .IsNull => out.push("$col is null")
-            .NotNull => out.push("$col is not null")
-            .Contains => {
-                out.push("$col::text ilike $$$n")
-                params.push(.Some(model.like_contains(f.value)))
+/// A comparison of text with parameter `n`, or nothing when the operator is not one.
+priv fn text_test(col: str, op: model.FilterOp, n: u64) -> Option<str> {
+    match op {
+        .Contains | .StartsWith | .EndsWith => .Some("$col::text ilike $$$n")
+        .NotContains => .Some("$col::text not ilike $$$n")
+        .Regex => .Some("$col::text ~ $$$n")
+        .RegexAnyCase => .Some("$col::text ~* $$$n")
+        .NotRegex => .Some("$col::text !~ $$$n")
+        _ => .None
+    }
+}
+
+priv fn text_param(f: model.Filter) -> str {
+    let pattern = model.like_contains(f.value)
+    match f.op {
+        .Contains | .NotContains => move pattern
+        .StartsWith => pattern[1..pattern.len()].clone()
+        .EndsWith => pattern[0..pattern.len() - 1].clone()
+        _ => f.value.clone()
+    }
+}
+
+/// One filter as SQL that can stand beside AND and OR.
+priv fn condition(f: model.Filter, columns: Vec<str>, mut params: Vec<Option<str>>) -> str {
+    let n = params.len() + 1
+    if f.everywhere {
+        let negated = f.op is .NotContains | .NotRegex
+        let tests: Vec<str> = []
+        for c in columns {
+            let col = ident(c)
+            let check = text_test(col, f.op, n) ?? "$col::text = $$$n"
+            tests.push(if negated { "($col is null or $check)" } else { move check })
+        }
+        if tests.is_empty() { return "false" }
+        params.push(.Some(text_param(f)))
+        return "(${std.text.join(tests, if negated { " and " } else { " or " })})"
+    }
+    let col = ident(f.column)
+    if text_test(col, f.op, n) is .Some(check) {
+        params.push(.Some(text_param(f)))
+        return if f.op is .NotContains | .NotRegex { "($col is null or $check)" } else { check.clone() }
+    }
+    match f.op {
+        .IsNull => "$col is null"
+        .NotNull => "$col is not null"
+        .In | .NotIn | .NoneOf => {
+            let places: Vec<str> = []
+            for part in f.value.split(",") {
+                let m = params.len() + 1
+                places.push("$$$m")
+                params.push(.Some(part.trim().clone()))
             }
-            .StartsWith => {
-                out.push("$col::text ilike $$$n")
-                let pattern = model.like_contains(f.value)
-                params.push(.Some(pattern[1..pattern.len()].clone()))
-            }
-            .In | .NotIn | .NoneOf => {
-                let places: Vec<str> = []
-                for part in f.value.split(",") {
-                    let m = params.len() + 1
-                    places.push("$$$m")
-                    params.push(.Some(part.trim().clone()))
-                }
-                let list = std.text.join(places, ", ")
-                let not = if f.op is .In { "" } else { "not " }
-                out.push(if f.op is .NoneOf { "($col is null or $col not in ($list))" } else { "$col ${not}in ($list)" })
-            }
-            _ => {
-                let op = if f.op is .Ne { "<>" } else { f.op.label() }
-                out.push("$col $op $$$n")
-                params.push(.Some(f.value.clone()))
-            }
+            let list = std.text.join(places, ", ")
+            let not = if f.op is .In { "" } else { "not " }
+            if f.op is .NoneOf { "($col is null or $col not in ($list))" } else { "$col ${not}in ($list)" }
+        }
+        _ => {
+            let op = if f.op is .Ne { "<>" } else { f.op.label() }
+            params.push(.Some(f.value.clone()))
+            "$col $op $$$n"
         }
     }
+}
+
+/// The WHERE conditions of filters and raw text, adding their parameters.
+priv fn conditions(q: model.Query, meta: model.TableMeta, mut params: Vec<Option<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    let columns = [c.name.clone() for c in meta.columns]
+    let group: Vec<str> = []
+    for n in 0..q.filters.len() {
+        if n > 0 && !q.filters[n].or_ {
+            out.push(if group.len() > 1 { "(${std.text.join(group, " or ")})" } else { std.text.join(group, "") })
+            group = []
+        }
+        group.push(condition(q.filters[n], columns, mut params))
+    }
+    if !group.is_empty() { out.push(if group.len() > 1 { "(${std.text.join(group, " or ")})" } else { std.text.join(group, "") }) }
     let raw = q.raw_where.trim()
     // The newline keeps a trailing `--` comment from swallowing the closing bracket.
     if !raw.is_empty() { out.push("($raw\n)") }
@@ -130,7 +225,7 @@ priv fn conditions(q: model.Query, mut params: Vec<Option<str>>) -> Vec<str> {
 /// `xmin` comes first when the rows can be edited.
 pub fn page_sql(rel: model.Relation, meta: model.TableMeta, q: model.Query) -> model.Sql {
     let params: Vec<Option<str>> = []
-    let cond = conditions(q, mut params)
+    let cond = conditions(q, meta, mut params)
     let order: Vec<str> = []
     for s in q.sort {
         let dir = if s.descending { " desc" } else { "" }
@@ -184,9 +279,9 @@ pub fn page_sql(rel: model.Relation, meta: model.TableMeta, q: model.Query) -> m
 }
 
 /// Exact count, only ever run when the user asks (DATA-02).
-pub fn count_sql(rel: model.Relation, q: model.Query) -> model.Sql {
+pub fn count_sql(rel: model.Relation, meta: model.TableMeta, q: model.Query) -> model.Sql {
     let params: Vec<Option<str>> = []
-    let cond = conditions(q, mut params)
+    let cond = conditions(q, meta, mut params)
     let text = "select count(*) from ${model.relation_name(rel)}"
     if !cond.is_empty() {
         let all = std.text.join(cond, " and ")

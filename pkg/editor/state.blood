@@ -157,6 +157,8 @@ pub struct State {
     pub rows: u64 = 10
     pub cols: u64 = 60
     pub focused: bool = false
+    /// Size of the text; the height of a line goes with it.
+    pub pt: f32 = editor.TEXT_PT
     pub dragging: bool = false
     pub composing: str = ""
     pub composing_caret: u64 = 0
@@ -707,12 +709,12 @@ priv fn scroll_by(mut s: editor.State, dy: f32, dx: f32) {
     s.wheel_y += dy
     s.wheel_x += dx
     let max_top = if s.lines.len() > 1 { s.lines.len() - 1 } else { 0 }
-    while s.wheel_y >= LINE_H {
-        s.wheel_y -= LINE_H
+    while s.wheel_y >= s.line_h() {
+        s.wheel_y -= s.line_h()
         if s.top < max_top { s.top += 1 }
     }
-    while s.wheel_y <= -LINE_H {
-        s.wheel_y += LINE_H
+    while s.wheel_y <= -s.line_h() {
+        s.wheel_y += s.line_h()
         if s.top > 0 { s.top -= 1 }
     }
     while s.wheel_x >= 8.0 {

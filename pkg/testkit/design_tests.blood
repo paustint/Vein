@@ -183,9 +183,9 @@ test "[DATA-04] filters are chips that a click removes, and an empty page offers
         assert t.s.app.windows[0].tabs[0].table.base.len() == 1
         t.where_sql("name = 'nobody'")
         assert t.shows("No row matches the filters") && t.shows("WHERE name = 'nobody'")
-        t.click(testkit.in_body("chips").child("where_chip"))
+        t.click(testkit.in_body("chips").child("where_chip").child("x"))
         assert t.s.app.windows[0].tabs[0].table.base.len() == 1
-        t.click(testkit.in_body("chips").child("chip0"))
+        t.click(testkit.in_body("chips").child("chip0").child("x"))
         assert t.s.app.windows[0].tabs[0].table.base.len() == 5
         t.where_sql("false")
         t.click(testkit.in_body("note").child("clear"))

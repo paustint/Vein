@@ -36,6 +36,7 @@ priv fn on_session(mut t: testkit.Session, move msg: app.Msg, move cmds: ui.Cmds
 pub fn start(dir: str) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let h = host.open("$dir/config", "$dir/scratch")
     let s = testkit.Session { app: app.App.new(h.load_profiles(), h.load_prefs()) }
+    s.app.ctx.scratch_dir = h.scratch_dir.clone()
     s.app.start("")
     let t = testkit.Harness { s: move s, w: ui.Scene.open<app.Msg>(16384, 1280.0, 820.0), host: move h }
     t.pump()
@@ -47,6 +48,7 @@ pub fn start(dir: str) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.
 pub fn restart(dir: str, move keychain: Map<str, str>) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let h = host.open("$dir/config", "$dir/scratch")
     let s = testkit.Session { app: app.App.new(h.load_profiles(), h.load_prefs()) }
+    s.app.ctx.scratch_dir = h.scratch_dir.clone()
     s.app.start(h.load_session())
     let t = testkit.Harness { s: move s, w: ui.Scene.open<app.Msg>(16384, 1280.0, 820.0), host: move h }
     t.keychain = move keychain
@@ -391,7 +393,7 @@ pub fn Harness.cell(t: testkit.Harness, row: u64, col: u64) -> (f32, f32) {
         x += if is_table { tab.grid.width(tab.table.data, c) } else { tab.grid.width(tab.query.data, c) }
     }
     let width = if is_table { tab.grid.width(tab.table.data, col) } else { tab.grid.width(tab.query.data, col) }
-    (x + width / 2.0, r.y + grid.HEADER_H + row.to_f64().to_f32() * grid.ROW_H + grid.ROW_H / 2.0)
+    (x + width / 2.0, r.y + tab.grid.header_h() + (row.to_f64().to_f32() + 0.5) * tab.grid.row_h())
 }
 
 /// Edits a cell the way a user does: select, Enter, replace the text, Enter.

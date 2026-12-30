@@ -88,3 +88,11 @@
 | 84 | 2026-12-30 | The session file keeps the account a sibling database's password came with (not the password). It is used again only for the same server by the same route, and otherwise the user is asked | A name says nothing about where a connection goes now | |
 | 85 | 2026-12-30 | Any BEGIN on its way counts as a transaction that may be lost, the automatic one of Manual commit too | It may have been answered on the server already | Leaving asks once more while a query runs in Manual commit |
 | 86 | 2026-12-30 | Commenting a selection extends it over the first marker | Run sends the selection, and it must be what is seen as commented | |
+| 87 | 2026-12-30 | Structure is read apart from the columns, with a `lock_timeout` of one second | The functions that spell out indexes and triggers wait for whoever locks the table | A locked table shows its columns and says why the rest is missing |
+| 88 | 2026-12-30 | Filters joined with OR form one bracketed group; groups and the WHERE are joined with AND. The chips show the brackets | One rule that reads the same on screen and in the SQL | No nesting: use the WHERE box |
+| 89 | 2026-12-30 | `does not contain` and `does not match regex` keep NULLs, as excluding a value does | A row without a note does not contain the word | Unlike `!=` and `not in`, which stay as in SQL |
+| 90 | 2026-12-30 | A press on a filter chip edits it; only its ✕ removes it | A chip is where one looks to change a filter | |
+| 91 | 2026-12-30 | Redo holds only while the staged changes are as the last undo or redo left them, by comparison and not by a flag | Every way of changing them, conflicts and imports too, ends it without having to say so | |
+| 92 | 2026-12-30 | Another folder for saved queries moves no files. Open tabs go on by the whole path of their file | A relative name would mean another file in the new folder, and a save could land on it | |
+| 93 | 2026-12-30 | The size of a page is taken up when a table goes to its first page | Pages counted with OFFSET must all be of one size | |
+| 94 | 2026-12-30 | The editor in the record sidebar is the cell dialog, drawn in place while its row is shown | One set of rules for staging, conflicts and leaving; what is typed is never hidden | |

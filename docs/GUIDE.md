@@ -42,17 +42,21 @@ Use the **Database | Queries** switch at the top of the sidebar to switch betwee
 
 ## Browsing, Filtering, and Sorting Table Data
 
-Click a table or view in the sidebar (or open it from `cmd-P`) to open a table tab. Pages load 300 rows at a time using keyset paging when sorted by the key alone, or `OFFSET` otherwise.
+Click a table or view in the sidebar (or open it from `cmd-P`) to open a table tab. Pages load 300 rows at a time (or as many as you pick in Settings, `cmd-,`) using keyset paging when sorted by the key alone, or `OFFSET` otherwise.
 
 - **Toolbar:** The table toolbar holds **Data | Structure**, **Filter** (with a count badge when active), **+ Row**, **Refresh**, **Columns**, and **`•••` More actions** (Duplicate row, Set cell to NULL, Delete rows `⌘⌫`, Import…, Export…, Follow foreign key `⌘B`, Copy table DDL, Record sidebar `⌘I`). In **Structure** it holds **Refresh**, **Copy DDL** and **`•••`**, whose menu leaves out what is about rows (import, export and the record sidebar stay).
 - **Paging and Count:** Use `‹` / `›` and **Count** in the bottom status bar. Vein never runs `SELECT count(*)` automatically, and forgets a count when you apply changes or refresh. If a page, sort or filter fails, the rows and their numbers stay as they were; **Try again** beside the error asks for it once more. While a filter is being waited for, the chips, **Count** and **Export** are still about the rows you see.
 - **Filtering:** Click **Filter** to open the filter row under the toolbar; **Column | SQL** at its left picks how to filter.
-  - **By column:** Pick a column from the searchable **Column** dropdown (shows column types; press `Enter` to pick the first match), pick an operator from the **Operator** dropdown (`=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `starts with`, `is null`, `is not null`, `in`, `not in`), type a value (comma-separated for `in`/`not in`), and press `Enter` or click **Add filter**. `is null` and `is not null` take no value.
+  - **By column:** Pick a column from the searchable **Column** dropdown (shows column types; press `Enter` to pick the first match), pick an operator from the **Operator** dropdown (`=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `does not contain`, `starts with`, `ends with`, `matches regex`, `is null`, `is not null`, `in`, `not in`), type a value (comma-separated for `in`/`not in`), and press `Enter` or click **Add filter**. `is null` and `is not null` take no value.
   - **By SQL (`cmd-E`):** Pick **SQL** in the filter row (or press `cmd-E`) to write a `WHERE` clause. Press `Enter` or click **Filter** to run it, press `Up`/`Down` to step through earlier clauses for this table, or click the clock icon to pick from history. A clause taken from the history runs read-only until you change it or press **Filter** on it again.
   - **From a cell:** Press `cmd-K` to filter to the current cell's value (or `IN (...)` for multiple selected rows in one column), or `cmd-shift-K` to exclude it. Excluding a value keeps the rows that are `NULL` there, unlike the `!=` and `not in` operators. Right-clicking a cell also offers these.
-  - Active filters and `WHERE` clauses appear as removable chips below the filter bar, with a **Clear all** button on the right.
+  - **In any column:** Pick **Any column** at the top of the dropdown (or **Search the rows in every column…** in `cmd-P`) to look for a text, or a regular expression, in all of them.
+  - **And / or:** **Add filter** narrows the rows further; **Or** adds one that may hold instead of the one before it. The word between two chips turns from `and` to `or` and back when you click it. Chips joined with `or` stand in brackets and count as one.
+  - Active filters and `WHERE` clauses appear as chips below the filter bar, with a **Clear all** button on the right. Click a chip to change it, its **✕** to remove it. A change the server refuses leaves the rows as they were and the filter open for correction. The operators that say *not* about a text (`does not contain`, `does not match regex`) keep rows that are `NULL` there.
 - **Sorting and columns:** Click a column header to cycle ascending, descending, and off (`Shift`-click for multi-column sort). Drag a header edge to resize (double-click to auto-fit); drag a header onto another to reorder. Widths and order are remembered per table. Click **Columns** (`cmd-F`) for a list under the button to find, jump to (`Enter`), or show and hide (click or `cmd-Enter`) columns while the table stays in view; click outside or press `Escape` to close it.
-- **Structure, foreign keys, and record sidebar:** Switch to **Structure** to inspect columns, primary keys, foreign keys, indexes, constraints, referencing tables, view SQL, and **Copy DDL**. A foreign-key cell with a value has an arrow, **→**: click it, or press `cmd-B`, to jump to the referenced row. When the column belongs to several foreign keys, a small menu asks which one to follow. A tab of that table with other filters is left alone: the row opens in a tab of its own. Press `cmd-I` (or use `•••`) to open the **Record sidebar**, which shows the current row as a form, for a table with each column's type. `‹` / `›` step through the rows, and **NULL** beside a nullable column stages a `NULL`. **Open in full** under a long value opens it in the cell editor. It also shows rows of query results, without editing.
+- **Structure, foreign keys, and record sidebar:** Switch to **Structure** to inspect columns, primary keys, foreign keys, indexes, constraints, triggers, partitions, comments, the estimated number of rows, table and index sizes, referencing tables, view SQL, and **Copy DDL**. Hover a line of it to copy it, or press **Copy all**. All of this is read when you open **Structure**, not before. A foreign-key cell with a value has an arrow, **→**: click it, or press `cmd-B`, to jump to the referenced row. When the column belongs to several foreign keys, a small menu asks which one to follow. A tab of that table with other filters is left alone: the row opens in a tab of its own. Press `cmd-I` (or use `•••`) to open the **Record sidebar**, which shows the current row as a form, for a table with each column's type. `‹` / `›` step through the rows, and **NULL** beside a nullable column stages a `NULL`. **Open in full** under a long value opens it in the cell editor. It also shows rows of query results, without editing.
+- **Referenced by:** Right-click a row and open **Referenced by** (or press `cmd-shift-B`) for the tables that point at it; pick one to see just the rows that do, in a tab of their own.
+- **The record sidebar (`cmd-I`):** Drag its edge to resize it (double-click puts it back). A text of several lines opens where it stands when you click it; the small lines icon does the same for a one-line text. `cmd-Enter` or **Stage** stages it, going elsewhere does too, `Escape` leaves it. A field that is `NULL` has an **EMPTY** button for empty text, and **NULL** makes it `NULL` again.
 
 ---
 
@@ -71,7 +75,7 @@ Ordinary and partitioned tables with a primary key or non-null unique index are 
   - Press `cmd-V` with a single value on the clipboard to stage it in the focused cell, or in every cell of a selected block (one `cmd-Z` takes it back). A single value is one line without tabs, or anything you copied from one cell here. Selecting whole rows does not spread it: only the focused cell takes it.
   - Press `cmd-V` in an editable table grid with rows on the clipboard to paste them (or TSV text from another program) as staged `NEW` rows, scrolled into view and selected. The first line names the columns; an empty field is `NULL` and `""` is empty text.
   - `cmd`-click adds a row to the selection or takes it away.
-- **Deleting rows and undoing:** Select whole rows (click a row or press `Shift-Space`) and press `cmd-Backspace` or `Delete` (or choose **Delete rows** in `•••`) to stage or unstage deletion. Press `cmd-Z` in the grid to undo the last staged change.
+- **Deleting rows and undoing:** Select whole rows (click a row or press `Shift-Space`) and press `cmd-Backspace` or `Delete` (or choose **Delete rows** in `•••`) to stage or unstage deletion. Press `cmd-Z` in the grid to undo the last staged change and `cmd-shift-Z` to redo it. To give up one change and keep the rest, right-click it: **Revert this cell** or **Revert this row**. Undo brings that back as well.
 - **Reviewing, discarding, and applying (`cmd-S`):** When changes are staged, an amber pending bar appears above the status bar with a summary (`N changes: X edited, Y new, Z deleted`), **Discard** (asks before clearing), and **Review and apply ⌘S**. Press `cmd-S` to preview the exact SQL, coloured and with long lines wrapped so none of it is out of sight, in a scrollable dialog with a **Copy** button; press `cmd-S` again to apply in one transaction (or a `SAVEPOINT` if a transaction is already open). While it runs the bar counts (`Applying 12 of 300…`), and **Stop `⌘.`** takes all of it back. Every `UPDATE` and `DELETE` checks `xmin` and `tableoid` and rolls back the whole batch on a conflict, naming and highlighting the row.
 - **Settling a conflict:** A bar under the toolbar shows the whole row that has that key now, your values beside theirs first. Read it: PostgreSQL cannot say whether it is your row, changed, or another record that got the key after yours was deleted. **Keep theirs** drops your changes to that row only. **Change this row, even if it is another record** (or **Delete this row, …**) aims yours at the row you were just shown. Neither writes anything: everything else stays staged, and you review and apply as usual. If the row changes yet again before that, it is a conflict again.
 
@@ -89,7 +93,7 @@ Transaction state sits in the bottom-right status bar: `Idle`, `IN TRANSACTION <
 
 ## Saved Queries and Scratch Files
 
-Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein autosaves it as a real `.sql` file (`query-1.sql`, `query-2.sql`, …) in `~/Documents/Vein` on macOS (`~/vein` on Linux, or `$VEIN_HOME/scratch` if `VEIN_HOME` is set; existing `dbx` folders are adopted automatically).
+Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein autosaves it as a real `.sql` file (`query-1.sql`, `query-2.sql`, …) in `~/Documents/Vein` on macOS (`~/vein` on Linux, or `$VEIN_HOME/scratch` if `VEIN_HOME` is set; existing `dbx` folders are adopted automatically). Settings (`cmd-,`) can name another folder: files are not moved, and open tabs keep the files they have.
 
 - **Queries sidebar:** Switch the sidebar to **Queries** to browse folders and `.sql` files. Click **+ New query**, the folder-open icon (`cmd-O`, to open any `.sql` file by path or name), or the new-folder icon. Hover a folder to add a query inside it, rename it, or delete an empty folder; hover a file to rename or delete it. Deleting one keeps open any tab whose text could not be saved in it, as a query without a file. New files can be read by you alone.
 - **External edits:** Switching to a query tab or pressing `cmd-R` reloads the file if another editor changed it on disk. If both disk and Vein changed, Vein keeps the disk file untouched, writes your copy beside it as `<file>.conflict`, and shows **Reload from disk** and **Overwrite the file**. Files save as you type, so `cmd-S` only confirms it; when a save failed or the file is in conflict, use the buttons in the bar over the editor.
@@ -99,6 +103,16 @@ Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein a
 - **Find and replace (`cmd-F`):** Opens a bar over the editor with every match marked. `Enter` or `cmd-G` goes to the next, `cmd-shift-G` back, **Aa** minds the case, **Replace** and **All** change them (one `cmd-Z` takes **All** back; it leaves every other line ending in the file alone). Only the first 10,000 matches are marked, but **All** replaces every one, and `Escape` closes it.
 - **Autocomplete:** While typing, a short list under the word offers schemas, tables, columns and keywords. Tables and columns you never opened are included: Vein looks them up as you type their names, and at no other time. `Up`/`Down` choose, `Return` or `Tab` takes the lit one, `Escape` closes the list, and a click works too. With no list on screen those keys do what they always do. `cmd-J` opens the full list.
 - **Query history and statement log:** Press `cmd-Y` to search past user queries, with where and how long ago each ran, and reopen one in a new tab without running it (statements with redacted passwords reopen commented out). Press `cmd-shift-L` or click the log icon in the status bar to toggle the **Statement log** and filter by origin (`all`, `user`, `data`, `edit`, `catalog`, `system`). It scrolls back over the last 500 statements of this run; click one to read it whole. Drag its upper edge to make it taller or shorter (double-click puts it back; `cmd-P` has **Log: taller** and **shorter**); the height is remembered.
+
+---
+
+## Settings
+
+`cmd-,`, or **Settings…** in the connection menu:
+
+- **Text size** of the grid and the editor, 9 to 24 points. `cmd-+`, `cmd--` and `cmd-0` (back to usual) do it without the window. Column widths go along.
+- **Rows on a page:** 100, 300, 500 or 1000. The table in front starts over with it; others use it from their next first page.
+- **Folder for saved queries:** a whole path, made if it is not there.
 
 ---
 
@@ -138,7 +152,10 @@ In these dialogs and in **Open file**, **Browse…** opens the Mac's own Open or
 | `cmd-E` | Open filter row in SQL (`WHERE`) mode and focus it |
 | `cmd-K` / `cmd-shift-K` | Filter table by / exclude current cell's value |
 | `cmd-B` | Follow foreign key under cursor |
+| `cmd-shift-B` | Tables that point at the current row |
 | `cmd-I` | Toggle Record sidebar |
+| `cmd-,` | Settings |
+| `cmd-+` / `cmd--` / `cmd-0` | Larger / smaller / usual text |
 | `cmd-shift-C` | Open Copy special menu |
 | `cmd-Enter` | Run statement at cursor or selection |
 | `cmd-shift-Enter` | Run all statements (or selection) |
@@ -181,7 +198,7 @@ In these dialogs and in **Open file**, **Browse…** opens the Mac's own Open or
 | `cmd-A` (or `ctrl-A`) | Select all rows and visible columns on the page |
 | `cmd-C` (or `ctrl-C`) | Copy selection as TSV (`Shift` opens Copy special) |
 | `cmd-V` (or `ctrl-V`) | Paste one value into the cell or block, or copied rows / TSV as staged `NEW` rows |
-| `cmd-Z` (or `ctrl-Z`) | Undo last staged table change |
+| `cmd-Z` / `cmd-shift-Z` | Undo / redo a staged table change |
 | `cmd-Backspace` or `Delete` | Stage deletion of selected whole rows |
 | Inline editor: `Enter` / `Tab` / `Escape` | Commit / commit and move right / cancel |
 | `Shift` + vertical wheel | Scroll grid horizontally |

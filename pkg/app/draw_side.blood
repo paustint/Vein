@@ -129,6 +129,43 @@ pub fn drag_side(mut x: app.Ctx, mut w: app.Win, phase: grid.Phase, at: f32) {
     }
 }
 
+/// What the record sidebar takes, with what is left to it by the other one.
+pub fn record_width(w: app.Win) -> f32 { app.fit_record(w, w.record_w) }
+
+pub fn fit_record(w: app.Win, to: f32) -> f32 { std.f32.max(std.f32.min(to, w.width - app.side_width(w) - PAGE_LEAST), RECORD_LEAST) }
+
+priv const RECORD_LEAST: f32 = 240.0
+
+pub fn drag_record(mut x: app.Ctx, mut w: app.Win, phase: grid.Phase, at: f32) {
+    match phase {
+        .Down => w.record_grab = .Some(at + app.record_width(w))
+        .Move => if w.record_grab is .Some(end) { w.record_w = app.fit_record(w, end - at) }
+        _ => {
+            if std.mem.replace(mut w.record_grab, .None).is_some() { app.keep_record(mut x, w) }
+        }
+    }
+}
+
+pub fn keep_record(mut x: app.Ctx, w: app.Win) {
+    let width = std.f32.round(w.record_w).to_u64()
+    if x.prefs.record_width == width { return }
+    x.prefs.record_width = width
+    app.save_prefs(mut x)
+}
+
+/// The edge of the record sidebar, as `side_handle`.
+pub fn record_handle(w: app.Win, top: f32, mut v: ui.View<app.Act>) {
+    let held = w.record_grab.is_some()
+    let shape = w.pointer
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    v.row("record_edge", ui.Box { w: .Hug, h: .Fill, style: clear, pad: ui.Insets { left: v.vp().w - app.record_width(w) - 4.0, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        let grip = v.style(ui.Style { bg: .Some(if held { theme.rgb(theme.MUTED) } else { ui.Color.clear() }) })
+        v.rect("grip", ui.Box { w: .Fixed(6.0), h: .Fill, style: grip })
+        v.on_input({ move e => edge_input(e, held, shape, true) })
+        v.decorative()
+    }
+}
+
 /// Windows opened later, in this run or the next, start as wide.
 pub fn keep_side(mut x: app.Ctx, w: app.Win) {
     let width = std.f32.round(w.side_w).to_u64()
@@ -146,24 +183,26 @@ pub fn side_handle(w: app.Win, top: f32, mut v: ui.View<app.Act>) {
     v.row("side_edge", ui.Box { w: .Hug, h: .Fill, style: clear, pad: ui.Insets { left: app.side_width(w) - 2.0, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         let grip = v.style(ui.Style { bg: .Some(if held { theme.rgb(theme.MUTED) } else { ui.Color.clear() }) })
         v.rect("grip", ui.Box { w: .Fixed(6.0), h: .Fill, style: grip })
-        v.on_input({ move e => edge_input(e, held, shape) })
+        v.on_input({ move e => edge_input(e, held, shape, false) })
         v.decorative()
     }
 }
 
-priv fn edge_input(e: ui.InputEvent, held: bool, shape: ui.PointerCursor) -> ui.Reply<app.Act> {
+priv fn moved_side(record: bool, phase: grid.Phase, x: f32) -> app.Act { if record { .RecordDrag { phase, x } } else { .SideDrag { phase, x } } }
+
+priv fn edge_input(e: ui.InputEvent, held: bool, shape: ui.PointerCursor, record: bool) -> ui.Reply<app.Act> {
     let x = e.rect.x + e.x
     match e.kind {
         .Down { button, clicks } => {
             if !(button == .Left) { return .Pass }
-            if clicks == 2 { return .Send(.SideBy { delta: 0.0 }) }
-            .Send(.SideDrag { phase: .Down, x })
+            if clicks == 2 { return .Send(if record { .RecordBy { delta: 0.0 } } else { .SideBy { delta: 0.0 } }) }
+            .Send(moved_side(record, .Down, x))
         }
         .Move => {
-            if held { return .Send(.SideDrag { phase: .Move, x }) }
+            if held { return .Send(moved_side(record, .Move, x)) }
             if shape == ui.PointerCursor.ResizeEW { .Pass } else { .Send(.Pointer { shape: ui.PointerCursor.ResizeEW }) }
         }
-        .Up { .. } | .Cancel => if held { .Send(.SideDrag { phase: .Up, x }) } else { .Pass }
+        .Up { .. } | .Cancel => if held { .Send(moved_side(record, .Up, x)) } else { .Pass }
         .Leave => if held || shape == ui.PointerCursor.Default { .Pass } else { .Send(.Pointer { shape: ui.PointerCursor.Default }) }
         _ => .Pass
     }

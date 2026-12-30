@@ -128,6 +128,7 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
     let h = host.open(dirs.0, dirs.1)
     defer h.shutdown()
     let s = app.App.new(h.load_profiles(), h.load_prefs())
+    s.ctx.scratch_dir = h.scratch_dir.clone()
     match launch(setting("URL")) {
         // Bring back the windows and tabs of the last run, before any window exists.
         .Restore => {
@@ -345,13 +346,17 @@ priv fn demo_menu(mut h: host.Host, mut s: app.App, of: str) needs { pq.Libpq, s
 /// For screenshots and manual testing: connect to `VEIN_URL`, then open `VEIN_TABLE`
 /// (`schema.table`) and a query tab running `VEIN_SQL`. `VEIN_PALETTE` leaves the
 /// command palette open with that text in it, and `VEIN_SHOW` one of the dialogs
-/// or menus.
+/// or menus. `VEIN_TEXT` is so many points of text more than usual.
 priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let form = app.form_of(profile)
     form.password = password.clone()
     s.windows[0].form = move form
     apply(mut s, .Connect)
     settle(mut h, mut s)
+    if setting("TEXT") is .Some(more) {
+        let n: Option<u64> = try std.num.parse_u64(more)
+        for _ in 0..n ?? 0 { apply(mut s, .TextSize { delta: 1 }) }
+    }
     if setting("TABLE") is .Some(name) {
         apply(mut s, .SearchText { text: name.clone() })
         settle(mut h, mut s)
@@ -423,11 +428,30 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
     if what == "history" { apply(mut s, .QueryHistory) }
     if what.starts_with("menu-") { demo_menu(mut h, mut s, what[5..what.len()]) }
     if what == "dump" { apply(mut s, .DumpDialog { restore: false }) }
+    if what == "settings" { apply(mut s, .OpenSettings) }
     if what == "columns" { apply(mut s, .ColumnsDialog) }
     if what == "more" { apply(mut s, .Menu { menu: .More }) }
     if what == "connection" { apply(mut s, .Menu { menu: .Connection }) }
     if what == "filter" { apply(mut s, .FocusFilter) }
+    if what == "filters" {
+        for (column, op, value, or_) in [("id", model.FilterOp.Lt, "9", false), ("name", model.FilterOp.EndsWith, "7", true), ("name", model.FilterOp.NotContains, "x", false)] {
+            apply(mut s, .FilterColumn { text: column.clone() })
+            apply(mut s, .PickFilterOp { op })
+            apply(mut s, .FilterValue { text: value.clone() })
+            apply(mut s, if or_ { app.Act.AddFilterOr } else { app.Act.AddFilter })
+        }
+        settle(mut h, mut s)
+        apply(mut s, .EditFilter { index: 1 })
+    }
     if what == "structure" { apply(mut s, .ShowStructure { on: true }) }
+    if what == "beside" {
+        // The first row's second column, over several lines in the record sidebar.
+        apply(mut s, .ToggleRecord)
+        let t = s.windows[0].active
+        let id = s.windows[0].tabs[t].table.data.id_of(0)
+        let page = s.windows[0].tabs[t].table.loaded
+        apply(mut s, .OpenCell { row: 0, id: move id, col: 1, page, beside: true })
+    }
     if what == "record" { apply(mut s, .ToggleRecord) }
     if what == "running" {
         // As it looks 72 seconds into a statement.

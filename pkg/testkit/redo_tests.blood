@@ -1,0 +1,143 @@
+/// Redo, and giving up one change among many (EDIT-12).
+namespace testkit
+
+priv fn rd_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn rd_seed(db: str) needs { pq.Libpq } {
+    rd_drop(db)
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, "create table item (id int primary key, name text default 'new', city text); insert into item values (1, 'apple', 'Rome'), (2, 'pear', 'Oslo'), (3, 'fig', 'Bern'), (4, 'plum', 'Kyiv')")
+}
+
+priv fn rd_table(t: testkit.Harness) -> view app.TableTab from t {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active].table
+}
+
+priv fn rd_value(t: testkit.Harness, row: u64, col: u64) -> str { rd_table(t).data.value(row, col) ?? "NULL" }
+
+priv fn rd_start(dir: str, db: str) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let t = testkit.start(dir)
+    t.connect(db)
+    t.click_schema("public")
+    t.click_table("item")
+    move t
+}
+
+priv fn rd_right(mut t: testkit.Harness, row: u64, col: u64) needs { pq.Libpq, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(row, col)
+    t.press_with(x, y, testkit.RIGHT_BUTTON)
+}
+
+test "[EDIT-12] cmd-shift-Z makes the changes again that cmd-Z took back, until something else is changed" {
+    provide { pq.Libpq, std.sys.Host } {
+        rd_seed("dbx_rd_redo")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rd_start(dir.join(".")?, "dbx_rd_redo")
+        defer t.close()
+        t.edit_cell(0, 1, "one")
+        t.edit_cell(1, 1, "two")
+        t.click(testkit.action("insert"))
+        assert rd_table(t).staged.count() == 3
+        t.chord('z')
+        assert t.shows("Nothing to redo")
+        t.cmd('z')
+        t.cmd('z')
+        t.cmd('z')
+        assert rd_table(t).staged.is_empty() && rd_value(t, 0, 1) == "apple"
+        t.chord('z')
+        assert rd_value(t, 0, 1) == "one" && rd_value(t, 1, 1) == "pear" && t.shows("Redid the change")
+        t.chord('z')
+        t.chord('z')
+        assert rd_value(t, 1, 1) == "two" && rd_table(t).staged.inserts.len() == 1
+        // Back and forth again: redo is itself undone.
+        t.cmd('z')
+        t.cmd('z')
+        assert rd_value(t, 0, 1) == "one" && rd_value(t, 1, 1) == "pear"
+        // Something new: what was undone is gone, also after undoing that.
+        t.edit_cell(2, 1, "three")
+        t.chord('z')
+        assert t.shows("Nothing to redo") && rd_value(t, 1, 1) == "pear"
+        t.cmd('z')
+        t.run_command("redo the change")
+        assert rd_value(t, 2, 1) == "three" && rd_value(t, 1, 1) == "pear"
+        t.chord('z')
+        assert t.shows("Nothing to redo") && rd_value(t, 1, 1) == "pear"
+        // What is applied is what is on screen, and nothing comes back after it.
+        t.cmd('s')
+        t.cmd('s')
+        assert rd_table(t).staged.is_empty()
+        t.chord('z')
+        t.cmd('z')
+        assert rd_table(t).staged.is_empty()
+        assert testkit.query("dbx_rd_redo", "select string_agg(name, ',' order by id) from item").rows[0][0] is .Some(names) && names == "one,pear,three,plum"
+        rd_drop("dbx_rd_redo")
+    }
+}
+
+test "[EDIT-12] nothing is redone on a table that was made anew" {
+    provide { pq.Libpq, std.sys.Host } {
+        rd_seed("dbx_rd_anew")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rd_start(dir.join(".")?, "dbx_rd_anew")
+        defer t.close()
+        t.click(testkit.action("insert"))
+        t.edit_cell(4, 2, "Paris")
+        t.cmd('z')
+        t.cmd('z')
+        testkit.exec("dbx_rd_anew", "drop table item; create table item (id int primary key, city text, name int); insert into item values (1, 'x', 5)")
+        t.run_command("reload page")
+        assert rd_table(t).base.len() == 1
+        t.click_at(t.cell(0, 0).0, t.cell(0, 0).1)
+        t.chord('z')
+        assert rd_table(t).staged.is_empty() && t.shows("Nothing to redo")
+        rd_drop("dbx_rd_anew")
+    }
+}
+
+test "[EDIT-12] a cell or a row is put back alone, and the rest stays staged" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        rd_seed("dbx_rd_revert")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rd_start(dir.join(".")?, "dbx_rd_revert")
+        defer t.close()
+        t.edit_cell(0, 1, "one")
+        t.edit_cell(0, 2, "Lima")
+        t.edit_cell(1, 1, "two")
+        // Nothing to revert is not offered.
+        rd_right(mut t, 3, 1)
+        assert t.w.rect_of(testkit.context("null")).is_some() && t.w.rect_of(testkit.context("revert")).is_none() && t.w.rect_of(testkit.context("revert_row")).is_none()
+        t.key(.Escape)
+        rd_right(mut t, 0, 1)
+        t.click(testkit.context("revert"))
+        assert rd_value(t, 0, 1) == "apple" && rd_value(t, 0, 2) == "Lima" && rd_value(t, 1, 1) == "two" && rd_table(t).staged.count() == 2
+        // It is a change like any other.
+        t.cmd('z')
+        assert rd_value(t, 0, 1) == "one"
+        rd_right(mut t, 0, 0)
+        assert t.w.rect_of(testkit.context("revert")).is_none()
+        t.click(testkit.context("revert_row"))
+        assert rd_value(t, 0, 1) == "apple" && rd_value(t, 0, 2) == "Rome" && rd_value(t, 1, 1) == "two" && rd_table(t).staged.count() == 1
+        // A deletion, and a new row, from the palette.
+        t.click_at(t.cell(2, 1).0, t.cell(2, 1).1)
+        t.key(.Backspace, ui.Mods { cmd: true })
+        assert rd_table(t).staged.kinds().2 == 1
+        t.run_command("revert the selected cells")
+        assert rd_table(t).staged.kinds().2 == 1 && t.shows("Nothing is staged there")
+        t.run_command("revert the selected rows")
+        assert rd_table(t).staged.kinds().2 == 0 && rd_table(t).staged.count() == 1
+        t.click(testkit.action("insert"))
+        t.edit_cell(4, 1, "mine")
+        rd_right(mut t, 4, 1)
+        t.click(testkit.context("revert"))
+        assert rd_table(t).data.by_default(4, 1) && rd_table(t).staged.inserts.len() == 1
+        rd_right(mut t, 4, 1)
+        assert t.shows("Discard this new row")
+        t.click(testkit.context("revert_row"))
+        assert rd_table(t).staged.inserts.is_empty() && rd_value(t, 1, 1) == "two"
+        rd_drop("dbx_rd_revert")
+    }
+}

@@ -12,6 +12,11 @@ pub fn draw(win: u64, s: app.App, mut v: ui.View<app.Msg>) {
 priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
     let cmd = ui.Mods { cmd: true }
     let cmd_shift = ui.Mods { cmd: true, shift: true }
+    // The plus is on the key of the equals sign, or has one of its own.
+    let plus: Vec<u32> = ['=', '+']
+    for m in [cmd, cmd_shift] { for ch in plus { v.key(.Char { ch }, m, .TextSize { delta: 1 }) } }
+    v.key(.Char { ch: '-' }, cmd, .TextSize { delta: -1 })
+    v.key(.Char { ch: '0' }, cmd, .TextSize { delta: 0 })
     if w.dialog is .Cell { .. } {
         // What is typed there is not left by a shortcut for the page under it.
         v.key(.Char { ch: 's' }, cmd, .CellSave)
@@ -21,6 +26,7 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
         return
     }
     v.key(.Char { ch: 'n' }, cmd, .NewWindow)
+    v.key(.Char { ch: ',' }, cmd, .OpenSettings)
     v.key(.Char { ch: 't' }, cmd, .NewQueryTab)
     v.key(.Char { ch: 'j' }, cmd, .Complete)
     v.key(.Char { ch: 'y' }, cmd, .QueryHistory)
@@ -42,6 +48,8 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
     v.key(.Char { ch: 'k' }, cmd_shift, .FilterByCell { exclude: true })
     v.key(.Char { ch: 'K' }, cmd_shift, .FilterByCell { exclude: true })
     v.key(.Char { ch: 'b' }, cmd, .FollowKey)
+    v.key(.Char { ch: 'b' }, cmd_shift, .ShowContext { of: .Back })
+    v.key(.Char { ch: 'B' }, cmd_shift, .ShowContext { of: .Back })
     v.key(.Char { ch: 'i' }, cmd, .ToggleRecord)
     v.key(.Char { ch: '\\' }, cmd, .ToggleSide)
     v.key(.Char { ch: 'o' }, cmd, .OpenFileDialog)
@@ -105,7 +113,8 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
     let l = app.looks(mut v)
     // Whatever lies on top takes the shortcuts: a sheet hides the ones below it.
-    let modal = w.menu != .Closed || !(w.dialog is .Closed) || w.context.is_some()
+    let sheeted = !(w.dialog is .Closed) && app.beside_column(w).is_none()
+    let modal = w.menu != .Closed || sheeted || w.context.is_some()
     if !modal { shortcuts(w, mut v) }
     v.stack("all", ui.Box { h: .Fill }) { mut v =>
         if open_list(w) is .Some(close) {
@@ -132,10 +141,11 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
             }
         }
         if in_workspace(w) && !w.side_hidden { app.side_handle(w, bars_end(w), mut v) }
+        if in_workspace(w) && w.show_record { app.record_handle(w, bars_end(w), mut v) }
         if in_workspace(w) && w.active < w.tabs.len() && w.tabs[w.active].kind is .Query && app.shown_suggestion(w, w.tabs[w.active]) {
             app.suggestion_list(w, app.side_width(w) + if w.side_hidden { 0.0 } else { 1.0 }, editor_top(w), l, mut v)
         }
-        if !(w.dialog is .Closed) { sheet(s, i, l, mut v) }
+        if sheeted { sheet(s, i, l, mut v) }
         if w.palette.is_some() || w.completion.is_some() { floating(s, i, l, mut v) }
         if w.menu != .Closed { bar_menu(s, i, l, mut v) }
         if w.context.is_some() { app.context_menu(s, i, l, mut v) }
@@ -288,7 +298,7 @@ pub fn keep_log(mut x: app.Ctx, w: app.Win) {
 }
 
 /// From the window's right edge to the table's bar.
-priv fn beside_record(w: app.Win) -> f32 { 8.0 + if w.show_record { app.RECORD_W + 1.0 } else { 0.0 } }
+priv fn beside_record(w: app.Win) -> f32 { 8.0 + if w.show_record { app.record_width(w) + 1.0 } else { 0.0 } }
 
 /// Everything under what floats: a press there closes it.
 priv fn backdrop(mut v: ui.View<app.Act>, move act: app.Act) {
@@ -463,6 +473,7 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                         entry(mut v, "history", .History, "Query history", "⌘Y", l, .QueryHistory)
                         entry(mut v, "side", .PanelRight, if w.side_hidden { "Show sidebar" } else { "Hide sidebar" }, "⌘\\", l, .ToggleSide)
                         entry(mut v, "log", .ScrollText, "Statement log", "⇧⌘L", l, .ToggleLog)
+                        entry(mut v, "settings", .TableProperties, "Settings…", "⌘,", l, .OpenSettings)
                         divider(mut v, "d2", l)
                         entry(mut v, "window", .Plus, "New window", "⌘N", l, .NewWindow)
                         for n in 0..std.num.min(s.profiles.len(), CONNECTIONS_LISTED) { entry(mut v, "open$n", .Server, "Open ${s.profiles[n].name}", "new window", l, .ConnectProfileIn { index: n }) }
@@ -507,6 +518,7 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                             entry(mut v, "null", .Ban, "Set cell to NULL", "", l, .SetNull)
                             entry(mut v, "delete", .Trash2, "Delete rows", "⌘⌫", l, .DeleteRows)
                             entry(mut v, "follow", .Link2, "Follow foreign key", "⌘B", l, .FollowKey)
+                            entry(mut v, "back", .Link2, "Referenced by…", "⇧⌘B", l, .ShowContext { of: .Back })
                             divider(mut v, "d1", l)
                         }
                         entry(mut v, "import", .Upload, "Import…", "", l, .ImportDialog)
@@ -579,7 +591,7 @@ priv fn tabs_shown(w: app.Win, room: f32) -> (u64, u64, f32) {
 }
 
 priv fn tab_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
-    let side = app.side_width(w) + if w.show_record { app.RECORD_W } else { 0.0 }
+    let side = app.side_width(w) + if w.show_record { app.record_width(w) } else { 0.0 }
     let (first, count, each) = tabs_shown(w, std.f32.max(v.vp().w - side - 90.0, TAB_MIN_W))
     v.row("tabs", ui.Box { h: .Fixed(theme.TABS_H), gap: 4.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         for n in first..first + count {

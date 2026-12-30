@@ -21,6 +21,11 @@ pub fn filter_choices(t: app.TableTab) -> Vec<u64> {
     out
 }
 
+/// Whether the list also has "Any column": before the others until something is typed, and
+/// after them then, so that Enter takes the column whose name was typed.
+pub fn offers_any_column(t: app.TableTab) -> bool { model.ANY_COLUMN.lower().contains(t.filter_find.trim().lower()) }
+pub fn any_column_first(t: app.TableTab) -> bool { t.filter_find.trim().is_empty() }
+
 /// Data indexes of the columns whose names contain `find`.
 pub fn found_columns(t: app.Tab, find: str) -> Vec<u64> {
     let term = std.text.ascii_lower_str(find.trim().clone())
@@ -49,7 +54,7 @@ pub fn grid_apply(mut t: app.Tab, move msg: grid.Msg) {
 pub fn remember_layout(mut x: app.Ctx, w: app.Win, i: u64) {
     if i >= w.tabs.len() || !(w.tabs[i].kind is .Table) { return }
     let t = w.tabs[i]
-    let widths: Vec<model.ColumnWidth> = [model.ColumnWidth { column: p.0.clone(), width: p.1.to_i64().to_u64() } for p in t.grid.set_widths()]
+    let widths: Vec<model.ColumnWidth> = [model.ColumnWidth { column: p.0.clone(), width: (if t.grid.scale() == 1.0 { p.1 } else { p.1 / t.grid.scale() + 0.5 }).to_u64() } for p in t.grid.set_widths()]
     let layout = model.TableLayout { table: t.title.clone(), widths: move widths, order: [c.clone() for c in t.grid.order] }
     x.prefs.set_layout(w.profile.account(), move layout)
     app.save_prefs(mut x)
@@ -57,7 +62,7 @@ pub fn remember_layout(mut x: app.Ctx, w: app.Win, i: u64) {
 
 pub fn apply_layout(x: app.Ctx, account: str, mut t: app.Tab) {
     let .Some(layout) = x.prefs.layout(account, t.title) else { return }
-    for c in layout.widths { t.grid.widths.insert(c.column.clone(), c.width.to_f64().to_f32()) }
+    for c in layout.widths { t.grid.widths.insert(c.column.clone(), std.f32.round(c.width.to_f64().to_f32() * t.grid.scale())) }
     t.grid.order = [c.clone() for c in layout.order]
 }
 
@@ -146,7 +151,43 @@ pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
     app.restart(mut x, mut w, i)
 }
 
+/// Adds what is in the filter row, or changes the filter that was put there.
+pub fn add_filter(mut x: app.Ctx, mut w: app.Win, i: u64, or_: bool) {
+    let everywhere = w.tabs[i].table.filter_everywhere
+    let name = if everywhere { "" } else { w.tabs[i].table.filter_column.trim().clone() }
+    if !everywhere && !w.tabs[i].table.data.columns.contains(name) {
+        w.tabs[i].table.notice = "No column named $name"
+        return
+    }
+    let op = w.tabs[i].table.filter_op
+    let value = if op.takes_value() { w.tabs[i].table.filter_value.clone() } else { "" }
+    // Every text contains nothing at all: such a filter would do nothing and look like one.
+    if value.is_empty() && op is .Contains | .NotContains | .StartsWith | .EndsWith | .Regex | .RegexAnyCase | .NotRegex {
+        w.tabs[i].table.notice = "Type what to look for first"
+        return
+    }
+    let next = model.Filter { column: move name, op, value: move value, everywhere, or_ }
+    if w.tabs[i].table.filter_edit is .Some(old) {
+        let at: Option<u64> = .None
+        for n in 0..w.tabs[i].table.query.filters.len() { if at.is_none() && w.tabs[i].table.query.filters[n].asks_same(old) { at = .Some(n) } }
+        let .Some(n) = at else {
+            w.tabs[i].table.filter_edit = .None
+            w.tabs[i].table.notice = "The filter that was being changed is gone. Add filter adds this one"
+            return
+        }
+        next.or_ = w.tabs[i].table.query.filters[n].or_
+        w.tabs[i].table.query.filters[n] = move next
+    } else {
+        w.tabs[i].table.query.filters.push(move next)
+    }
+    w.tabs[i].table.filter_edit = .None
+    w.tabs[i].table.filter_value = ""
+    w.tabs[i].table.notice = ""
+    app.restart(mut x, mut w, i)
+}
+
 pub fn clear_filters(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    w.tabs[i].table.end_filter_edit()
     w.tabs[i].table.query.filters = []
     w.tabs[i].table.query.raw_where = ""
     w.tabs[i].table.where_draft = ""
@@ -221,12 +262,6 @@ pub fn cycle_sort(mut x: app.Ctx, mut w: app.Win, i: u64, col: u64, additive: bo
     app.restart(mut x, mut w, i)
 }
 
-priv fn same_filters(a: Vec<model.Filter>, b: Vec<model.Filter>) -> bool {
-    if a.len() != b.len() { return false }
-    for n in 0..a.len() { if a[n].column != b[n].column || a[n].op != b[n].op || a[n].value != b[n].value { return false } }
-    true
-}
-
 /// The foreign keys that column `col` is part of, by their place among the table's.
 pub fn keys_of(t: app.TableTab, col: u64) -> Vec<u64> {
     if col >= t.data.columns.len() { return [] }
@@ -277,11 +312,16 @@ pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64 = 0) {
         w.tabs[i].table.notice = "This reference is NULL"
         return
     }
+    open_rows(mut x, mut w, rel, move filters)
+}
+
+/// Shows the rows of a table that match, in a tab of their own.
+priv fn open_rows(mut x: app.Ctx, mut w: app.Win, rel: model.Relation, move filters: Vec<model.Filter>) {
     // A tab that is already open keeps what it was filtered by, and its staged changes:
     // the row is shown in one of its own, unless a tab shows just that.
     for n in 0..w.tabs.len() {
         let o = w.tabs[n].table
-        if w.tabs[n].kind is .Table && o.rel.oid == rel.oid && o.query.raw_where.is_empty() && same_filters(o.query.filters, filters) {
+        if w.tabs[n].kind is .Table && o.rel.oid == rel.oid && o.query.raw_where.is_empty() && model.same_filters(o.query.filters, filters) {
             w.active = n
             return
         }
@@ -293,6 +333,36 @@ pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64 = 0) {
     w.tabs[t].table.query.raw_where = ""
     w.tabs[t].table.where_draft = ""
     app.restart(mut x, mut w, t)
+}
+
+/// Opens the rows of another table that point at a row of this one (DATA-15), by the `nth`
+/// key that does.
+pub fn follow_back(mut x: app.Ctx, mut w: app.Win, i: u64, row: u64, nth: u64) {
+    let t = w.tabs[i].table
+    let .Some(backs) = t.backs else { return }
+    if nth >= backs.len() || row >= t.data.rows.len() { return }
+    let fk = backs[nth]
+    let refused = ""
+    if row >= t.base.len() { refused = "This row is not in the database yet: nothing can point at it" }
+    let filters: Vec<model.Filter> = []
+    for k in 0..fk.columns.len() {
+        let value: Option<str> = .None
+        for c in 0..t.data.columns.len() {
+            if t.data.columns[c] != fk.targets[k] { continue }
+            value = t.data.value(row, c)
+            if app.bad_at(t.bad, row, c) { refused = "Cannot look for a value that is ${app.NOT_TEXT}" }
+        }
+        match value {
+            .Some(v) => filters.push(model.Filter { column: fk.columns[k].clone(), op: .Eq, value: v.clone() })
+            .None => { if refused.is_empty() { refused = "Nothing can point at this row: ${fk.targets[k]} is NULL" } }
+        }
+    }
+    let rel = model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: fk.kind.clone() }
+    if !refused.is_empty() {
+        w.tabs[i].table.notice = move refused
+        return
+    }
+    open_rows(mut x, mut w, rel, move filters)
 }
 
 /// Typing in the record sidebar stages the value (DATA-08).

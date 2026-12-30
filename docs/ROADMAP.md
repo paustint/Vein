@@ -56,8 +56,9 @@ Not ticked on purpose: PERF-06 (memory, see STATUS).
 
 ## M8 What a Postico user would miss  (from `reviews/2026-12-30-antigravity-gaps.md`)
 - [x] SQL-13  - [x] SQL-14  - [x] CONN-09  - [x] WIN-07  - [x] DATA-11  - [x] EDIT-11
-- [ ] Still open from that list: settings (fonts, light mode, row limits), editing in Structure, triggers and sizes there, OR filters
-  and "any column", one table in two tabs, dragging tabs, following a key backwards, redo for staged edits, COPY import
+- [x] DATA-12  - [x] DATA-13  - [x] DATA-14  - [x] DATA-15  - [x] DATA-16  - [x] EDIT-12  - [x] WIN-08  (CAT-07 grew triggers, comments, partitions, sizes)
+- [ ] Still open from that list: light mode, editing in Structure, one table in two tabs, dragging tabs, COPY import,
+  SSH port and key file in the form, helpers for boolean and enum cells
 
 ## Risks
 | Risk | Level | Mitigation |

@@ -312,7 +312,7 @@ SearchText=field;FilterSchemas=field;SchemaCursor=key;ToggleCursorSchema=key;Pin
 FocusSearch=Search tables;FocusSchemaFilter=Filter schemas;ToggleSchema=key;OpenRelation=key;PinSchema=key;HideSchema=key
 HideMatching=Schemas: hide all;ToggleShowHidden=Schemas: show or conceal;TogglePinnedOnly=Schemas: only pinned
 PageSidebar=Scroll the sidebar;ScrollSidebar=Scroll the sidebar;SidebarBar=Scroll the sidebar
-SidebarMode=Sidebar: show;FilterMenu=Add a column filter;FilterFind=field;FilterPickFirst=key;PickFilterOp=Change filter operator;Undo=Undo the last;Pointer=key
+SidebarMode=Sidebar: show;FilterMenu=Add a column filter;FilterFind=field;FilterPickFirst=key;PickFilterOp=Change filter operator;Undo=Undo the last;Redo=Redo the change;ShowContext=Referenced by;OpenSettings=Settings;CellWindow=tab;RecordEmpty=tab;RecordDrag=Record sidebar: wider;RecordBy=Record sidebar: wider;TextSize=Text: larger;PageRows=tab;SettingsFolder=field;UseFolder=tab;UsualFolder=tab;Revert=Revert the selected;Pointer=key
 ToggleObjects=Objects: list;ShowObject=Objects: show;ToggleFolder=Open or close folder;OpenScratch=key
 NewFolderDialog=New scratch folder;NewQueryIn=New query in folder;RenameFolderDialog=Rename folder;DeleteFolder=Delete empty folder
 RenameScratch=Rename scratch file;DeleteScratch=Delete scratch file;OpenFileDialog=Open SQL file
@@ -320,7 +320,7 @@ Grid=Focus results grid;NextPage=Next page;PrevPage=Previous page;CountRows=Coun
 InsertRow=Insert row;DuplicateRow=Duplicate row;DeleteRows=Delete rows;SetNull=Set cell to NULL;ColumnsDialog=Columns:;ShowAllColumns=Show all columns
 ImportDialog=Import CSV;ExportDialog=Export to file;Review=Apply staged;Discard=Discard staged
 FilterColumn=field;FilterValue=field;WhereText=field;CycleFilterOp=Change filter operator;AddFilter=key;ApplyWhere=key
-HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;CopyDdl=Copy table DDL;RecordField=Edit the row in the record;RecordNull=tab;RecordRow=Record: next;SplitDrag=Split: more;SplitBy=Split: put;SideDrag=Sidebar: wider;SideBy=Sidebar: put;LogDrag=Log: taller;LogBy=Log: put;CopyPlan=tab
+HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;EditFilter=Change filter;JoinFilter=Join filter;CancelFilterEdit=key;AddFilterOr=tab;FilterEverywhere=Search the rows;CopyStructure=Copy the whole structure;CopyDdl=Copy table DDL;RecordField=Edit the row in the record;RecordNull=tab;RecordRow=Record: next;SplitDrag=Split: more;SplitBy=Split: put;SideDrag=Sidebar: wider;SideBy=Sidebar: put;LogDrag=Log: taller;LogBy=Log: put;CopyPlan=tab
 Editor=Focus editor;RunStatement=Run statement;RunAll=Run all;Cancel=Cancel running;ReloadScratch=Reload file;ShowResult=Show result
 SuggestPick=key;SuggestClose=key;Complete=Complete name;QueryHistory=Query history;FocusWhere=Edit WHERE
 FilterByCell=Filter by this cell;FilterFromMenu=Filter by this cell;FollowKey=Follow foreign;ToggleRecord=Record sidebar;ToggleSide=Sidebar: show;OverwriteScratch=tab;DumpCopy=tab
@@ -401,7 +401,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         let from = std.text.split(state, "pub enum Act {")[1].clone()
         let body = std.text.split(from, "\n}")[0].clone()
         let drawn = ""
-        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "draw_dialog", "viewer", "import", "ddl", "history", "complete", "cell_editor", "find", "conflict", "browse", "context"] {
+        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "structure", "settings", "draw_dialog", "viewer", "import", "ddl", "history", "complete", "cell_editor", "find", "conflict", "browse", "context"] {
             let source = gp_read("$root/pkg/app/$file.blood")
             assert source != "<missing>"
             drawn.push(source)
@@ -432,6 +432,10 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         t.open_filter()
         t.fill(t.filter_value(), "1")
         t.key(.Enter)
+        t.fill(t.filter_value(), "2")
+        t.key(.Enter)
+        gp_labels(t, mut labels)
+        t.run_command("show structure")
         gp_labels(t, mut labels)
         t.cmd('t')
         t.click(app.editor_focus_id(t.active_tab()))

@@ -1,0 +1,153 @@
+/// Editing in the record sidebar: lines, empty text and NULL, and its width (DATA-16).
+namespace testkit
+
+priv fn rc_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn rc_seed(db: str) needs { pq.Libpq } {
+    rc_drop(db)
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, "create table note (id int primary key, title text not null, body text, n int); insert into note values (1, 'one', E'first\\nsecond', 5), (2, 'two', null, null), (3, 'three', 'plain', 7)")
+}
+
+priv fn rc_table(t: testkit.Harness) -> view app.TableTab from t {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active].table
+}
+
+priv fn rc_fields() -> ui.Id { testkit.root().child("cols").child("record").child("fields") }
+
+priv fn rc_start(dir: str, db: str) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let t = testkit.start(dir)
+    t.connect(db)
+    t.click_schema("public")
+    t.click_table("note")
+    t.run_command("record sidebar")
+    move t
+}
+
+test "[DATA-16] a text of several lines is edited at its place in the record sidebar" {
+    provide { pq.Libpq, std.sys.Host } {
+        rc_seed("dbx_rc_lines")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rc_start(dir.join(".")?, "dbx_rc_lines")
+        defer t.close()
+        t.click(rc_fields().child("f2"))
+        assert ui.Scene.focused(t.w) == app.beside_editor_id() && t.w.rect_of(app.cell_editor_id()).is_none()
+        t.key(.End, ui.Mods { cmd: true })
+        t.key(.Down)
+        t.key(.Down)
+        t.key(.End)
+        t.key(.Enter)
+        t.type_text("third")
+        assert rc_table(t).staged.is_empty()
+        t.click(rc_fields().child("beside").child("actions").child("save"))
+        assert rc_table(t).data.value(0, 2) is .Some(v) && v == "first\nsecond\nthird"
+        // A line more in a value of one line. Escape asks first, then leaves it as it was.
+        t.click_at(t.cell(2, 0).0, t.cell(2, 0).1)
+        t.click(rc_fields().child("n2").child("lines"))
+        t.type_text("not kept")
+        t.key(.Escape)
+        assert t.shows("Not staged yet")
+        t.key(.Escape)
+        assert rc_table(t).staged.count() == 1 && rc_table(t).data.value(2, 2) is .Some(p) && p == "plain"
+        // Going to another row stages what was typed, in the row it was typed for.
+        t.click(rc_fields().child("n2").child("lines"))
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("x")
+        t.key(.Enter)
+        t.type_text("y")
+        t.click_at(t.cell(1, 0).0, t.cell(1, 0).1)
+        assert rc_table(t).data.value(2, 2) is .Some(q) && q == "x\ny" && rc_table(t).data.value(1, 2) is .None && t.shows("Row 2")
+        t.cmd('s')
+        t.cmd('s')
+        let r = testkit.query("dbx_rc_lines", "select string_agg(coalesce(body, 'NULL'), '|' order by id) from note")
+        assert r.rows[0][0] is .Some(all) && all == "first\nsecond\nthird|NULL|x\ny"
+        rc_drop("dbx_rc_lines")
+    }
+}
+
+test "[DATA-16] what cannot be staged stays in sight, and the same text goes on in a window" {
+    provide { pq.Libpq, std.sys.Host } {
+        rc_seed("dbx_rc_stay")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rc_start(dir.join(".")?, "dbx_rc_stay")
+        defer t.close()
+        t.click(rc_fields().child("f2"))
+        t.type_text("typed ")
+        t.click(rc_fields().child("beside").child("actions").child("window"))
+        assert ui.Scene.focused(t.w) == app.cell_editor_id() && t.w.rect_of(app.beside_editor_id()).is_none()
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert rc_table(t).data.value(0, 2) is .Some(v) && v == "typed first\nsecond"
+        // The row was changed by another program, and read again: the text is not put on it.
+        t.cmd('z')
+        t.click(rc_fields().child("f2"))
+        t.type_text("mine ")
+        testkit.exec("dbx_rc_stay", "update note set title = 'changed' where id = 1")
+        t.s.app.windows[0].tabs[0].table.data.ids[0] = "another"
+        t.paint()
+        assert t.w.rect_of(app.cell_editor_id()).is_some()
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("Copy the text to keep it") && rc_table(t).staged.is_empty()
+        rc_drop("dbx_rc_stay")
+    }
+}
+
+test "[DATA-16] empty text and NULL are two things, each with a button of its own" {
+    provide { pq.Libpq, std.sys.Host } {
+        rc_seed("dbx_rc_empty")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rc_start(dir.join(".")?, "dbx_rc_empty")
+        defer t.close()
+        t.click_at(t.cell(1, 0).0, t.cell(1, 0).1)
+        // A number cannot be empty text.
+        assert t.w.rect_of(rc_fields().child("n3").child("null")).is_some() && t.w.rect_of(rc_fields().child("n3").child("empty")).is_none()
+        t.click(rc_fields().child("n2").child("empty"))
+        assert rc_table(t).data.value(1, 2) is .Some(v) && v == ""
+        t.click(rc_fields().child("n2").child("null"))
+        assert rc_table(t).data.value(1, 2) is .None && rc_table(t).staged.is_empty()
+        t.click(rc_fields().child("n2").child("empty"))
+        t.cmd('s')
+        t.cmd('s')
+        let r = testkit.query("dbx_rc_empty", "select body = '' from note where id = 2")
+        assert r.rows[0][0] is .Some(yes) && yes == "t"
+        rc_drop("dbx_rc_empty")
+    }
+}
+
+test "[DATA-16] the record sidebar is as wide as it was dragged, also in the next run" {
+    provide { pq.Libpq, std.sys.Host } {
+        rc_seed("dbx_rc_width")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = rc_start(root, "dbx_rc_width")
+        let panel = testkit.root().child("cols").child("record")
+        let .Some(r) = t.w.rect_of(panel) else {
+            assert false
+            return
+        }
+        assert r.w == app.RECORD_W
+        let y = r.y + 300.0
+        t.send(.Move { x: r.x, y })
+        t.send(.Down { x: r.x, y })
+        t.send(.Move { x: r.x - 120.0, y })
+        t.send(.Up { x: r.x - 120.0, y })
+        assert t.w.rect_of(panel) is .Some(wide) && std.f32.abs(wide.w - r.w - 120.0) < 1.0
+        // The page keeps its room.
+        t.send(.Move { x: r.x - 120.0, y })
+        t.send(.Down { x: r.x - 120.0, y })
+        t.send(.Move { x: 10.0, y })
+        t.send(.Up { x: 10.0, y })
+        assert t.w.rect_of(panel) is .Some(most) && most.w > 420.0 && most.x > 600.0
+        t.run_command("record sidebar: usual")
+        t.run_command("record sidebar: wider")
+        t.close()
+        let u = testkit.restart(root, [])
+        defer u.close()
+        assert u.s.app.windows[0].record_w == app.RECORD_W + 40.0
+        rc_drop("dbx_rc_width")
+    }
+}

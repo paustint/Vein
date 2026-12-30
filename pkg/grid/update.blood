@@ -14,10 +14,10 @@ pub enum Hit {
 /// Hit test at `(x, y)` relative to the grid's top left corner.
 pub fn State.hit(s: grid.State, d: grid.Data, x: f32, y: f32) -> grid.Hit {
     let gutter = s.gutter(d)
-    let header = y < HEADER_H
+    let header = y < s.header_h()
     let row: u64 = 0
     if !header {
-        row = s.top + ((y - HEADER_H) / ROW_H).to_u64()
+        row = s.top + ((y - s.header_h()) / s.row_h()).to_u64()
         if row >= d.rows.len() { return .Empty }
     }
     if x < gutter {
@@ -281,9 +281,9 @@ priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32,
 /// A press on a scrollbar: the thumb is taken, or first brought under the pointer.
 priv fn press_bar(mut s: grid.State, d: grid.Data, x: f32, y: f32) -> bool {
     let across = s.max_left(d) > 0
-    if s.has_vbar(d) && x >= s.view_w - BAR_W && y >= HEADER_H {
+    if s.has_vbar(d) && x >= s.view_w - BAR_W && y >= s.header_h() {
         let (_, start, len) = s.vthumb(d)
-        let at = y - HEADER_H - start
+        let at = y - s.header_h() - start
         if at < 0.0 || at > len { at = len / 2.0 }
         s.grab = .VBar { at }
         drag(mut s, d, x, y)
@@ -306,7 +306,7 @@ priv fn drag(mut s: grid.State, d: grid.Data, x: f32, y: f32) {
             let total = d.rows.len().to_f64().to_f32()
             let page = s.page_rows(d).to_f64().to_f32()
             let track = s.vthumb(d).0
-            s.top = (grid.thumb_pos(total, page, y - HEADER_H - at, track) + 0.5).to_u64()
+            s.top = (grid.thumb_pos(total, page, y - s.header_h() - at, track) + 0.5).to_u64()
         }
         .HBar { at } => {
             let n = s.visible_columns(d).len()
@@ -317,9 +317,9 @@ priv fn drag(mut s: grid.State, d: grid.Data, x: f32, y: f32) {
         .Cells | .Rows => {
             if d.rows.is_empty() { return }
             // Dragging past an edge scrolls one step per move.
-            if y < HEADER_H && s.top > 0 { s.top -= 1 }
+            if y < s.header_h() && s.top > 0 { s.top -= 1 }
             if y > s.view_h && s.top + s.page_rows(d) < d.rows.len() { s.top += 1 }
-            let hit = s.hit(d, std.num.max(x, s.gutter(d)), std.num.min(std.num.max(y, HEADER_H), s.view_h - 1.0))
+            let hit = s.hit(d, std.num.max(x, s.gutter(d)), std.num.min(std.num.max(y, s.header_h()), s.view_h - 1.0))
             if hit is .Cell { row, col } {
                 s.cursor.row = row
                 // A press selects the row; dragging to another cell makes a block.
@@ -368,9 +368,9 @@ priv fn release(mut s: grid.State, d: grid.Data, x: f32, y: f32, shift: bool, mu
 
 priv fn wheel(mut s: grid.State, d: grid.Data, dx: f32, dy: f32) {
     s.acc_y += dy
-    let steps = (s.acc_y / ROW_H).to_i64()
+    let steps = (s.acc_y / s.row_h()).to_i64()
     if steps != 0 {
-        s.acc_y -= steps.to_f64().to_f32() * ROW_H
+        s.acc_y -= steps.to_f64().to_f32() * s.row_h()
         let page = s.page_rows(d)
         let max_top = if d.rows.len() > page { d.rows.len() - page } else { 0 }
         if steps > 0 {
@@ -611,7 +611,7 @@ priv fn keyboard(mut s: grid.State, d: grid.Data, key: ui.KeyIn, shift: bool, cm
             } else if cmd && (ch == 'v' || ch == 'V') {
                 out.push(.PasteRequested)
             } else if cmd && (ch == 'z' || ch == 'Z') {
-                out.push(.UndoRequested)
+                out.push(if shift { grid.Effect.RedoRequested } else { grid.Effect.UndoRequested })
             } else if cmd && (ch == 'f' || ch == 'F') {
                 out.push(.FindRequested)
             }

@@ -10,6 +10,8 @@ pub enum Target {
     Header { tab: u64, col: u64 }
     /// A cell that several foreign keys go out from.
     Keys { tab: u64, row: u64, col: u64, page: u64 }
+    /// A row whose referencing rows are asked for.
+    Back { tab: u64, row: u64, page: u64 }
     /// Below the rows.
     Blank { tab: u64 }
     Schema { oid: str, name: str }
@@ -22,6 +24,8 @@ pub enum Target {
     Tab { tab: u64 }
     File { name: str }
     Folder { name: str }
+    /// A line of the structure view: what it says, and the table it names.
+    Part { name: str, text: str, open: Option<model.Relation> }
 }
 
 /// An open menu: at what, where, and which entry of it and of its submenu is lit.
@@ -55,7 +59,7 @@ pub struct Entry {
 
 /// What a row's menu does to the cells it was opened on.
 @derive(Copy, Eq)
-pub enum RowWhat { View, Copy { format: app.CopyFormat, rows: bool }, Keep, Exclude, Follow { nth: u64 }, Duplicate, Null, Delete, SortUp, SortDown, Hide, CopyName }
+pub enum RowWhat { View, Copy { format: app.CopyFormat, rows: bool }, Keep, Exclude, Follow { nth: u64 }, Back { nth: u64 }, Duplicate, Null, Revert { rows: bool }, Delete, SortUp, SortDown, Hide, CopyName }
 
 /// What a table is opened for from its menu.
 @derive(Copy, Eq)
@@ -67,7 +71,7 @@ pub enum NewKind { Table, View, MatView, Function, Procedure }
 
 /// Which menu is asked for from the keyboard.
 @derive(Copy, Eq)
-pub enum MenuOf { Rows, Table, Schema, Keys }
+pub enum MenuOf { Rows, Table, Schema, Keys, Back }
 
 priv fn entry_of(key: str, icon: theme.Icon, label: str, move act: app.Act, hint: str = "") -> app.Entry {
     app.Entry { key: key.clone(), icon, label: label.clone(), act: move act, hint: hint.clone() }
@@ -314,6 +318,26 @@ priv fn key_entries(t: app.TableTab, p: Place, col: u64, busy: bool) -> Vec<app.
     out
 }
 
+/// More would not fit on the screen; the structure view lists them all.
+priv const BACKS_LISTED: u64 = 24
+
+/// The tables that point at this one, each opening on the rows that point at the row.
+priv fn back_entries(t: app.TableTab, p: Place, busy: bool) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    let .Some(backs) = t.backs else {
+        let why = if t.backs_error.is_empty() { "Reading…" } else { "Not read: ${t.backs_error}" }
+        return [app.Entry { off: true, ..entry_of("wait", .RefreshCw, why, .ContextClose) }]
+    }
+    if backs.is_empty() { return [app.Entry { off: true, ..entry_of("none", .Info, "No table points here", .ContextClose) }] }
+    for n in 0..std.num.min(backs.len(), BACKS_LISTED) {
+        let fk = backs[n]
+        let name = if fk.schema == t.rel.schema { fk.table.clone() } else { "${fk.schema}.${fk.table}" }
+        out.push(app.Entry { off: busy, ..entry_of("back$n", .Link2, "$name (${std.text.join([c.clone() for c in fk.columns], ", ")})", p.does(.Back { nth: n })) })
+    }
+    if backs.len() > BACKS_LISTED { out.push(app.Entry { off: true, ..entry_of("more", .Info, "${backs.len() - BACKS_LISTED} more: see Structure", .ContextClose) }) }
+    out
+}
+
 priv fn row_entries(w: app.Win, tab: u64, row: u64, col: Option<u64>, page: u64) -> Vec<app.Entry> {
     let out: Vec<app.Entry> = []
     let .Some(i) = w.find_tab(tab) else { return out }
@@ -341,11 +365,16 @@ priv fn row_entries(w: app.Win, tab: u64, row: u64, col: Option<u64>, page: u64)
             out.push(e)
         }
     }
+    if table && n == 1 && (t.table.rel.kind == "r" || t.table.rel.kind == "p") { out.push(group("back", .Link2, "Referenced by", back_entries(t.table, p, w.apply.is_some() || !(w.conn is .Connected)))) }
     if edits {
         line(mut out)
         out.push(entry_of("insert", .Plus, "New row", .InsertRow))
         out.push(entry_of("duplicate", .Rows3, "Duplicate row", p.does(.Duplicate)))
         if col is .Some(c) { out.push(app.Entry { off: t.table.data.is_required(c), ..entry_of("null", .Ban, "Set to NULL", p.does(.Null)) }) }
+        let rows = sel.rows()
+        let cells: Vec<u64> = if sel.whole_rows { if col is .Some(c) { [c] } else { [] } } else { sel.cols.clone() }
+        if t.table.touched(rows, .Some(cells.clone())) { out.push(entry_of("revert", .History, if n * cells.len() == 1 { "Revert this cell" } else { "Revert these cells" }, p.does(.Revert { rows: false }))) }
+        if t.table.touched(rows, .None) { out.push(entry_of("revert_row", .History, if n > 1 { "Revert $n rows" } else if row >= t.table.base.len() { "Discard this new row" } else { "Revert this row" }, p.does(.Revert { rows: true }))) }
         line(mut out)
         out.push(danger(entry_of("delete", .Trash2, if n > 1 { "Delete $n rows" } else { "Delete row" }, p.does(.Delete), "⌘⌫")))
     }
@@ -416,6 +445,10 @@ pub fn context_entries(s: app.App, i: u64) -> Vec<app.Entry> {
             let .Some(t) = w.find_tab(tab) else { return [] }
             key_entries(w.tabs[t].table, Place { tab, row, col: .Some(col), page }, col, w.apply.is_some() || !(w.conn is .Connected))
         }
+        .Back { tab, row, page } => {
+            let .Some(t) = w.find_tab(tab) else { return [] }
+            back_entries(w.tabs[t].table, Place { tab, row, col: .None, page }, w.apply.is_some() || !(w.conn is .Connected))
+        }
         .Blank { tab } => blank_entries(w, tab)
         .Schema { oid, name } => schema_entries(s, i, oid, name)
         .Relation { rel } => relation_entries(w, rel)
@@ -436,6 +469,17 @@ pub fn context_entries(s: app.App, i: u64) -> Vec<app.Entry> {
             entry_of("rename", .Pencil, "Rename…", .RenameScratch { file: name.clone() })
             danger(entry_of("delete", .Trash2, "Delete…", .DeleteScratch { file: name.clone() }))
         ]
+        .Part { name, text, open } => {
+            let list: Vec<app.Entry> = []
+            if open is .Some(rel) {
+                list.push(app.Entry { off: !(w.conn is .Connected), ..entry_of("open", .Table2, "Open ${rel.name}", .OpenRelation { rel: rel.clone() }) })
+                line(mut list)
+            }
+            list.push(entry_of("copy", .Copy, "Copy", .CopyText { text: text.clone() }))
+            if !name.is_empty() && name != text { list.push(entry_of("copy_name", .Copy, "Copy name", .CopyText { text: name.clone() })) }
+            list.push(entry_of("copy_all", .Copy, "Copy the whole structure", .CopyStructure))
+            move list
+        }
         .Folder { name } => [
             entry_of("new", .Plus, "New query here", .NewQueryIn { folder: name.clone() })
             entry_of("rename", .Pencil, "Rename…", .RenameFolderDialog { name: name.clone() })

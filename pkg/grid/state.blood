@@ -95,6 +95,30 @@ pub struct State {
     pub ids: Vec<str> = []
     pub names: Vec<str> = []
     pub seen: u64 = 0
+    /// Size of the text in the cells; rows, header and columns go with it.
+    pub pt: f32 = grid.TEXT_PT
+}
+
+/// The size `ROW_H`, `HEADER_H` and `CHAR_W` are for.
+pub const TEXT_PT: f32 = 13.0
+
+pub fn State.scale(s: grid.State) -> f32 { s.pt / TEXT_PT }
+pub fn State.row_h(s: grid.State) -> f32 { std.f32.round(ROW_H * s.scale()) }
+pub fn State.header_h(s: grid.State) -> f32 { std.f32.round(HEADER_H * s.scale()) }
+pub fn State.char_w(s: grid.State) -> f32 { CHAR_W * s.scale() }
+
+/// Changes the size of the text. Widths the user gave go with it, and the row the keyboard
+/// is on stays in view.
+pub fn State.set_text(mut s: grid.State, d: grid.Data, pt: f32) {
+    if s.pt == pt { return }
+    let k = pt / s.pt
+    let widths: Map<str, f32> = []
+    for (name, w) in s.widths.entries() { let _ = widths.insert(name.clone(), std.f32.round(w * k)) }
+    s.widths = move widths
+    s.pt = pt
+    let page = s.page_rows(d)
+    s.top = std.num.min(s.top, if d.rows.len() > page { d.rows.len() - page } else { 0 })
+    if !s.cleared && s.cursor.row < d.rows.len() && s.cursor.row >= s.top + page { s.top = s.cursor.row + 1 - page }
 }
 
 pub fn State.new(id: ui.Id) -> grid.State { grid.State { id } }
@@ -189,6 +213,7 @@ pub enum Effect {
     PasteRequested
     /// cmd-Z: the parent takes back its last staged change.
     UndoRequested
+    RedoRequested
     /// cmd-F, where the data is `searched`.
     FindRequested
     /// The pointer should take another shape: over a resize edge, or a cell that can be edited.
@@ -337,7 +362,7 @@ pub fn State.width(s: grid.State, d: grid.Data, col: u64) -> f32 {
         if len > most { most = len }
     }
     let least = if worded && !d.is_numeric(col) { MIN_TEXT_W } else { MIN_COL_W }
-    std.num.min(std.num.max(most.to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0 + 2.0 + (if d.is_key(col) { KEY_W } else { 0.0 }) + (if col < d.links.len() && d.links[col] { LINK_W } else { 0.0 }), least), MAX_AUTO_COL_W)
+    std.num.min(std.num.max(most.to_f64().to_f32() * s.char_w() + CELL_PAD * 2.0 + 2.0 + (if d.is_key(col) { KEY_W } else { 0.0 }) + (if col < d.links.len() && d.links[col] { LINK_W } else { 0.0 }), least), MAX_AUTO_COL_W)
 }
 
 /// Width of the row-number gutter.
@@ -348,12 +373,12 @@ pub fn State.gutter(s: grid.State, d: grid.Data) -> f32 {
         n = n / 10
         digits += 1
     }
-    std.num.max((digits + 2).to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0, 44.0)
+    std.num.max((digits + 2).to_f64().to_f32() * s.char_w() + CELL_PAD * 2.0, 44.0)
 }
 
 /// Rows that fit under the header when there is no horizontal bar.
 pub fn State.full_rows(s: grid.State) -> u64 {
-    std.num.max(((s.view_h - HEADER_H) / ROW_H).to_u64(), 1)
+    std.num.max(((s.view_h - s.header_h()) / s.row_h()).to_u64(), 1)
 }
 
 /// The largest `left` still needed to see the last column in full.
@@ -374,7 +399,7 @@ pub fn State.max_left(s: grid.State, d: grid.Data) -> u64 {
 /// Whole rows that fit under the header, above the horizontal bar if there is one.
 pub fn State.page_rows(s: grid.State, d: grid.Data) -> u64 {
     let bar: f32 = if s.max_left(d) > 0 { BAR_W } else { 0.0 }
-    let n = ((s.view_h - HEADER_H - bar) / ROW_H).to_u64()
+    let n = ((s.view_h - s.header_h() - bar) / s.row_h()).to_u64()
     if n < 1 { 1 } else { n }
 }
 
@@ -383,7 +408,7 @@ pub fn State.has_vbar(s: grid.State, d: grid.Data) -> bool { d.rows.len() > s.pa
 /// Track length, thumb start and thumb length of the vertical bar.
 pub fn State.vthumb(s: grid.State, d: grid.Data) -> (f32, f32, f32) {
     let under: f32 = if s.max_left(d) > 0 { BAR_W } else { 0.0 }
-    let track = std.f32.max(s.view_h - HEADER_H - under, MIN_THUMB)
+    let track = std.f32.max(s.view_h - s.header_h() - under, MIN_THUMB)
     let t = grid.thumb(d.rows.len().to_f64().to_f32(), s.page_rows(d).to_f64().to_f32(), s.top.to_f64().to_f32(), track)
     (track, t.0, t.1)
 }
@@ -548,7 +573,7 @@ pub fn State.null_button(s: grid.State, d: grid.Data) -> Option<(f32, f32)> {
     for p in std.num.min(s.left, vis.len())..vis.len() {
         let w = s.width(d, vis[p])
         if vis[p] == e.col {
-            return .Some((x + std.f32.max(w, EDIT_MIN_W) - NULL_W, HEADER_H + (e.row - s.top).to_f64().to_f32() * ROW_H))
+            return .Some((x + std.f32.max(w, EDIT_MIN_W) - NULL_W, s.header_h() + (e.row - s.top).to_f64().to_f32() * s.row_h()))
         }
         x += w
     }

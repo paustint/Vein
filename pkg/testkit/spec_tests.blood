@@ -70,13 +70,14 @@ test "[CAT-03] columns, keys and constraints are asked for only when a table is 
         t.connect("dbx_sp_cat3")
         t.click_schema("shop")
         t.click_schema("billing")
-        for sql in [model.COLUMNS_SQL, model.KEYS_SQL, model.FOREIGN_KEYS_SQL, model.STRUCTURE_SQL] { assert sp_sent(t, sql) == 0 }
+        for sql in [model.COLUMNS_SQL, model.KEYS_SQL, model.FOREIGN_KEYS_SQL] { assert sp_sent(t, sql) == 0 }
         t.click_table("item")
         for sql in [model.COLUMNS_SQL, model.KEYS_SQL, model.FOREIGN_KEYS_SQL] { assert sp_sent(t, sql) == 1 }
         // Indexes and constraints wait until the structure is looked at.
-        assert sp_sent(t, model.STRUCTURE_SQL) == 0
+        let structure = model.structure_sql(t.s.app.windows[0].tabs[0].table.rel.oid)
+        for e in t.s.app.log { assert !e.sql.contains("pg_get_indexdef") }
         t.click(testkit.action("structure"))
-        assert sp_sent(t, model.STRUCTURE_SQL) == 1 && t.shows("item_pkey")
+        assert sp_sent(t, structure) == 1 && t.shows("item_pkey")
         sp_drop("dbx_sp_cat3")
     }
 }

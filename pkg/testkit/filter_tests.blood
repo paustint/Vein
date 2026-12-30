@@ -1,0 +1,247 @@
+/// Filters: every column at once, OR, changing one in place, and more operators (DATA-12,
+/// DATA-13, DATA-14).
+namespace testkit
+
+priv fn fl_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn fl_seed(db: str) needs { pq.Libpq } {
+    fl_drop(db)
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, r#"
+create schema shop;
+create table shop.item (id int primary key, name text, city text, price numeric, tags jsonb);
+insert into shop.item values
+  (1, 'apple', 'Prague', 10, '{"kind": "fruit"}'), (2, 'pear', 'Whitby', 20, null), (3, 'Apple pie', null, 30, '{"kind": "cake"}'),
+  (4, null, 'Appleby', 40, null), (5, '50% off', 'Exeter', 50, null), (6, 'plum', 'Forks', 101, null);
+"#)
+}
+
+priv fn fl_table(t: testkit.Harness) -> view app.TableTab from t {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active].table
+}
+
+/// The ids on screen, in order.
+priv fn fl_ids(t: testkit.Harness) -> str { std.text.join([r[0].clone() ?? "?" for r in fl_table(t).base], ",") }
+
+priv fn fl_chip(n: u64) -> ui.Id { testkit.in_body("chips").child("chip$n") }
+priv fn fl_join(n: u64) -> ui.Id { testkit.in_body("chips").child("join$n") }
+priv fn fl_op(name: str) -> ui.Id { testkit.in_body("filter").child(name) }
+
+priv fn fl_pick_op(mut t: testkit.Harness, op: model.FilterOp) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.in_body("filter").child("op_box").child("op"))
+    let ops = model.filter_ops(fl_table(t).filter_everywhere)
+    for k in 0..ops.len() { if ops[k] == op { t.click(testkit.in_body("filter").child("op_box").child("anchor").child("panel").child("opt$k")) } }
+    assert fl_table(t).filter_op == op
+}
+
+/// Adds a filter through the filter row.
+priv fn fl_add(mut t: testkit.Harness, column: str, op: model.FilterOp, value: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.pick_filter_column(column)
+    fl_pick_op(mut t, op)
+    t.fill(t.filter_value(), value)
+    t.key(.Enter)
+}
+
+priv fn fl_start(dir: str, db: str) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let t = testkit.start(dir)
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table("item")
+    move t
+}
+
+test "[DATA-12] any column: a text is looked for in all of them, and a count and an export ask the same" {
+    provide { pq.Libpq, std.sys.Host } {
+        fl_seed("dbx_fl_any")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = fl_start(dir.join(".")?, "dbx_fl_any")
+        defer t.close()
+        t.run_command("search the rows in every")
+        t.type_text("apple")
+        t.key(.Enter)
+        assert fl_ids(t) == "1,3,4" && t.shows("Any column contains apple")
+        t.click(testkit.status("count"))
+        assert fl_table(t).count == "3 rows found"
+        let sql = app.export_sql(fl_table(t))
+        assert testkit.query("dbx_fl_any", sql.text, sql.params).rows.len() == 3
+        // Numbers and documents are looked in as they are shown, and % is only a character.
+        t.click(fl_chip(0).child("x"))
+        t.fill(t.filter_value(), "cake")
+        t.key(.Enter)
+        assert fl_ids(t) == "3"
+        t.click(fl_chip(0).child("x"))
+        t.fill(t.filter_value(), "0%")
+        t.key(.Enter)
+        assert fl_ids(t) == "5"
+        t.click(fl_chip(0).child("x"))
+        // The list in the filter row has it too, first; a name that is typed comes before it.
+        t.pick_filter_column("name")
+        assert !fl_table(t).filter_everywhere && fl_table(t).filter_column == "name"
+        t.pick_filter_column("")
+        assert fl_table(t).filter_everywhere
+        // No column holds it: rows with NULL in some of them stay.
+        fl_pick_op(mut t, .NotContains)
+        t.fill(t.filter_value(), "apple")
+        t.key(.Enter)
+        assert fl_ids(t) == "2,5,6"
+        // Only what can be asked of every column is offered.
+        t.pick_filter_column("price")
+        fl_pick_op(mut t, .Gt)
+        t.pick_filter_column("")
+        assert fl_table(t).filter_op == .Contains
+        // Nothing typed is no filter.
+        let before = fl_table(t).query.filters.len()
+        t.fill(t.filter_value(), "")
+        t.key(.Enter)
+        assert fl_table(t).query.filters.len() == before && t.shows("Type what to look for first")
+        fl_drop("dbx_fl_any")
+    }
+}
+
+test "[DATA-12] does not contain, ends with and regular expressions" {
+    provide { pq.Libpq, std.sys.Host } {
+        fl_seed("dbx_fl_ops")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = fl_start(dir.join(".")?, "dbx_fl_ops")
+        defer t.close()
+        let cases: Vec<(model.FilterOp, str, str)> = [(.NotContains, "apple", "2,4,5,6"), (.EndsWith, "e", "1,3"), (.EndsWith, "% off", "5"), (.StartsWith, "p", "2,6"), (.Regex, "^a", "1"), (.RegexAnyCase, "^a", "1,3"), (.NotRegex, "[ae]", "4,5,6")]
+        for c in cases {
+            fl_add(mut t, "name", c.0, c.1)
+            if fl_ids(t) != c.2 { let _ = dbg("${c.0.label()} ${c.1}: ${fl_ids(t)}") }
+            assert fl_ids(t) == c.2 && t.shows("name ${c.0.label()} ${c.1}")
+            t.click(fl_chip(0).child("x"))
+        }
+        // A pattern the server refuses leaves the rows as they were, and what was typed.
+        fl_add(mut t, "name", .Regex, "(")
+        assert t.shows("invalid regular expression") && fl_ids(t) == "1,2,3,4,5,6" && fl_table(t).filter_value == "("
+        assert t.w.rect_of(testkit.in_body("chips")).is_none()
+        fl_drop("dbx_fl_ops")
+    }
+}
+
+test "[DATA-13] filters are joined with OR beside each other, and what is shown in brackets is what is asked" {
+    provide { pq.Libpq, std.sys.Host } {
+        fl_seed("dbx_fl_or")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = fl_start(root, "dbx_fl_or")
+        defer t.close()
+        t.open_filter()
+        assert t.w.rect_of(fl_op("add_or")).is_none()
+        fl_add(mut t, "price", .Lt, "25")
+        assert fl_ids(t) == "1,2"
+        t.pick_filter_column("name")
+        fl_pick_op(mut t, .Eq)
+        t.fill(t.filter_value(), "plum")
+        t.click(fl_op("add_or"))
+        assert fl_ids(t) == "1,2,6"
+        // A third one narrows both, and says so with brackets.
+        fl_add(mut t, "city", .Ne, "Whitby")
+        assert fl_ids(t) == "1,6" && t.w.rect_of(testkit.in_body("chips").child("open0")).is_some() && t.w.rect_of(testkit.in_body("chips").child("close1")).is_some()
+        // The word between two chips turns.
+        t.click(fl_join(2))
+        assert fl_ids(t) == "1,2,4,5,6" && t.w.rect_of(testkit.in_body("chips").child("open0")).is_none()
+        t.click(fl_join(1))
+        assert fl_ids(t) == "1"
+        t.run_command("join filter city != whitby with and")
+        assert fl_ids(t) == ""
+        t.click(fl_join(1))
+        assert fl_ids(t) == "1,6"
+        // Filtering by a cell always narrows.
+        let (x, y) = t.cell(1, 1)
+        t.click_at(x, y)
+        t.cmd('k')
+        assert fl_ids(t) == "6" && fl_table(t).query.filters.len() == 4 && !fl_table(t).query.filters[3].or_
+        t.click(fl_chip(3).child("x"))
+        // The WHERE box narrows too.
+        t.where_sql("id > 1 or false")
+        assert fl_ids(t) == "6"
+        t.click(testkit.in_body("chips").child("where_chip").child("x"))
+        t.run_command("quit")
+        // They come back joined as they were.
+        let keys: Map<str, str> = []
+        let back = testkit.restart(root, move keys)
+        defer back.close()
+        let q = back.s.app.windows[0].tabs[0].table.query
+        assert q.filters.len() == 3 && q.filters[1].or_ && !q.filters[2].or_
+        fl_drop("dbx_fl_or")
+    }
+}
+
+priv fn fl_null(name: str, or_: bool) -> model.Filter { model.Filter { column: name.clone(), op: .IsNull, or_ } }
+priv fn fl_text(fs: Vec<model.Filter>) -> str { std.text.join(["${f.column}${if f.or_ { "|" } else { "" }}" for f in fs], " ") }
+
+test "[DATA-13] a filter that goes does not leave the next one joined to a stranger" {
+    let all: Vec<model.Filter> = [fl_null("a", false), fl_null("b", false), fl_null("c", true), fl_null("d", true), fl_null("e", false)]
+    assert fl_text(model.keep_filters(all, { n => n != 1 })) == "a c d| e"
+    assert fl_text(model.keep_filters(all, { n => n != 2 })) == "a b d| e"
+    assert fl_text(model.keep_filters(all, { n => n > 2 })) == "d e"
+    assert fl_text(model.keep_filters(all, { n => n == 0 || n == 3 })) == "a d"
+    let q = model.Query { filters: move all, raw_where: "x or y" }
+    let sql = model.count_sql(model.Relation { oid: "1", schema: "s", name: "t", kind: "r" }, model.TableMeta {}, q)
+    assert sql.text == "select count(*) from \"s\".\"t\" where \"a\" is null and (\"b\" is null or \"c\" is null or \"d\" is null) and \"e\" is null and (x or y\n)"
+}
+
+test "[DATA-14] a chip is changed in place, keeps where it stands, and Escape leaves it as it was" {
+    provide { pq.Libpq, std.sys.Host } {
+        fl_seed("dbx_fl_edit")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = fl_start(dir.join(".")?, "dbx_fl_edit")
+        defer t.close()
+        fl_add(mut t, "price", .Gt, "15")
+        fl_add(mut t, "name", .Contains, "p")
+        assert fl_ids(t) == "2,3,6"
+        t.click(testkit.action("filter"))
+        assert t.w.rect_of(testkit.in_body("filter")).is_none()
+        t.click(fl_chip(0))
+        // The row opens with the filter in it, and the keyboard in its value.
+        assert ui.Scene.focused(t.w) == t.filter_value() && fl_table(t).filter_value == "15" && fl_table(t).filter_op == .Gt && t.shows("Change filter")
+        t.cmd('a')
+        t.type_text("25")
+        t.key(.Enter)
+        assert fl_ids(t) == "3,6" && fl_table(t).query.filters.len() == 2 && fl_table(t).query.filters[0].value == "25" && t.shows("price > 25")
+        assert !t.shows("Change filter price > 15") && t.w.rect_of(fl_op("cancel")).is_none()
+        // Its operator too.
+        t.click(fl_chip(0))
+        fl_pick_op(mut t, .Lt)
+        t.key(.Enter)
+        assert fl_ids(t) == "1,2"
+        t.click(fl_chip(0))
+        t.fill(t.filter_value(), "99")
+        t.key(.Escape)
+        assert fl_ids(t) == "1,2" && fl_table(t).filter_edit.is_none() && fl_table(t).filter_value == "" && t.shows("price < 25")
+        // What the server refuses can be put right, and the chip shows what the rows are.
+        t.click(fl_chip(0))
+        t.fill(t.filter_value(), "many")
+        t.key(.Enter)
+        assert t.shows("invalid input syntax") && t.shows("price < 25") && fl_table(t).filter_value == "many" && t.w.rect_of(fl_op("cancel")).is_some()
+        t.fill(t.filter_value(), "35")
+        t.key(.Enter)
+        assert fl_ids(t) == "1,2,3" && fl_table(t).query.filters.len() == 2
+        // Removing the one being changed ends that.
+        t.click(fl_chip(1))
+        t.click(fl_chip(1).child("x"))
+        assert fl_table(t).filter_edit.is_none() && fl_ids(t) == "1,2,3" && t.w.rect_of(fl_op("cancel")).is_none()
+        t.run_command("change filter price")
+        t.cmd('a')
+        t.type_text("15")
+        t.key(.Enter)
+        assert fl_ids(t) == "1"
+        // A value of several lines is not changed by being looked at.
+        testkit.exec("dbx_fl_edit", "insert into shop.item values (7, E'two\nlines', null, 1, null)")
+        t.click(testkit.in_body("chips").child("clear"))
+        let (x, y) = t.cell(6, 1)
+        t.click_at(x, y)
+        t.cmd('k')
+        assert fl_ids(t) == "7"
+        t.click(fl_chip(0))
+        t.key(.Enter)
+        assert fl_ids(t) == "7"
+        fl_drop("dbx_fl_edit")
+    }
+}

@@ -113,3 +113,8 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - Postgres: a simple-protocol message of several statements is one transaction, so `set_config(…, true)` at its start holds for the rest and is gone after it, on an error too.
 - Postgres: a `DO` block reads tables, the catalog too, by the transaction's snapshot, but `to_regclass` and DDL go by the present. In REPEATABLE READ the two disagree.
 - Postgres: an event trigger on `ddl_command_start` can stand in for another session that acts in the middle of a block (`review13_tests`, G3).
+- A `Map` is walked with `.entries()`; fixed arrays (`[u64; 4]`) have no `.contains`.
+- `x.f(x.g)` on two fields of a long indexed path (`s.windows[i].tabs[t].grid.set(s.windows[i].tabs[t].table.data)`) can be refused as a live view: pass the element to a small `mut t` function.
+- A field's placeholder is not in what `Harness.shows` reads: assert the value.
+- Postgres: `pg_get_indexdef`, `pg_get_constraintdef`, `pg_get_triggerdef`, `pg_get_expr` and the size functions wait for an ACCESS EXCLUSIVE lock on the table.
+- Postgres: a cancel can land between two inner blocks of a PL/pgSQL loop, where the inner handler does not catch it: a test that must survive every cancel nests its handler.

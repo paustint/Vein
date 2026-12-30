@@ -47,7 +47,7 @@ Ordinary buttons are transparent until hovered; filled crimson only for the prim
 ## Filters
 `Filter` opens a row under the toolbar: column dropdown (all columns, hidden too, with type),
 operator dropdown, value, Add; `SQL` switches to the WHERE box with history. Active filters are
-removable chips. The word "Apply" is only used for database changes.
+chips: press one to edit it, its ✕ to remove it, the word between two to join them with `or` or `and`. The word "Apply" is only used for database changes.
 
 ## Grid
 Raised header with a bottom rule and vertical separators; faint column and row rules. Drag a header

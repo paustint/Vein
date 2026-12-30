@@ -10,6 +10,7 @@ pub fn dialog_width(d: app.Dialog) -> f32 {
         .DiscardTab { .. } | .Leave { .. } | .GiveUp | .DeleteFile { .. } | .ForgetConnection { .. } | .FileName { .. } | .FolderName { .. } | .CopyAs { .. } => 460.0
         .Columns { .. } => 280.0
         .Export { .. } => 660.0
+        .Settings { .. } => 520.0
         _ => app.CELL_W
     }
 }
@@ -245,6 +246,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         .Dump { dump, scroll } => dump_dialog(w, dump, scroll, l, mut v)
         .QueryLog => app.query_log_dialog(w, l, mut v)
         .Ddl { ddl } => app.ddl_dialog(ddl, l, mut v)
+        .Settings { folder, error, note } => app.settings_dialog(s, folder, error, note, l, mut v)
     }
 }
 

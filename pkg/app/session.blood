@@ -24,6 +24,8 @@ pub struct SessionFilter {
     pub column: str = ""
     pub op: str = ""
     pub value: str = ""
+    pub everywhere: bool = false
+    pub or_: bool = false
 }
 
 @derive(std.Json)
@@ -55,16 +57,26 @@ pub struct SessionFile {
     pub windows: Vec<app.SessionWindow> = []
 }
 
-priv const OPS: [model.FilterOp; 14] = [.Eq, .Ne, .Lt, .Le, .Gt, .Ge, .Contains, .StartsWith, .IsNull, .NotNull, .In, .NotIn, .Distinct, .NoneOf]
+priv const OPS: [model.FilterOp; 19] = [.Eq, .Ne, .Lt, .Le, .Gt, .Ge, .Contains, .StartsWith, .IsNull, .NotNull, .In, .NotIn, .Distinct, .NoneOf, .NotContains, .NotRegex, .EndsWith, .Regex, .RegexAnyCase]
 
 /// A filter this version does not know is left out rather than taken for another.
 priv fn query_of(t: app.SessionTab) -> model.Query {
     let q = model.Query { raw_where: t.applied_where.clone() }
+    let known: Vec<bool> = []
+    let all: Vec<model.Filter> = []
     for f in t.filters {
+        let filter = model.Filter { column: f.column.clone(), op: .Eq, value: f.value.clone(), everywhere: f.everywhere, or_: f.or_ }
+        let found = false
         for op in OPS {
-            if op.label() == f.op { q.filters.push(model.Filter { column: f.column.clone(), op, value: f.value.clone() }) }
+            if op.label() == f.op {
+                filter.op = op
+                found = true
+            }
         }
+        all.push(move filter)
+        known.push(found)
     }
+    q.filters = model.keep_filters(all, { n => known[n] })
     q.sort = [model.Sort { column: o.column.clone(), descending: o.descending } for o in t.sort]
     move q
 }
@@ -76,7 +88,7 @@ priv fn window_of(w: app.Win) -> app.SessionWindow {
         let t = w.tabs[i]
         if i == w.active { active = tabs.len() }
         if t.kind is .Table {
-            let filters = [app.SessionFilter { column: f.column.clone(), op: f.op.label(), value: f.value.clone() } for f in t.table.query.filters if !model.secret_filter(f)]
+            let filters = [app.SessionFilter { column: f.column.clone(), op: f.op.label(), value: f.value.clone(), everywhere: f.everywhere, or_: f.or_ } for f in model.keep_filters(t.table.query.filters, { n => !model.secret_filter(t.table.query.filters[n]) })]
             let secret = model.secretive(t.table.query.raw_where)
             let applied_where = if secret { "" } else { t.table.query.raw_where.clone() }
             let withheld = secret || filters.len() != t.table.query.filters.len()

@@ -340,7 +340,7 @@ pub fn suggestion_list(w: app.Win, x: f32, y: f32, l: app.Look, mut v: ui.View<a
     let first = if c.cursor >= shown { c.cursor - shown + 1 } else { 0 }
     let h = suggest_height(shown)
     let line = y + at.1
-    let below = line + editor.LINE_H + 2.0
+    let below = line + w.tabs[t].query.editor.line_h() + 2.0
     let top = if below + h > v.vp().h - 4.0 && line - h - 2.0 >= 0.0 { line - h - 2.0 } else { below }
     // The names line up with the word: the row's own padding and icon go to its left.
     let left = std.f32.max(std.f32.min(x + at.0 - 36.0, v.vp().w - SUGGEST_W - 8.0), 0.0)

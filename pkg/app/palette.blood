@@ -85,18 +85,30 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
             item(mut out, "Import CSV or JSON…", "", .ImportDialog)
         }
         item(mut out, "Undo the last staged change", "cmd-Z", .Undo)
+        item(mut out, "Redo the change that was undone", "cmd-shift-Z", .Redo)
+        item(mut out, "Revert the selected cells", "", .Revert { rows: false })
+        item(mut out, "Revert the selected rows", "", .Revert { rows: true })
         item(mut out, "Next page", "", .NextPage)
         item(mut out, "Previous page", "", .PrevPage)
         item(mut out, "Reload page", "", .Reload)
         item(mut out, "Count rows", "", .CountRows)
         item(mut out, "Show structure or data", "", .ToggleStructure)
         item(mut out, "Copy table DDL", "", .CopyDdl)
+        let t = w.tabs[w.active].table
+        if t.show_structure && t.meta.is_some() {
+            item(mut out, "Copy the whole structure", "", .CopyStructure)
+            for p in app.structure_lines(t) {
+                if p.open is .Some(rel) { item(mut out, "Open ${rel.schema}.${rel.name}", "", .OpenRelation { rel: rel.clone() }) }
+                if !p.copy.is_empty() { item(mut out, "Structure: copy ${if p.name.is_empty() { p.title.lower() } else { p.name.clone() }}", "", .CopyText { text: p.copy.clone() }) }
+            }
+        }
         item(mut out, "Filter by this cell's value", "cmd-K", .FilterByCell { exclude: false })
         item(mut out, "Exclude this cell's value", "cmd-shift-K", .FilterByCell { exclude: true })
         item(mut out, "Clear filters and WHERE", "", .ClearFilters)
         item(mut out, "Edit WHERE", "cmd-E", .FocusWhere)
         item(mut out, "WHERE history…", "", .HistoryDialog)
         item(mut out, "Add a column filter…", "", .FocusFilter)
+        item(mut out, "Search the rows in every column…", "", .SearchRows)
         item(mut out, "Change filter operator", "", .CycleFilterOp)
         if w.tabs[w.active].table.failed.is_some() { item(mut out, "Try the failed read again", "", .RetryPage) }
         item(mut out, "Table menu: open, copy, maintain, truncate, drop…", "", .ShowContext { of: .Table })
@@ -104,6 +116,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Add this column to the sort", "", .SortCurrent { additive: true })
         item(mut out, "Clear sort", "", .ClearSort)
         item(mut out, "Follow foreign key", "cmd-B", .FollowKey)
+        item(mut out, "Referenced by: rows that point at this one…", "cmd-shift-B", .ShowContext { of: .Back })
         item(mut out, "Edit the row in the record sidebar", "", .FocusRecord)
     }
     if table || query { item(mut out, "Record sidebar", "cmd-I", .ToggleRecord) }
@@ -111,6 +124,11 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     item(mut out, "Sidebar: wider", "", .SideBy { delta: 40.0 })
     item(mut out, "Sidebar: narrower", "", .SideBy { delta: -40.0 })
     item(mut out, "Sidebar: put its width back", "", .SideBy { delta: 0.0 })
+    if w.show_record {
+        item(mut out, "Record sidebar: wider", "", .RecordBy { delta: 40.0 })
+        item(mut out, "Record sidebar: narrower", "", .RecordBy { delta: -40.0 })
+        item(mut out, "Record sidebar: usual width", "", .RecordBy { delta: 0.0 })
+    }
     if w.show_record && (table || query) {
         item(mut out, "Record: next row", "", .RecordRow { delta: 1 })
         item(mut out, "Record: previous row", "", .RecordRow { delta: -1 })
@@ -139,7 +157,10 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     if table {
         let filters = w.tabs[w.active].table.here().query.filters
         for n in 0..filters.len() {
-            item(mut out, "Remove filter ${filters[n].column} ${filters[n].op.label()} ${filters[n].value}", "", .RemoveFilter { index: n })
+            let words = filters[n].words(filters[n].value)
+            item(mut out, "Change filter $words…", "", .EditFilter { index: n })
+            item(mut out, "Remove filter $words", "", .RemoveFilter { index: n })
+            if n > 0 { item(mut out, "Join filter $words with ${if filters[n].or_ { "and" } else { "or" }}", "", .JoinFilter { index: n }) }
         }
     }
     if query {
@@ -153,6 +174,10 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     item(mut out, "Query history…", "cmd-Y", .QueryHistory)
     item(mut out, "Complete name", "cmd-J", .Complete)
     item(mut out, "New window", "cmd-N", .NewWindow)
+    item(mut out, "Settings: text size, rows on a page, folder…", "cmd-,", .OpenSettings)
+    item(mut out, "Text: larger", "cmd-+", .TextSize { delta: 1 })
+    item(mut out, "Text: smaller", "cmd--", .TextSize { delta: -1 })
+    item(mut out, "Text: usual size", "cmd-0", .TextSize { delta: 0 })
     item(mut out, "Close window", "", .CloseWindow)
     item(mut out, "Quit", "cmd-Q", .Quit)
     item(mut out, "Open SQL file…", "cmd-O", .OpenFileDialog)

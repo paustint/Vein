@@ -36,6 +36,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | WIN-05 | P1 | Restore windows and tabs after restart |
 | WIN-06 | P1 | Right-click (ctrl-click) menus at the pointer for rows, headers, schemas, tables, routines, tabs and query files: inside the window, submenus, keyboard, only what applies |
 | WIN-07 | P1 | cmd-1 to cmd-8 go to that tab, cmd-9 to the last |
+| WIN-08 | P1 | Settings (cmd-,): text size of grid and editor (cmd-plus, cmd-minus, cmd-0), rows on a page, folder of saved queries; remembered |
 
 ## Catalog browsing (CAT)
 | ID | P | Requirement |
@@ -46,7 +47,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CAT-04 | P0 | Search tables across all schemas with one bounded server-side query, independent of what is loaded |
 | CAT-05 | P0 | Filter the schema list; pin and hide schemas per connection |
 | CAT-06 | P1 | On-disk catalog cache shown instantly, refreshed in background; manual refresh |
-| CAT-07 | P1 | Structure view: columns, indexes, constraints, foreign keys, DDL |
+| CAT-07 | P1 | Structure view: columns, indexes, constraints, foreign keys, triggers, comments, partitions, estimated rows and sizes, DDL; every line can be copied. Read only when it is opened |
 | CAT-08 | P2 | Views, functions, sequences, types, extensions in the tree |
 | CAT-09 | P1 | New table, view, materialized view, function, procedure from a template in a query tab, never run by itself; new schema |
 | CAT-10 | P1 | The definition of a routine, view or table opens in a query tab, by oid |
@@ -66,6 +67,11 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | DATA-09 | P1 | Follow a foreign key, by keyboard or by an arrow in its cells; asks which when the column has several |
 | DATA-10 | P1 | Resize and reorder columns, remembered per table |
 | DATA-11 | P1 | The status bar counts the selected rows |
+| DATA-12 | P1 | A filter may look in every column; operators for does not contain, ends with and regular expressions. Negated text operators keep NULLs |
+| DATA-13 | P1 | Filters are joined with AND or OR; what is joined with OR stands in brackets, on screen as in the SQL |
+| DATA-14 | P1 | A filter is changed in place; one the server refuses goes on being edited, over the rows of before |
+| DATA-15 | P1 | From a row to the rows of other tables that point at it. The keys are read when first asked for |
+| DATA-16 | P1 | Record sidebar: resizable, texts of several lines edited in place, empty text and NULL told apart |
 
 ## Editing and transactions (EDIT)
 | ID | P | Requirement |
@@ -81,6 +87,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | EDIT-09 | P1 | Multi-line editor for long, multi-line and JSON values: stage, NULL, format, copy |
 | EDIT-10 | P1 | A conflict is settled per row (theirs or mine), without discarding the rest or writing over anything unseen; the whole row now at the key is shown, and changing it takes an action that says it may be another record |
 | EDIT-11 | P1 | cmd-V stages a single value in the selected cell or block; rows still paste as new rows |
+| EDIT-12 | P1 | Redo for staged changes, and revert of single cells and rows, itself undoable |
 
 ## SQL and scratch files (SQL)
 | ID | P | Requirement |

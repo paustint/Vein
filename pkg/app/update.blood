@@ -99,7 +99,7 @@ pub fn restore_query_tab(mut x: app.Ctx, mut w: app.Win, file: str) -> u64 {
 
 /// Reads a table tab's columns and rows again, after its shape changed.
 pub fn reload_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
-    w.tabs[i].table.parts = .None
+    w.tabs[i].table.forget_structure()
     w.tabs[i].table.meta = .None
     w.tabs[i].table.fks = []
     w.tabs[i].table.query = model.Query {}
@@ -158,7 +158,7 @@ priv fn page_belongs(mut x: app.Ctx, mut w: app.Win, i: u64, page: dbcore.Result
 /// Finds the table by its name and reads its columns, then its rows.
 priv fn read_again(mut x: app.Ctx, mut w: app.Win, i: u64) {
     w.tabs[i].table.drifted = false
-    w.tabs[i].table.parts = .None
+    w.tabs[i].table.forget_structure()
     if w.tabs[i].table.staged.is_empty() {
         w.tabs[i].table.meta = .None
         w.tabs[i].table.rel.oid = ""
@@ -523,7 +523,8 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
             w.tabs[t].table.theirs_job = 0
             w.tabs[t].table.theirs = .Unread { why: reason.clone() }
         }
-        w.tabs[t].table.parts_loading = false
+        w.tabs[t].table.structure_lost()
+        w.tabs[t].table.ddl_wanted = false
         if w.tabs[t].query.running {
             w.tabs[t].query.running = false
             w.tabs[t].query.message = if w.tabs[t].id != sent { "Not run: $reason" } else if !doubt.is_empty() { "$doubt ($reason)" } else if unstopped { "Not stopped, only $reason: it may still be running on the server" } else { "Stopped: $reason" }
@@ -614,7 +615,7 @@ priv fn session_ready(mut x: app.Ctx, mut w: app.Win) {
     // Open tables are read again: the data may have moved on.
     for t in 0..w.tabs.len() {
         if w.tabs[t].kind is .Table {
-            w.tabs[t].table.parts = .None
+            w.tabs[t].table.forget_structure()
             w.tabs[t].table.forget_count()
             load_table(mut x, mut w, t)
         }
@@ -752,9 +753,10 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             remember_columns(mut w, i, meta)
             // Reading again after a reconnect: the table may have been dropped or
             // re-keyed. Staged rows are only addressed by the key they were read with.
+            // Neither undo nor redo brings back what was staged on the table as it was.
+            w.tabs[i].table.staged.forget()
             if w.tabs[i].table.meta is .Some(old) {
                 let gone = meta.columns.is_empty() && !old.columns.is_empty()
-                w.tabs[i].table.staged.forget()
                 let rekeyed = !w.tabs[i].table.staged.rows.is_empty() && std.text.join([k.clone() for k in old.key], "\n") != std.text.join([k.clone() for k in meta.key], "\n")
                 if gone || rekeyed {
                     w.tabs[i].table.error = "This table was dropped or its key changed: close the tab and open it again"
@@ -906,13 +908,30 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         }
         .Structure { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
-            w.tabs[i].table.parts_loading = false
-            if !message.is_empty() { w.tabs[i].table.notice = move message }
-            else if !results.is_empty() {
-                w.tabs[i].table.parts = .Some(model.parse_structure(results[0]))
+            // An answer from before a refresh is of the table as it was.
+            if w.tabs[i].table.parts_job != job { return }
+            w.tabs[i].table.parts_job = 0
+            if failure is .Some(e) {
+                w.tabs[i].table.parts_failed = true
+                w.tabs[i].table.notice = "Structure not read: ${app.unread(e)}"
+            } else if results.len() > 2 {
+                if w.tabs[i].table.notice.starts_with("Structure not read") { w.tabs[i].table.notice = "" }
+                w.tabs[i].table.parts = .Some(model.parse_structure(results[2]))
                 if w.tabs[i].table.ddl_wanted { copy_ddl(mut x, mut w, i) }
             }
             w.tabs[i].table.ddl_wanted = false
+        }
+        .Referencing { tab } => {
+            let .Some(i) = w.find_tab(tab) else { return }
+            if w.tabs[i].table.backs_job != job { return }
+            w.tabs[i].table.backs_job = 0
+            if message.is_empty() && !results.is_empty() { w.tabs[i].table.backs = .Some(model.parse_referencing(results[0])) } else { w.tabs[i].table.backs_error = move message }
+        }
+        .Storage { tab } => {
+            let .Some(i) = w.find_tab(tab) else { return }
+            if w.tabs[i].table.storage_job != job { return }
+            w.tabs[i].table.storage_job = 0
+            w.tabs[i].table.storage = .Some(match failure { .Some(e) => model.Storage { failed: app.unread(e) }, .None => model.parse_storage(results) })
         }
         .Export { tab, path, format } => {
             if failure is .Some(e) && e.sqlstate == "58P02" {
@@ -930,7 +949,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
 priv fn close_copy(mut w: app.Win, tab: u64) {
     if w.dialog is .CopyAs { tab: t, .. } && t == tab { w.dialog = .Closed }
     // So does a menu on one of the rows that were replaced.
-    if w.context is .Some(c) && (c.target is .Row { tab: t, .. } && t == tab || c.target is .Header { tab: h, .. } && h == tab) { w.context = .None }
+    if w.context is .Some(c) && (c.target is .Row { tab: t, .. } && t == tab || c.target is .Back { tab: b, .. } && b == tab || c.target is .Header { tab: h, .. } && h == tab) { w.context = .None }
 }
 
 /// Takes what the server says about writing, and lets the open tables follow.
@@ -1041,7 +1060,7 @@ priv fn row_do(mut s: app.App, i: u64, tab: u64, row: u64, col: Option<u64>, pag
     if page != shown { return }
     let cursor = s.windows[i].tabs[t].grid.cursor
     match what {
-        .View => app.open_cell(mut s.windows[i], t, row, c, mut cmds)
+        .View => app.open_cell(mut s.windows[i], t, row, c, false, mut cmds)
         .Copy { format, rows } => {
             let .Some(selection) = app.context_selection(s.windows[i].tabs[t], rows) else { return }
             s.windows[i].dialog = .CopyAs { tab, selection: move selection }
@@ -1060,6 +1079,11 @@ priv fn row_do(mut s: app.App, i: u64, tab: u64, row: u64, col: Option<u64>, pag
             table_act(mut s.ctx, mut s.windows[i], .FollowNth { nth })
             s.windows[i].tabs[t].grid.cursor = cursor
         }
+        .Back { nth } => {
+            if s.windows[i].apply.is_some() { return }
+            app.follow_back(mut s.ctx, mut s.windows[i], t, row, nth)
+            focus_active(s.windows[i], mut cmds)
+        }
         .Duplicate => { if s.windows[i].apply.is_none() { add_and_show(mut s.windows[i].tabs[t], .Some(row)) } }
         .Null => {
             if s.windows[i].apply.is_some() { return }
@@ -1067,6 +1091,11 @@ priv fn row_do(mut s: app.App, i: u64, tab: u64, row: u64, col: Option<u64>, pag
             let .Some(sel) = app.context_selection(s.windows[i].tabs[t], false) else { return }
             if sel.whole_rows { app.stage_nulls(mut s.windows[i].tabs[t].table, [row], [c]) }
             else { app.stage_nulls(mut s.windows[i].tabs[t].table, sel.rows(), sel.cols) }
+        }
+        .Revert { rows } => {
+            if s.windows[i].apply.is_some() { return }
+            let .Some(sel) = app.context_selection(s.windows[i].tabs[t], false) else { return }
+            app.revert(mut s.windows[i].tabs[t].table, sel.rows(), if rows { .None } else if sel.whole_rows { .Some([c]) } else { .Some(sel.cols.clone()) })
         }
         .Delete => {
             if s.windows[i].apply.is_some() { return }
@@ -1099,6 +1128,9 @@ priv fn show_context(mut s: app.App, i: u64, of: app.MenuOf, mut cmds: ui.Cmds<a
         .Table => { if at is .Some(t) && w.tabs[t].kind is .Table { target = .Some(.Relation { rel: app.copy_relation(w.tabs[t].table.rel) }) } }
         .Keys => {
             if at is .Some(t) && w.tabs[t].kind is .Table { target = .Some(.Keys { tab: w.tabs[t].id, row: w.tabs[t].grid.cursor.row, col: w.tabs[t].grid.cursor.col, page: w.tabs[t].table.loaded }) }
+        }
+        .Back => {
+            if at is .Some(t) && w.tabs[t].kind is .Table && !w.tabs[t].grid.cleared && w.tabs[t].grid.cursor.row < w.tabs[t].table.data.rows.len() && (w.tabs[t].table.rel.kind == "r" || w.tabs[t].table.rel.kind == "p") { target = .Some(.Back { tab: w.tabs[t].id, row: w.tabs[t].grid.cursor.row, page: w.tabs[t].table.loaded }) }
         }
         .Schema => {
             let name = ""
@@ -1183,7 +1215,7 @@ priv fn drop_meta_work(mut x: app.Ctx, mut w: app.Win) -> Vec<u64> {
     for n in 0..w.sidebar.open.len() { w.sidebar.open[n].loading = false }
     for n in 0..w.sidebar.objects.len() { w.sidebar.objects[n].loading = false }
     for t in 0..w.tabs.len() {
-        w.tabs[t].table.parts_loading = false
+        w.tabs[t].table.structure_lost()
         if waiting.contains(w.tabs[t].id) { w.tabs[t].table.loading = false }
     }
     waiting
@@ -1363,7 +1395,7 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                 cmds.focus(app.context_id())
             }
             .ViewRequested { row, col } => {
-                app.open_cell(mut w, i, row, col, mut cmds)
+                app.open_cell(mut w, i, row, col, false, mut cmds)
             }
             .EditRefused { reason } => {
                 if is_table { w.tabs[i].table.notice = move reason } else { w.tabs[i].query.message = move reason }
@@ -1403,6 +1435,7 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
             }
             .FindRequested => { if !is_table { cmds.focus(app.result_find_id(w.tabs[i].query)) } }
             .UndoRequested => { if is_table { app.undo(mut w.tabs[i].table) } }
+            .RedoRequested => { if is_table { app.redo(mut w.tabs[i].table) } }
             .Cursor { shape } => {
                 w.pointer = shape
                 x.outbox.push(app.Effect.SetCursor { win: w.id, shape })
@@ -1520,7 +1553,7 @@ priv fn grouped_text(n: str) -> str {
 
 /// Acts that load rows, or change which rows would be loaded.
 priv fn reads_rows(act: app.Act) -> bool {
-    act is .NextPage | .PrevPage | .Reload | .RetryPage | .CountRows | .ClearWhere | .AddFilter | .RemoveFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey | .FollowNth { .. }
+    act is .NextPage | .PrevPage | .Reload | .RetryPage | .CountRows | .ClearWhere | .AddFilter | .AddFilterOr | .RemoveFilter { .. } | .JoinFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey | .FollowNth { .. }
 }
 
 priv fn add_and_show(mut t: app.Tab, from: Option<u64>) {
@@ -1553,7 +1586,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         .CountRows => {
             if w.tabs[i].table.count_job != 0 { return }
             let here = w.tabs[i].table.here()
-            let sql = model.count_sql(w.tabs[i].table.rel, here.query)
+            let sql = model.count_sql(w.tabs[i].table.rel, w.tabs[i].table.meta ?? model.TableMeta {}, here.query)
             w.tabs[i].table.count_job = app.bound(mut x, w, .Data, move sql, .Count { tab: w.tabs[i].id }, here.guarded())
         }
         .ToggleStructure => {
@@ -1562,6 +1595,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         }
         .ToggleFilterRow => {
             w.tabs[i].table.filter_open = !w.tabs[i].table.filter_open
+            w.tabs[i].table.end_filter_edit()
             w.tabs[i].table.filter_menu = .Closed
         }
         .FilterMode { sql } => {
@@ -1575,20 +1609,25 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         }
         .ShowStructure { on } => {
             w.tabs[i].table.show_structure = on
-            if w.tabs[i].table.show_structure { load_structure(mut x, mut w, i) }
+            w.tabs[i].table.parts_failed = false
         }
         .CopyDdl => {
             if w.tabs[i].table.meta is .None { return }
             if w.tabs[i].table.parts is .None {
+                if !(w.conn is .Connected) {
+                    w.status = "Not connected"
+                    return
+                }
                 // Copied as soon as it is read.
                 w.tabs[i].table.ddl_wanted = true
-                load_structure(mut x, mut w, i)
+                w.tabs[i].table.parts_failed = false
             } else {
                 copy_ddl(mut x, mut w, i)
             }
         }
         .FilterColumn { text } => {
             w.tabs[i].table.filter_column = move text
+            w.tabs[i].table.filter_everywhere = false
             w.tabs[i].table.filter_menu = .Closed
         }
         .FilterMenu { menu } => {
@@ -1599,7 +1638,10 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         .FilterFind { text } => w.tabs[i].table.filter_find = move text
         .FilterPickFirst => {
             let found = app.filter_choices(w.tabs[i].table)
-            if !found.is_empty() {
+            if app.any_column_first(w.tabs[i].table) || (found.is_empty() && app.offers_any_column(w.tabs[i].table)) {
+                table_act(mut x, mut w, .FilterEverywhere)
+            } else if !found.is_empty() {
+                w.tabs[i].table.filter_everywhere = false
                 w.tabs[i].table.filter_column = w.tabs[i].table.data.columns[found[0]].clone()
                 w.tabs[i].table.filter_menu = .Closed
             }
@@ -1609,48 +1651,55 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
             w.tabs[i].table.filter_menu = .Closed
         }
         .Undo => app.undo(mut w.tabs[i].table)
+        .Redo => app.redo(mut w.tabs[i].table)
+        .Revert { rows } => {
+            let .Some(s) = w.tabs[i].grid.selection(w.tabs[i].table.data) else { return }
+            let col = w.tabs[i].grid.cursor.col
+            app.revert(mut w.tabs[i].table, s.rows(), if rows { .None } else if s.whole_rows { .Some([col]) } else { .Some(s.cols.clone()) })
+        }
         .ReadTheirs => app.read_theirs(mut x, mut w, i)
         .KeepTheirs => app.keep_theirs(mut w.tabs[i].table)
         .KeepMine => app.keep_mine(mut w.tabs[i].table)
-        .CycleFilterOp => w.tabs[i].table.filter_op = match w.tabs[i].table.filter_op {
-            .Eq => .Ne
-            .Ne => .Lt
-            .Lt => .Le
-            .Le => .Gt
-            .Gt => .Ge
-            .Ge => .Contains
-            .Contains => .StartsWith
-            .StartsWith => .IsNull
-            .IsNull => .NotNull
-            .NotNull => .In
-            .In => .NotIn
-            _ => .Eq
+        .CycleFilterOp => {
+            let ops = model.filter_ops(w.tabs[i].table.filter_everywhere)
+            let next: u64 = 0
+            for n in 0..ops.len() { if ops[n] == w.tabs[i].table.filter_op { next = (n + 1) % ops.len() } }
+            w.tabs[i].table.filter_op = ops[next]
         }
-        .FilterValue { text } => w.tabs[i].table.filter_value = move text
-        .AddFilter => {
-            let name = w.tabs[i].table.filter_column.trim().clone()
-            if !w.tabs[i].table.data.columns.contains(name) {
-                w.tabs[i].table.notice = "No column named $name"
-                return
-            }
-            w.tabs[i].table.query.filters.push(model.Filter { column: move name, op: w.tabs[i].table.filter_op, value: if w.tabs[i].table.filter_op.takes_value() { w.tabs[i].table.filter_value.clone() } else { "" } })
-            w.tabs[i].table.filter_value = ""
-            w.tabs[i].table.notice = ""
-            app.restart(mut x, mut w, i)
+        .FilterValue { text } => {
+            // The field rewrites line breaks: a value that has them is not changed by being shown.
+            if ui.field_single_line(w.tabs[i].table.filter_value) != text { w.tabs[i].table.filter_value = move text }
         }
+        .AddFilter => app.add_filter(mut x, mut w, i, false)
+        .AddFilterOr => app.add_filter(mut x, mut w, i, true)
         .RemoveFilter { index } => {
             // The chip says which; what is being asked for may lack it already.
-            let here = w.tabs[i].table.here().query
-            if index >= here.filters.len() { return }
-            let f = here.filters[index]
-            for n in 0..w.tabs[i].table.query.filters.len() {
-                let g = w.tabs[i].table.query.filters[n]
-                if g.column == f.column && g.op == f.op && g.value == f.value {
-                    let _ = try w.tabs[i].table.query.filters.remove(n)
-                    app.restart(mut x, mut w, i)
-                    return
-                }
-            }
+            let .Some(n) = w.tabs[i].table.filter_place(index) else { return }
+            let gone = w.tabs[i].table.filter_edit is .Some(f) && f.asks_same(w.tabs[i].table.query.filters[n])
+            if gone { w.tabs[i].table.end_filter_edit() }
+            w.tabs[i].table.query.filters = model.keep_filters(w.tabs[i].table.query.filters, { k => k != n })
+            app.restart(mut x, mut w, i)
+        }
+        .JoinFilter { index } => {
+            let .Some(n) = w.tabs[i].table.filter_place(index) else { return }
+            if n == 0 { return }
+            w.tabs[i].table.query.filters[n].or_ = !w.tabs[i].table.here().query.filters[index].or_
+            app.restart(mut x, mut w, i)
+        }
+        .EditFilter { index } => {
+            let here = w.tabs[i].table.here().query.filters
+            if index >= here.len() { return }
+            w.tabs[i].table.filter_edit = .Some(model.copy_filter(here[index]))
+            w.tabs[i].table.take_filter(model.copy_filter(here[index]))
+            w.tabs[i].table.filter_open = true
+            w.tabs[i].table.filter_sql = false
+            w.tabs[i].table.filter_menu = .Closed
+        }
+        .CancelFilterEdit => w.tabs[i].table.end_filter_edit()
+        .FilterEverywhere => {
+            w.tabs[i].table.filter_everywhere = true
+            w.tabs[i].table.filter_menu = .Closed
+            if !model.filter_ops(true).contains(w.tabs[i].table.filter_op) { w.tabs[i].table.filter_op = .Contains }
         }
         .WhereText { text } => {
             if text != w.tabs[i].table.where_draft { w.tabs[i].table.recalled = "" }
@@ -1672,6 +1721,11 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         .FollowKey => app.follow_key(mut x, mut w, i)
         .FollowNth { nth } => app.follow_key(mut x, mut w, i, nth)
         .RecordField { row, id, col, page, text } => { app.record_field(mut w.tabs[i].table, row, id, col, page, text) }
+        .RecordEmpty { row, id, col, page } => {
+            let t = w.tabs[i].table
+            if applying || page != t.loaded || t.data.id_of(row) != id || t.data.value(row, col).is_some() { return }
+            app.stage_values(mut w.tabs[i].table, [row], [col], "")
+        }
         .RecordNull { row, id, col, page } => { if !applying && page == w.tabs[i].table.loaded && w.tabs[i].table.data.id_of(row) == id { app.stage_nulls(mut w.tabs[i].table, [row], [col]) } }
         .InsertRow => { if !applying { add_and_show(mut w.tabs[i], .None) } }
         .DuplicateRow => {
@@ -1715,13 +1769,6 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         }
         _ => {}
     }
-}
-
-priv fn load_structure(mut x: app.Ctx, mut w: app.Win, i: u64) {
-    if w.tabs[i].table.parts.is_some() || w.tabs[i].table.parts_loading { return }
-    w.tabs[i].table.parts_loading = true
-    let oid = w.tabs[i].table.rel.oid.clone()
-    let _ = app.catalog(mut x, w, model.STRUCTURE_SQL, [.Some(oid)], .Structure { tab: w.tabs[i].id })
 }
 
 priv fn let_review(t: app.TableTab) -> Option<str> {
@@ -1911,6 +1958,8 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                     .ScratchFolders { folders } => s.ctx.scratch_folders = move folders
                     _ => {}
                 }
+                app.settle_structures(mut s)
+                app.settle_text(mut s)
                 settle_grids(mut s)
                 app.settle_palettes(mut s)
                 stamp_staged(mut s)
@@ -1931,8 +1980,10 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                 focus_viewer(s.windows[w], before, mut cmds)
                 open_arrived(mut s.ctx, mut s.windows[w], mut cmds)
             }
+            app.settle_structures(mut s)
+            app.settle_text(mut s)
             settle_grids(mut s)
-                app.settle_palettes(mut s)
+            app.settle_palettes(mut s)
             stamp_staged(mut s)
             app.save_session(mut s)
         }
@@ -1963,7 +2014,7 @@ priv fn focus_viewer(w: app.Win, before: u64, mut cmds: ui.Cmds<app.Msg>) {
 
 /// Anything the user does puts an open menu away; what arrives by itself does not.
 priv fn closes_menus(act: app.Act) -> bool {
-    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .PasswordRefused { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ScratchSeen { .. } | .ToolFound { .. } | .ToolDone { .. })
+    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .PasswordRefused { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ScratchSeen { .. } | .ScratchReady { .. } | .ToolFound { .. } | .ToolDone { .. })
 }
 
 /// The active tab, when there is one.
@@ -2182,14 +2233,14 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 /// looking around: an act that is not known here must not cost what was typed.
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
-    let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .EditorSide { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
+    let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .CopyStructure | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .RecordDrag { .. } | .RecordBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .EditorSide { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
     let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSeen { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
 }
 
 /// The cell editor's own buttons and keys, and the way out of it.
-priv fn answers_cell(act: app.Act) -> bool { act is .CellSave | .CellNull | .CellEmpty | .CellFormat | .CellEscape | .CloseDialog | .CopyDialog | .Primary | .Cancel }
+priv fn answers_cell(act: app.Act) -> bool { act is .CellSave | .CellNull | .CellEmpty | .CellFormat | .CellWindow | .CellEscape | .CloseDialog | .CopyDialog | .Primary | .Cancel }
 
 /// Stages what is typed in the tab's open cell editor, as Enter would.
 priv fn keep_draft(mut t: app.Tab) {
@@ -2197,6 +2248,15 @@ priv fn keep_draft(mut t: app.Tab) {
     for f in grid.update(mut t.grid, .CommitEdit { advance: false }, t.table.data) {
         if f is .EditCommitted { row, col, value } { app.stage_cell(mut t.table, row, col, value) }
         if f is .EditRefused { reason } { t.table.notice = reason.clone() }
+    }
+}
+
+/// A press or a key in the grid or an editor of the page.
+priv fn uses_page(act: app.Act) -> bool {
+    match act {
+        .Grid { msg, .. } => match msg { .Pointer { phase, .. } => phase is .Down, .Hover { .. } | .Viewport { .. } | .Wheel { .. } => false, _ => true }
+        .Editor { tab, msg } => tab != 0 && !(msg.act is .Resized | .Scroll { .. } | .Focus | .Blur)
+        _ => false
     }
 }
 
@@ -2209,7 +2269,20 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if !answers_cell(act) && !app.save_cell(mut s.windows[k]) { return }
         }
     }
+    // The page under a cell edited in the record sidebar can be used: that ends it too.
+    if app.beside_column(s.windows[i]).is_some() && uses_page(act) && !app.save_cell(mut s.windows[i]) { return }
     match move act {
+        .OpenSettings => {
+            s.windows[i].palette = .None
+            s.windows[i].dialog = .Settings { folder: s.ctx.scratch_dir.clone() }
+            cmds.focus(app.dialog_id().child("folder"))
+        }
+        .TextSize { delta } => app.change_text(mut s.ctx, delta)
+        .PageRows { rows } => app.change_rows(mut s, rows)
+        .SettingsFolder { text } => { if s.windows[i].dialog is .Settings { .. } { s.windows[i].dialog = .Settings { folder: move text } } }
+        .UseFolder => app.use_folder(mut s.ctx, mut s.windows[i])
+        .UsualFolder => s.ctx.outbox.push(app.Effect.TryScratch { win: s.windows[i].id, path: "" })
+        .ScratchReady { path, standard, error } => app.folder_ready(mut s, i, path, standard, error)
         .FormName { text } => s.windows[i].form.name = move text
         .FormHost { text } => s.windows[i].form.host = move text
         .FormPort { text } => s.windows[i].form.port = move text
@@ -2333,6 +2406,12 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             cmds.focus(app.dialog_id().child(if op is .RenameSchema | .RenameTable | .RenameRoutine { "value" } else { "actions" }))
         }
         .CopyText { text } => copy_words(mut s, i, text)
+        .CopyStructure => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            if !(s.windows[i].tabs[t].kind is .Table) { return }
+            put_out(mut s.ctx, app.structure_text(s.windows[i].tabs[t].table))
+            s.windows[i].status = "Copied the structure of ${s.windows[i].tabs[t].title}"
+        }
         .CloseOthers { tab } => {
             close_others(mut s.windows[i], tab)
             focus_active(s.windows[i], mut cmds)
@@ -2547,7 +2626,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
             refresh_catalog(mut s.ctx, mut s.windows[i])
             if active_tab(s.windows[i]) is .Some(t) {
-                s.windows[i].tabs[t].table.parts = .None
+                s.windows[i].tabs[t].table.forget_structure()
                 app.check_file(mut s.ctx, s.windows[i], t)
             }
             // Its columns and keys may have changed too, which staged changes hold on to.
@@ -2680,6 +2759,13 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             app.grid_apply(mut s.windows[i].tabs[t], .Key { key: if delta < 0 { .Up } else { .Down }, shift: false, cmd: false, w, h })
         }
         .SideDrag { phase, x } => app.drag_side(mut s.ctx, mut s.windows[i], phase, x)
+        .RecordDrag { phase, x } => app.drag_record(mut s.ctx, mut s.windows[i], phase, x)
+        .RecordBy { delta } => {
+            s.windows[i].show_record = true
+            s.windows[i].record_grab = .None
+            s.windows[i].record_w = if delta == 0.0 { app.RECORD_W } else { app.fit_record(s.windows[i], app.record_width(s.windows[i]) + delta) }
+            app.keep_record(mut s.ctx, s.windows[i])
+        }
         .SideBy { delta } => {
             s.windows[i].side_hidden = false
             s.windows[i].side_grab = .None
@@ -2821,18 +2907,22 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
         }
         .ViewCell => view_cell(mut s.windows[i], mut cmds)
-        .OpenCell { row, id, col, page } => {
+        .OpenCell { row, id, col, page, beside } => {
             let .Some(t) = active_tab(s.windows[i]) else { return }
             let is_table = s.windows[i].tabs[t].kind is .Table
             let shown = if is_table { s.windows[i].tabs[t].table.loaded } else { s.windows[i].tabs[t].query.job }
-            if page == shown && (!is_table || s.windows[i].tabs[t].table.data.id_of(row) == id) { app.open_cell(mut s.windows[i], t, row, col, mut cmds) }
+            if page == shown && (!is_table || s.windows[i].tabs[t].table.data.id_of(row) == id) { app.open_cell(mut s.windows[i], t, row, col, beside, mut cmds) }
+        }
+        .CellWindow => {
+            app.edit_cell_text(mut s.windows[i], { mut c => c.beside = false })
+            cmds.focus(app.cell_editor_id())
         }
         .CellSave => { if app.save_cell(mut s.windows[i]) { focus_active(s.windows[i], mut cmds) } }
         .CellNull => { if app.null_cell(mut s.windows[i]) { focus_active(s.windows[i], mut cmds) } }
         .CellEmpty => { if app.empty_cell(mut s.windows[i]) { focus_active(s.windows[i], mut cmds) } }
         .CellFormat => {
             app.format_cell(mut s.windows[i])
-            cmds.focus(app.cell_editor_id())
+            cmds.focus(app.open_editor_id(s.windows[i]))
         }
         .CellEscape => { if app.leave_cell(mut s.windows[i]) { focus_active(s.windows[i], mut cmds) } }
         .SwapValue => app.swap_value(mut s.windows[i].dialog)
@@ -2843,8 +2933,28 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 app.remember_layout(mut s.ctx, s.windows[i], t)
             }
         }
+        .SearchRows => {
+            if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table {
+                table_act(mut s.ctx, mut s.windows[i], .ShowStructure { on: false })
+                s.windows[i].tabs[t].table.end_filter_edit()
+                s.windows[i].tabs[t].table.filter_open = true
+                s.windows[i].tabs[t].table.filter_sql = false
+                s.windows[i].tabs[t].table.filter_op = .Contains
+                table_act(mut s.ctx, mut s.windows[i], .FilterEverywhere)
+                cmds.focus(app.filter_value_id(s.windows[i].tabs[t].id))
+            }
+        }
+        .EditFilter { index } => {
+            table_act(mut s.ctx, mut s.windows[i], .EditFilter { index })
+            if active_tab(s.windows[i]) is .Some(t) { cmds.focus(filter_next_id(s.windows[i].tabs[t].table.filter_op, s.windows[i].tabs[t].id)) }
+        }
+        .FilterEverywhere => {
+            table_act(mut s.ctx, mut s.windows[i], .FilterEverywhere)
+            if active_tab(s.windows[i]) is .Some(t) { cmds.focus(app.filter_value_id(s.windows[i].tabs[t].id)) }
+        }
         .FocusFilter => {
             if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table {
+                s.windows[i].tabs[t].table.end_filter_edit()
                 s.windows[i].tabs[t].table.filter_open = true
                 s.windows[i].tabs[t].table.filter_sql = false
                 s.windows[i].tabs[t].table.filter_menu = .Column
@@ -3436,7 +3546,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         other => {
             // These change rows: the keyboard goes there, so that cmd-Z takes it back.
-            let rows = other is .InsertRow | .DuplicateRow | .DeleteRows | .SetNull | .Undo | .KeepTheirs | .KeepMine
+            let rows = other is .InsertRow | .DuplicateRow | .DeleteRows | .SetNull | .Undo | .Redo | .Revert { .. } | .KeepTheirs | .KeepMine
             table_act(mut s.ctx, mut s.windows[i], move other)
             if s.windows[i].dialog is .Import { path, .. } && path.is_empty() { cmds.focus(app.path_field_id()) }
             if rows && s.windows[i].dialog is .Closed && active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table { focus_active(s.windows[i], mut cmds) }
@@ -3503,7 +3613,7 @@ priv fn view_cell(mut w: app.Win, mut cmds: ui.Cmds<app.Msg>) {
     let row = tab.grid.cursor.row
     let col = tab.grid.cursor.col
     if tab.grid.cleared || row >= rows { return }
-    app.open_cell(mut w, t, row, col, mut cmds)
+    app.open_cell(mut w, t, row, col, false, mut cmds)
 }
 
 priv fn take_completion(mut w: app.Win) -> Option<app.Completion> {
