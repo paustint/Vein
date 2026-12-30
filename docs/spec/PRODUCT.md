@@ -72,7 +72,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | EDIT-07 | P0 | Manual-commit mode with Commit/Rollback; state (idle / in tx / failed) and age always visible |
 | EDIT-08 | P0 | Closing a window or quitting with staged changes or an open transaction asks first |
 | EDIT-09 | P1 | Multi-line editor for long, multi-line and JSON values: stage, NULL, format, copy |
-| EDIT-10 | P1 | A conflict is settled per row (theirs or mine), without discarding the rest or writing over anything unseen |
+| EDIT-10 | P1 | A conflict is settled per row (theirs or mine), without discarding the rest or writing over anything unseen; the whole row now at the key is shown, and changing it takes an action that says it may be another record |
 
 ## SQL and scratch files (SQL)
 | ID | P | Requirement |

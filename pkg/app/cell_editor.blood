@@ -16,6 +16,8 @@ pub struct CellText {
     /// jsonb: the server keeps no blanks, so they are no change.
     pub loose: bool = false
     pub required: bool = false
+    /// Whether the column can hold empty text.
+    pub texty: bool = false
     /// What the cell held when it was opened.
     pub original: Option<str> = .None
     pub by_default: bool = false
@@ -43,11 +45,12 @@ priv fn json_spans(text: str) -> Vec<editor.Span> {
     out
 }
 
-/// Whether anything was typed that the cell does not hold.
+/// Whether anything was typed that the cell does not hold. NULL and DEFAULT are shown as
+/// nothing, so nothing is no change to them: `empty_cell` is how they become empty text.
 pub fn CellText.changed(c: app.CellText) -> bool {
     if c.editor.revision() == c.clean { return false }
     let text = c.editor.text()
-    let .Some(was) = c.original else { return true }
+    let .Some(was) = c.original else { return !text.is_empty() }
     if text == was { return false }
     if !c.loose { return true }
     let now = sqltext.format_json(text)
@@ -101,7 +104,7 @@ pub fn open_cell(mut w: app.Win, i: u64, row: u64, col: u64, mut cmds: ui.Cmds<a
     let clean = state.revision()
     let spans = if json { json_spans(state.text_lf()) } else { [] }
     let cell = app.CellText {
-        tab: w.tabs[i].id, row: t.data.ids[row].clone(), column: name, type_name, json, loose
+        tab: w.tabs[i].id, row: t.data.ids[row].clone(), column: name, type_name, json, loose, texty: app.column_kind(oid) is .Text
         required: t.data.is_required(col), original: value.clone(), by_default: t.data.by_default(row, col)
         editor: move state, spans: move spans, clean
     }
@@ -214,6 +217,21 @@ pub fn null_cell(mut w: app.Win) -> bool {
     true
 }
 
+/// Makes a cell that holds nothing hold empty text, which leaving the editor empty does not.
+pub fn empty_cell(mut w: app.Win) -> bool {
+    let can = match w.dialog { .Cell { cell } => cell.can_be_emptied(), _ => return true }
+    if !can { return false }
+    let why = stage_text(mut w, .Some(""))
+    if !why.is_empty() {
+        app.edit_cell_text(mut w, { mut c => c.error = why.clone() })
+        return false
+    }
+    w.dialog = .Closed
+    true
+}
+
+priv fn CellText.can_be_emptied(c: app.CellText) -> bool { c.original is .None && c.texty && c.editor.text_lf().is_empty() }
+
 /// Escape: at once when nothing was typed, else only when pressed again.
 pub fn leave_cell(mut w: app.Win) -> bool {
     let stay = match w.dialog { .Cell { cell } => cell.changed() && !cell.leaving, _ => false }
@@ -258,6 +276,7 @@ pub fn cell_dialog(c: app.CellText, l: app.Look, mut v: ui.View<app.Act>) {
         app.labelled(mut v, "copy", .Copy, "Copy", theme.SECONDARY, l.ghost, .CopyDialog)
         if c.json || c.editor.text_lf().starts_with("{") || c.editor.text_lf().starts_with("[") { app.labelled(mut v, "format", .AlignLeft, "Format JSON", theme.SECONDARY, l.ghost, .CellFormat) }
         if !c.required { app.labelled(mut v, "null", .Ban, "Set NULL", theme.SECONDARY, l.ghost, .CellNull) }
+        if c.can_be_emptied() { app.labelled(mut v, "empty", .Minus, "Set to empty text", theme.SECONDARY, l.ghost, .CellEmpty) }
         app.gap(mut v, "fill")
         app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
         app.button(mut v, "save", "Stage change  ⌘S", l.primary, .CellSave)

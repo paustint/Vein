@@ -1595,7 +1595,7 @@ priv fn ends_draft(act: app.Act) -> bool {
 }
 
 /// The cell editor's own buttons and keys, and the way out of it.
-priv fn answers_cell(act: app.Act) -> bool { act is .CellSave | .CellNull | .CellFormat | .CellEscape | .CloseDialog | .CopyDialog | .Primary | .Cancel }
+priv fn answers_cell(act: app.Act) -> bool { act is .CellSave | .CellNull | .CellEmpty | .CellFormat | .CellEscape | .CloseDialog | .CopyDialog | .Primary | .Cancel }
 
 /// Stages what is typed in the tab's open cell editor, as Enter would.
 priv fn keep_draft(mut t: app.Tab) {
@@ -2055,6 +2055,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .CellSave => { if app.save_cell(mut s.windows[i]) { focus_active(s.windows[i], mut cmds) } }
         .CellNull => { if app.null_cell(mut s.windows[i]) { focus_active(s.windows[i], mut cmds) } }
+        .CellEmpty => { if app.empty_cell(mut s.windows[i]) { focus_active(s.windows[i], mut cmds) } }
         .CellFormat => {
             app.format_cell(mut s.windows[i])
             cmds.focus(app.cell_editor_id())

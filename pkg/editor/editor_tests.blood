@@ -545,3 +545,25 @@ test "[SQL-02] R75 a file with mixed line endings keeps each of them" {
     let _ = update(mut s, editor.Msg { act: .Delete { forward: true, grain: .Cluster } })
     assert s.text() == "onethree\r\nfour\rfive"
 }
+
+test "[SQL-11] replacing each match keeps the endings around it, through undo and redo, and the caret by its text" {
+    let text = "a\r\nb a\nc\ra"
+    let s = State.new(text)
+    let _ = update(mut s, editor.Msg { act: .Select { anchor: 5, caret: 5 } })
+    let _ = update(mut s, editor.Msg { act: .ReplaceEach { places: [0, 4, 8], len: 1, with: "x\ny" } })
+    assert s.text() == "x\r\ny\r\nb x\r\ny\nc\rx\r\ny" && s.caret() == 9
+    let _ = update(mut s, editor.Msg { act: .Undo })
+    assert s.text() == text && s.caret() == 5
+    let _ = update(mut s, editor.Msg { act: .Redo })
+    assert s.text() == "x\r\ny\r\nb x\r\ny\nc\rx\r\ny"
+    let _ = update(mut s, editor.Msg { act: .Undo })
+    // A text emptied and brought back is as it was.
+    let _ = update(mut s, editor.Msg { act: .SelectAll })
+    let _ = update(mut s, editor.Msg { act: .Delete { forward: true, grain: .Cluster } })
+    assert s.text().is_empty()
+    let _ = update(mut s, editor.Msg { act: .Undo })
+    assert s.text() == text
+    // What is loaded over it brings its own endings.
+    let _ = update(mut s, editor.Msg { act: .Load { text: "p\nq\r\nr" } })
+    assert s.text() == "p\nq\r\nr"
+}

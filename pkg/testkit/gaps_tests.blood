@@ -188,7 +188,7 @@ ToggleLog=Show or hide the statement log;LogFilter=Log: show;EditorBar=key;LogSc
 CopySpecial=Copy special;CopyAs=key;CopyDialog=tab;ScrollDialog=key;CloseDialog=key;Primary=key
 HistoryMove=key;HistoryAccept=key;UseHistory=key;ColumnsText=field;ColumnsMove=key;ColumnsAccept=key;ColumnsToggle=key;ColumnsToggleCursor=key
 ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab;ConfirmDelete=tab
-OpenCell=View cell value;SwapValue=tab;CellSave=key;CellNull=tab;CellFormat=tab;CellEscape=key;Find=Find and replace;FindText=field;FindStep=key;FindExact=tab;FindClose=key;ReplaceText=field;ReplaceOne=key;ReplaceAll=tab;ReadTheirs=tab;KeepTheirs=tab;KeepMine=tab
+OpenCell=View cell value;SwapValue=tab;CellSave=key;CellNull=tab;CellEmpty=tab;CellFormat=tab;CellEscape=key;Find=Find and replace;FindText=field;FindStep=key;FindExact=tab;FindClose=key;ReplaceText=field;ReplaceOne=key;ReplaceAll=tab;ReadTheirs=tab;KeepTheirs=tab;KeepMine=tab
 NameText=field;NameAccept=key;FolderText=field;FolderAccept=key
 DumpPath=field;DumpCycleFormat=tab;DumpCycleContent=tab;DumpRun=tab
 Browse=tab;ImportDelimiter=tab;ImportTarget=tab;DialogPath=field;Import=key;Export=tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab

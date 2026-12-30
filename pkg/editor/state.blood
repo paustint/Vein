@@ -91,6 +91,9 @@ pub enum Act {
     ClearError
     /// Replace the whole document (file load). Resets undo history.
     Load { text: str }
+    /// Put `with` for the `len` bytes at each of `places`, which are in order, as one undo
+    /// step. The ending of every other line stays as it is.
+    ReplaceEach { places: Vec<u64>, len: u64, with: str }
     /// Only reports the viewport size.
     Resized
 }
@@ -135,8 +138,12 @@ pub struct State {
     priv lines: Vec<u64>
     priv sel: ui.doc.Selection
     priv crlf: bool
-    /// How each line ends, when the loaded file mixed them (see `ending`); else empty.
+    /// Whether the loaded file mixed its line endings, and then how each line ends (see `ending`).
+    priv mixed: bool = false
     priv ends: Vec<u8> = []
+    /// The endings each document edit took away, newest last, for undo and for redo.
+    priv cut: Vec<Vec<u8>> = []
+    priv uncut: Vec<Vec<u8>> = []
     priv undo: Vec<Group> = []
     priv redo: Vec<Group> = []
     /// Goal column for consecutive vertical moves.
@@ -179,40 +186,47 @@ priv fn mixed_ends(text: str) -> Vec<u8> {
     out
 }
 
-/// Keeps `ends` in step with one splice; what is typed ends as the file mostly does.
-priv fn splice_ends(mut s: editor.State, before: u64, delta: ui.doc.EditDelta) {
-    if s.ends.is_empty() { return }
+/// Keeps `ends` in step with one splice and returns those it took away. The new lines
+/// end as `put` says when it speaks of all of them, else as the file mostly does.
+priv fn splice_ends(mut s: editor.State, before: u64, delta: ui.doc.EditDelta, put: Vec<u8>) -> Vec<u8> {
     let text = s.doc.text()
     let first = std.bytes.count_byte(text[0..delta.at], 10u8)
     let added = std.bytes.count_byte(text[delta.at..delta.at + delta.inserted_len], 10u8)
     let removed = before + added - s.lines.len()
     let next: Vec<u8> = []
     for i in 0..std.num.min(first, s.ends.len()) { next.push(s.ends[i]) }
-    for _ in 0..added { next.push(if s.crlf { 1u8 } else { 0u8 }) }
+    for n in 0..added { next.push(if put.len() == added { put[n] } else { typed_end(s) }) }
+    let gone: Vec<u8> = []
+    for n in first..std.num.min(first + removed, s.ends.len()) { gone.push(s.ends[n]) }
     let i = first + removed
     while i < s.ends.len() {
         next.push(s.ends[i])
         i += 1
     }
     s.ends = move next
+    gone
 }
+
+priv fn typed_end(s: editor.State) -> u8 { if s.crlf { 1u8 } else { 0u8 } }
 
 pub fn State.new(text: str) -> editor.State {
     let lf = normalize_newlines(text)
     let lines = index_lines(lf)
+    let ends = mixed_ends(text)
     editor.State {
         doc: ui.doc.Document.new(move lf, history_limit())
         lines: move lines
         sel: ui.doc.Selection {}
         crlf: text.contains("\r\n")
-        ends: mixed_ends(text)
+        mixed: !ends.is_empty()
+        ends: move ends
     }
 }
 
 /// The document as it should be saved, its line endings as the loaded file had them.
 pub fn State.text(s: editor.State) -> str {
     let lf = s.doc.to_str()
-    if !s.ends.is_empty() {
+    if s.mixed {
         let out = ""
         let start: u64 = 0
         let n: u64 = 0
@@ -289,12 +303,17 @@ priv fn reveal(mut s: editor.State) {
 }
 
 /// Apply one splice to the document and line index; returns the post-edit end of the insertion.
-priv fn splice(mut s: editor.State, from: u64, to: u64, text: str) -> Option<u64> {
+/// `ends` is for `splice_ends`.
+priv fn splice(mut s: editor.State, from: u64, to: u64, text: str, ends: Vec<u8> = []) -> Option<u64> {
     let edit = ui.doc.Edit.Replace { selection: ui.doc.Selection { anchor: from, caret: to }, text: text.clone() }
     let before = s.lines.len()
     let .Some(delta) = s.doc.apply(s.doc.rev(), edit) else { return .None }
     s.lines = splice_lines(s.lines, s.doc.text(), delta)
-    splice_ends(mut s, before, delta)
+    if s.mixed {
+        let gone = splice_ends(mut s, before, delta, ends)
+        s.cut.push(move gone)
+        s.uncut.clear()
+    }
     s.error_at = .None
     s.found = []
     let end = delta.at + delta.inserted_len
@@ -327,6 +346,42 @@ priv fn edit_range(mut s: editor.State, from: u64, to: u64, text: str, burst: Bu
         }
         // Replacing text with itself changes nothing but still collapses the selection.
         .None => set_caret(mut s, to, false)
+    }
+}
+
+priv fn replace_each(mut s: editor.State, places: Vec<u64>, len: u64, with: str) {
+    let text = s.doc.text().to_owned()
+    let caret = s.sel.caret
+    let at = caret
+    let next = ""
+    let ends: Vec<u8> = []
+    let line: u64 = 0
+    let done: u64 = 0
+    for p in places {
+        if p < done || p + len > text.len() { continue }
+        next.push(text[done..p])
+        next.push(with)
+        if s.mixed {
+            for _ in 0..std.bytes.count_byte(text[done..p], 10u8) {
+                ends.push(s.ends[line])
+                line += 1
+            }
+            for _ in 0..std.bytes.count_byte(with, 10u8) { ends.push(typed_end(s)) }
+            line += std.bytes.count_byte(text[p..p + len], 10u8)
+        }
+        done = p + len
+        if caret >= done { at = next.len() + (caret - done) } else if caret > p { at = next.len() }
+    }
+    if done == 0 { return }
+    next.push(text[done..text.len()])
+    while line < s.ends.len() {
+        ends.push(s.ends[line])
+        line += 1
+    }
+    let before = s.sel
+    if splice(mut s, 0, text.len(), next, ends) is .Some(_) {
+        set_caret(mut s, ui.doc.boundary(s.doc.text(), at, .Before), false)
+        record(mut s, before, 1, .None, false)
     }
 }
 
@@ -525,7 +580,12 @@ priv fn history(mut s: editor.State, undoing: bool) {
         let before = s.lines.len()
         let .Some(delta) = s.doc.apply(s.doc.rev(), edit) else { break }
         s.lines = splice_lines(s.lines, s.doc.text(), delta)
-        splice_ends(mut s, before, delta)
+        if s.mixed {
+            let kept: Option<Vec<u8>> = if undoing { try s.cut.pop() } else { try s.uncut.pop() }
+            let put: Vec<u8> = move kept ?? []
+            let gone = splice_ends(mut s, before, delta, put)
+            if undoing { s.uncut.push(move gone) } else { s.cut.push(move gone) }
+        }
         applied += 1
         s.found = []
         at = delta.at + delta.inserted_len
@@ -676,6 +736,10 @@ pub fn update(mut s: editor.State, move msg: editor.Msg) -> Option<editor.Effect
             if s.doc.apply(rev, edit) is .Some(_) {}
             s.lines = index_lines(s.doc.text())
             s.crlf = fresh.crlf
+            s.mixed = fresh.mixed
+            s.ends = fresh.ends.clone()
+            s.cut = []
+            s.uncut = []
             s.sel = ui.doc.Selection {}
             s.undo = []
             s.redo = []
@@ -685,6 +749,7 @@ pub fn update(mut s: editor.State, move msg: editor.Msg) -> Option<editor.Effect
             s.composing = ""
             follow = false
         }
+        .ReplaceEach { places, len, with } => replace_each(mut s, places, len, normalize_newlines(with))
         .Resized => follow = false
     }
     if !vertical_move && follow { s.goal = .None }

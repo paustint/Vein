@@ -37,3 +37,9 @@ row now, and the act checks the row). Tabs and CR inside literals are marked in 
 editor, find/replace, conflicts settled per row, Browse… with the system's panels, separator and mapping list in Import, plain reads
 that leave no transaction in manual commit, overwrite for a file changed on disk, Tab takes the offered name, sidebar folds (cmd-\).
 cmd-R reads columns and keys again; following a key keeps other tabs' filters. Tests in `testkit/usability_tests.blood`.
+
+## 2026-12-29 fifth Codex review
+Fixed all five. A conflict shows the whole row at the key and changes it only by a button that says it may be another record; typing and
+undoing over NULL is no change; the read-only wrapper for manual commit is gone, with `sqltext/plain_read.blood`; Replace all is one editor
+act that keeps every other line ending and has no limit. Found on the way: undo in a text with mixed line endings gave the lines
+it brought back the wrong ones, and loading a text kept the old text's endings. Tests in `testkit/review8_tests.blood`.

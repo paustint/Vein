@@ -1,7 +1,7 @@
 /// Find and replace in the SQL editor (SQL-11).
 namespace app
 
-/// Matches past this many are not marked or counted.
+/// Matches past this many are not marked or stepped to; Replace all takes them too.
 priv const FIND_MOST: u64 = 10_000
 
 pub struct Find {
@@ -19,7 +19,8 @@ pub fn find_field_id(tab: u64) -> ui.Id { find_bar_id().child("text$tab") }
 
 /// Where `find` occurs in `text`, none overlapping. Case counts only when `exact`, and
 /// is told apart for ASCII letters alone, so that every offset stays true.
-pub fn places_of(text: str, find: str, exact: bool) -> Vec<u64> {
+/// Stops after `most`.
+pub fn places_of(text: str, find: str, exact: bool, most: Option<u64>) -> Vec<u64> {
     let out: Vec<u64> = []
     if find.is_empty() || find.len() > text.len() { return out }
     let hay = if exact { text.clone() } else { std.text.ascii_lower_str(text.clone()) }
@@ -27,7 +28,8 @@ pub fn places_of(text: str, find: str, exact: bool) -> Vec<u64> {
     let first = needle.byte(0)
     let last = hay.len() - needle.len()
     let i: u64 = 0
-    while i <= last && out.len() < FIND_MOST {
+    let enough = most ?? text.len()
+    while i <= last && out.len() < enough {
         if hay.byte(i) == first && hay[i..i + needle.len()] == needle {
             out.push(i)
             i += needle.len()
@@ -43,7 +45,7 @@ pub fn look_again(mut q: app.QueryTab) {
     q.editor.found = []
     let .Some(f) = std.mem.replace(mut q.find, .None) else { return }
     let f = move f
-    f.places = places_of(q.editor.text_lf().to_owned(), f.text, f.exact)
+    f.places = places_of(q.editor.text_lf().to_owned(), f.text, f.exact, .Some(FIND_MOST))
     let n = f.text.len()
     q.editor.found = [editor.Found { start: p, end: p + n } for p in f.places]
     q.find = .Some(move f)
@@ -144,28 +146,13 @@ pub fn replace_one(mut x: app.Ctx, mut w: app.Win, i: u64) {
 pub fn replace_all(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let .Some(f) = w.tabs[i].query.find else { return }
     if f.places.is_empty() { return }
-    let text = w.tabs[i].query.editor.text_lf().to_owned()
-    // Past the limit there may be more than were marked.
-    let places = f.places.clone()
-    let n = f.text.len()
-    let with = f.with.clone()
-    let next = ""
-    let done: u64 = 0
-    for p in places {
-        next.push(text[done..p])
-        next.push(with)
-        done = p + n
-    }
-    next.push(text[done..text.len()])
+    // The bar marks only so many; all of them are replaced.
+    let places = places_of(w.tabs[i].query.editor.text_lf().to_owned(), f.text, f.exact, .None)
     let count = places.len()
-    let caret = w.tabs[i].query.editor.caret()
-    app.editor_message(mut x, mut w, i, editor.Msg { act: .SelectAll })
-    if next.is_empty() { app.editor_message(mut x, mut w, i, editor.Msg { act: .Delete { forward: true, grain: .Cluster } }) }
-    else { app.editor_message(mut x, mut w, i, editor.Msg { act: .Insert { text: move next } }) }
-    let at = std.num.min(caret, w.tabs[i].query.editor.text_lf().len())
-    app.editor_message(mut x, mut w, i, editor.Msg { act: .Select { anchor: at, caret: at } })
-    let more = if count >= FIND_MOST { ": there may be more" } else { "" }
-    w.tabs[i].query.message = if count == 1 { "1 replaced" } else { "${app.grouped(count)} replaced$more" }
+    let len = f.text.len()
+    let with = f.with.clone()
+    app.editor_message(mut x, mut w, i, editor.Msg { act: .ReplaceEach { places: move places, len, with: move with } })
+    w.tabs[i].query.message = "${app.grouped(count)} replaced"
 }
 
 pub fn find_bar(tab: u64, q: app.QueryTab, l: app.Look, mut v: ui.View<app.Act>) {
@@ -177,8 +164,9 @@ pub fn find_bar(tab: u64, q: app.QueryTab, l: app.Look, mut v: ui.View<app.Act>)
         v.on_key(.Enter, ui.Mods { shift: true }, app.Act.FindStep { delta: -1 })
         v.on_key(.Escape, ui.Mods {}, app.Act.FindClose)
         let n = f.places.len()
-        let count = if f.text.is_empty() { "" } else if n == 0 { "None" } else if q.at_match() is .Some(k) { "${k + 1} of $n" } else { "$n found" }
-        v.row("count", ui.Box { w: .Fixed(76.0), h: .Hug, justify: .Center }) { mut v => v.text("t", count, if n == 0 && !f.text.is_empty() { l.caution } else { l.note }) }
+        let all = if n >= FIND_MOST { "${app.grouped(n)}+" } else { "$n" }
+        let count = if f.text.is_empty() { "" } else if n == 0 { "None" } else if q.at_match() is .Some(k) { "${k + 1} of $all" } else { "$all found" }
+        v.row("count", ui.Box { w: .Fixed(92.0), h: .Hug, justify: .Center }) { mut v => v.text("t", count, if n == 0 && !f.text.is_empty() { l.caution } else { l.note }) }
         app.icon_button(mut v, "before", .ArrowUp, "Previous match", theme.SECONDARY, l.ghost, .FindStep { delta: -1 })
         app.icon_button(mut v, "after", .ArrowDown, "Next match", theme.SECONDARY, l.ghost, .FindStep { delta: 1 })
         app.button(mut v, "exact", "Aa", if f.exact { l.lit } else { l.ghost }, .FindExact)

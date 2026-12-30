@@ -173,8 +173,6 @@ pub struct QueryTab {
     pub ran_at: u64 = 0
     /// The text last sent, for exporting its whole result.
     pub ran_sql: str = ""
-    /// It ran by itself, kept from writing, although commits are manual.
-    pub alone: bool = false
     /// The text that produced `results`.
     pub results_sql: str = ""
     pub message: str = ""
@@ -788,6 +786,7 @@ pub enum Act {
     /// Stages what the cell editor holds, or NULL.
     CellSave
     CellNull
+    CellEmpty
     CellFormat
     CellEscape
     /// The value on screen laid out, or as it is stored.

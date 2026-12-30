@@ -234,7 +234,7 @@ test "[EDIT-10] a conflict is settled for its own row, theirs or mine, and the o
         t.edit_cell(2, 1, "mine-3")
         testkit.exec(db, "update shop.item set x = 'theirs', y = 'also' where id < 3")
         r4_apply(mut t)
-        assert t.shows("Row id=1 was changed by someone else") && t.shows("x: yours “mine-1”, theirs “theirs”")
+        assert t.shows("Row id=1 was changed by someone else, or deleted and its key given to another record") && t.shows("y: “also”") && t.shows("x: yours “mine-1”, theirs “theirs”")
         assert r4_staged(t) == 3
         t.click(z_bar("theirs"))
         assert r4_staged(t) == 2 && t.w.rect_of(z_bar("mine")) is .None && t.s.app.windows[0].tabs[0].table.data.rows[0][1] == .Some("theirs")
@@ -502,42 +502,6 @@ test "[IO-04] a table that cannot be edited refuses an import before a file is a
         r4_act(mut t, .ImportDialog)
         t.pump()
         assert t.s.app.windows[0].dialog is .Closed && t.shows("Nothing can be imported here")
-    }
-}
-
-test "[SAFE-02] in manual commit a plain read leaves no transaction open, and nothing gets to write that way" {
-    provide { pq.Libpq, std.sys.Host } {
-        let db = "dbx_z_manual"
-        let dir = std.r#test.TempDir.with_prefix("vein")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let root = dir.join(".")?
-        let t = testkit.start(root)
-        defer r4_drop(db)
-        defer t.close()
-        u_open(mut t, db, "create table shop.item(id int primary key, x text); insert into shop.item values (1,'a'); create function shop.poke() returns int language sql volatile as 'insert into shop.item values (99, ''poked'') returning id'; create view shop.sly as select shop.poke() as id")
-        t.run_command("switch to manual commit")
-        t.cmd('t')
-        t.type_text("select count(*) from shop.item")
-        t.key(.Enter, ui.Mods { cmd: true })
-        assert t.shows("1 row in") && t.s.app.windows[0].tx is .Idle && t.shows("Idle")
-        // A view that writes underneath is refused by the server, and it says what to do.
-        t.cmd('a')
-        t.type_text("select * from shop.sly")
-        t.key(.Enter, ui.Mods { cmd: true })
-        assert t.shows("read-only transaction") && t.shows("press Begin, then run it again") && t.s.app.windows[0].tx is .Idle
-        assert r4_value(db, "select count(*)::text from shop.item") == "1"
-        // A function of the user's own opens the transaction, as every write does.
-        t.cmd('a')
-        t.type_text("select shop.poke()")
-        t.key(.Enter, ui.Mods { cmd: true })
-        assert t.s.app.windows[0].tx is .InTransaction && r4_value(db, "select count(*)::text from shop.item") == "1"
-        // And a read inside it sees it and stays in it.
-        t.cmd('a')
-        t.type_text("select count(*) from shop.item")
-        t.key(.Enter, ui.Mods { cmd: true })
-        assert t.s.app.windows[0].tx is .InTransaction && t.s.app.windows[0].tabs[1].query.data.rows[0][0] == .Some("2")
-        t.run_command("rollback")
-        assert t.s.app.windows[0].tx is .Idle && r4_value(db, "select count(*)::text from shop.item") == "1"
     }
 }
 

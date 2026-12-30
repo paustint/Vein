@@ -1,17 +1,20 @@
-/// A row someone else changed under a staged edit: what they made of it, and the
+/// A staged edit whose row is not as it was read: what stands at its key now, and the
 /// choice between the two, without touching the other staged changes (EDIT-10).
+/// PostgreSQL does not say whether that row is the same one, updated, or another one put
+/// in after it was deleted. So all of it is shown, and the change goes to it only by a
+/// button that says so.
 namespace app
 
 pub enum TheirRow {
     Reading
-    /// What the row says now, for the columns staged here, and the version that says it.
+    /// All that the row says now, and the version that says it.
     Found { xmin: str, cells: Vec<model.CellEdit> }
     Gone
     Unread { why: str }
 }
 
-/// Columns named on the bar before it only counts the rest.
-priv const CONFLICT_COLUMNS: u64 = 3
+/// Lines of the row in sight at once; the rest scrolls.
+priv const CONFLICT_LINES: u64 = 7
 
 /// Reads the row that stopped the last apply, by its key, wherever the page now is.
 pub fn read_theirs(mut x: app.Ctx, mut w: app.Win, i: u64) {
@@ -62,7 +65,8 @@ pub fn keep_theirs(mut t: app.TableTab) {
     settled(mut t, "Your change to that row was dropped. ⌘Z brings it back")
 }
 
-/// Puts this row's edits on top of the version that was just shown. They stay staged:
+/// Puts this row's edits on top of the row that was just shown, which may be another
+/// record under the same key: the button said so. They stay staged:
 /// saving them is still asked for, and fails again if the row changes once more.
 pub fn keep_mine(mut t: app.TableTab) {
     if t.applying { return }
@@ -70,10 +74,10 @@ pub fn keep_mine(mut t: app.TableTab) {
     let seen = match t.theirs { .Found { xmin, .. } => xmin.clone(), _ => return }
     t.staged.remember()
     t.staged.rebase(n, seen)
-    settled(mut t, "Your change to that row now replaces theirs. Review and apply to save it")
+    settled(mut t, "Your change to that row now goes to the row you were shown. Review and apply to save it")
 }
 
-priv fn said(v: Option<str>) -> str { match v { .Some(text) => "“${grid.display_text(text, 40)}”", .None => "NULL" } }
+priv fn said(v: Option<str>) -> str { match v { .Some(text) => "“${grid.display_text(text, 300)}”", .None => "NULL" } }
 
 pub fn conflict_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     if t.conflict.is_empty() || t.applying { return }
@@ -94,16 +98,14 @@ pub fn conflict_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
         .Unread { why } => head = "Row $name could not be read: $why"
         .Found { cells, .. } => {
             found = true
-            head = if edit.delete { "Row $name was changed by someone else after you marked it for deletion" } else { "Row $name was changed by someone else" }
-            if !edit.delete {
-                for c in edit.cells {
-                    if lines.len() == CONFLICT_COLUMNS { break }
-                    for now in cells {
-                        if now.column == c.column { lines.push("${c.column}: yours ${said(c.value)}, theirs ${said(now.value)}") }
-                    }
-                }
-                let more = edit.cells.len() - std.num.min(edit.cells.len(), lines.len())
-                if more > 0 { lines.push(if more == 1 { "and 1 more column" } else { "and $more more columns" }) }
+            let after = if edit.delete { " after you marked it for deletion" } else { "" }
+            head = "Row $name was changed by someone else$after, or deleted and its key given to another record. It now says:"
+            // What is edited here comes first, then the rest of the row.
+            for now in cells {
+                for c in edit.cells { if !edit.delete && now.column == c.column { lines.push("${c.column}: yours ${said(c.value)}, theirs ${said(now.value)}") } }
+            }
+            for now in cells {
+                if edit.delete || !edit.cells.any({ c => c.column == now.column }) { lines.push("${now.column}: ${said(now.value)}") }
             }
         }
     }
@@ -111,10 +113,14 @@ pub fn conflict_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
         theme.icon(mut v, "icon", .CircleAlert, theme.ACCENT_TEXT, 14.0)
         v.col("words", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
             v.text("head", head, l.text)
-            for k in 0..lines.len() { v.text("line$k", lines[k], l.note) }
+            if !lines.is_empty() {
+                let tall = std.num.min(lines.len(), CONFLICT_LINES).to_f32() * app.TEXT_H
+                v.scroll("row", ui.Box { h: .Fixed(tall) }) { mut v => for k in 0..lines.len() { app.text_line(mut v, "line$k", lines[k], l.note) } }
+                if lines.len() > CONFLICT_LINES { v.text("more", "${lines.len()} columns in all: scroll the list to see the other ${lines.len() - CONFLICT_LINES}", l.caution) }
+            }
         }
         if t.theirs is .Unread { .. } { app.button(mut v, "again", "Look again", l.outline, .ReadTheirs) }
-        if found { app.button(mut v, "mine", if edit.delete { "Delete it anyway" } else { "Keep mine" }, l.outline, .KeepMine) }
+        if found { app.button(mut v, "mine", if edit.delete { "Delete this row, even if it is another record" } else { "Change this row, even if it is another record" }, l.outline, .KeepMine) }
         app.button(mut v, "theirs", if gone { "Drop my change" } else if edit.delete { "Keep the row" } else { "Keep theirs" }, l.outline, .KeepTheirs)
     }
     app.rule_h(mut v, "conflict_rule", l)

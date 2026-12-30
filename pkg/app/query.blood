@@ -79,7 +79,8 @@ pub fn leaves_tx_alone(sql: str) -> bool {
     !w.is_empty() && (w[0] == "begin" || w[0] == "start" || w[0] == "rollback" || w[0] == "abort")
 }
 
-/// In manual-commit mode, opens the transaction the statement will run in (SAFE-02).
+/// In manual-commit mode, opens the transaction the statement will run in (SAFE-02): any
+/// statement, since a SELECT can change things through what it calls.
 pub fn begin_if_manual(mut x: app.Ctx, mut w: app.Win, sql: str) {
     if !w.manual || outside_transaction(sql) { return }
     // While something is running, the transaction seen last may be about to end.
@@ -104,12 +105,8 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
         return
     }
     if w.tabs[i].query.running { return }
-    // In manual mode a plain read outside a transaction leaves none open behind it: it
-    // runs in one of its own that the server keeps from writing, and that ends with it.
-    let alone = w.manual && w.tx is .Idle && !x.session_busy(w.id) && sqltext.plainly_reads(sql)
-    if !alone { app.begin_if_manual(mut x, mut w, sql) }
-    w.tabs[i].query.alone = alone
-    let statement = dbcore.Statement { sql: sql.clone(), row_cap: app.QUERY_ROW_CAP, read_only: alone }
+    app.begin_if_manual(mut x, mut w, sql)
+    let statement = dbcore.Statement { sql: sql.clone(), row_cap: app.QUERY_ROW_CAP }
     let job = app.send(mut x, w, w.session_key(), .User, move statement, .Query { tab: w.tabs[i].id })
     w.tabs[i].query.running = true
     w.tabs[i].query.since = 0
@@ -220,8 +217,6 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
             let hint = e.hint.clone()
             t.query.message.push(" — Hint: $hint")
         }
-        // Something under the query writes: that is for a transaction the user ends.
-        if t.query.alone && e.sqlstate == "25006" { t.query.message.push(" — Nothing was changed. This query writes: press Begin, then run it again") }
         if e.position > 0 && t.query.editor.revision() == t.query.ran_rev {
             let at = t.query.editor.byte_after_chars(t.query.ran_at, e.position - 1 - std.num.min(e.position - 1, added_before(t.query.ran_sql)))
             let _ = editor.update(mut t.query.editor, editor.Msg { act: .ShowError { at } })

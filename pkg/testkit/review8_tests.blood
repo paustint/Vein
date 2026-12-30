@@ -1,0 +1,260 @@
+/// The findings of docs/reviews/2026-12-29-codex-fifth.md, each through the app and a real server.
+namespace testkit
+
+test "[EDIT-09] a NULL cell typed in and undone stays NULL, and empty text is a button of its own" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_r8_null_undo"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text); insert into shop.item values (1, null)")
+        u_click(mut t, 0, 1)
+        t.run_command("view cell value")
+        assert t.s.app.windows[0].dialog is .Cell { .. }
+        assert z_text(t).is_empty()
+        t.type_text("temporary")
+        t.cmd('z')
+        assert z_text(t).is_empty()
+        assert t.shows("NULL")
+        t.click(testkit.sheet().child("actions").child("save"))
+        assert t.s.app.windows[0].dialog is .Closed && r4_staged(t) == 0
+        // Nor does Escape ask about it.
+        t.run_command("view cell value")
+        t.type_text("x")
+        t.key(.Backspace)
+        t.key(.Escape)
+        assert t.s.app.windows[0].dialog is .Closed && r4_staged(t) == 0
+        t.run_command("view cell value")
+        t.type_text("x")
+        assert !t.shows("Set to empty text")
+        t.key(.Backspace)
+        t.click(testkit.sheet().child("actions").child("empty"))
+        assert t.s.app.windows[0].dialog is .Closed && r4_staged(t) == 1
+        r4_apply(mut t)
+        assert r4_value(db, "select x is null from shop.item where id = 1") == "f"
+        assert r4_value(db, "select length(x) from shop.item where id = 1") == "0"
+    }
+}
+
+test "[SAFE-02] in manual commit a setting made through a view stays, in a transaction the user ends" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_r8_view_setting"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key); create view shop.setting_view as select set_config('application_name', 'r5_changed', false) as value")
+        t.run_command("switch to manual commit")
+        t.cmd('t')
+        t.type_text("show application_name")
+        t.key(.Enter, ui.Mods { cmd: true })
+        let before = t.s.app.windows[0].tabs[1].query.data.rows[0][0].clone()
+        assert before != .Some("r5_changed") && t.s.app.windows[0].tx is .InTransaction
+        t.cmd('a')
+        t.type_text("select * from shop.setting_view")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.s.app.windows[0].tabs[1].query.data.rows[0][0] == .Some("r5_changed")
+        assert t.s.app.windows[0].tx is .InTransaction
+        t.cmd('a')
+        t.type_text("show application_name")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.s.app.windows[0].tabs[1].query.data.rows[0][0] == .Some("r5_changed")
+        t.run_command("commit")
+        assert t.s.app.windows[0].tx is .Idle
+    }
+}
+
+test "[SAFE-02] in manual commit any query opens a transaction, so a lock taken through a view is not behind an Idle" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_r8_view_lock"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key); create function shop.take_lock() returns int language plpgsql as $$$$ begin perform pg_advisory_lock(79423); return 1; end $$$$; create view shop.lock_view as select shop.take_lock() as value")
+        t.run_command("switch to manual commit")
+        t.cmd('t')
+        t.type_text("select * from shop.lock_view")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.s.app.windows[0].tabs[1].query.data.rows[0][0] == .Some("1")
+        assert t.s.app.windows[0].tx is .InTransaction && !t.shows("Idle")
+        assert r4_value(db, "select pg_try_advisory_lock(79423)") == "f"
+    }
+}
+
+test "[SAFE-02] in manual commit what a view writes is kept until the user commits or rolls back" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_r8_view_temp"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key); create function shop.touch_temp() returns int language plpgsql as $$$$ begin insert into pg_temp.audit(n) values (1); return (select count(*)::int from pg_temp.audit); end $$$$; create view shop.temp_view as select shop.touch_temp() as n")
+        t.run_command("switch to manual commit")
+        t.cmd('t')
+        t.type_text("create temp table audit(n int)")
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.run_command("commit")
+        assert t.s.app.windows[0].tx is .Idle
+        t.cmd('a')
+        t.type_text("select * from shop.temp_view")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.s.app.windows[0].tabs[1].query.data.rows[0][0] == .Some("1")
+        assert t.s.app.windows[0].tx is .InTransaction
+        t.run_command("commit")
+        t.cmd('a')
+        t.type_text("select count(*) from pg_temp.audit")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.s.app.windows[0].tabs[1].query.data.rows[0][0] == .Some("1")
+    }
+}
+
+test "[SQL-11] Replace all takes every match, past those that are marked" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("postgres")
+        t.cmd('t')
+        let input = ""
+        for _ in 0..10001 { input.push("a") }
+        t.type_text(input)
+        t.cmd('f')
+        t.type_text("a")
+        assert t.shows("of 10,000+")
+        let tab = t.s.app.windows[0].tabs[0].id
+        t.fill(app.find_bar_id().child("with$tab"), "b")
+        t.click(app.find_bar_id().child("all"))
+        let result = t.s.app.windows[0].tabs[0].query.editor.text()
+        assert result.len() == 10001 && !result.contains("a")
+        assert t.shows("10,001 replaced")
+        t.key(.Escape)
+        t.cmd('z')
+        assert t.s.app.windows[0].tabs[0].query.editor.text() == input
+    }
+}
+
+test "[SQL-11] Replace all leaves the other line endings of a file as they are on disk, and so does undo" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch")?
+        let original = "select 'first';\r\nselect 'second';\nselect 'third';\r"
+        std.sys.write_text("$root/scratch/mixed.sql", original)?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("postgres")
+        t.cmd('o')
+        t.type_text("mixed.sql")
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[0].query.editor.text() == original
+        t.cmd('f')
+        t.type_text("second")
+        let tab = t.s.app.windows[0].tabs[0].id
+        t.fill(app.find_bar_id().child("with$tab"), "SECOND")
+        t.click(app.find_bar_id().child("all"))
+        let expected = "select 'first';\r\nselect 'SECOND';\nselect 'third';\r"
+        let saved = rv_read("$root/scratch/mixed.sql")
+        assert saved == expected
+        t.key(.Escape)
+        t.cmd('z')
+        assert rv_read("$root/scratch/mixed.sql") == original
+    }
+}
+
+test "[EDIT-09] a mixed-newline cell keeps unrelated bytes after an edit" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_r8_mixed_cell"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text); insert into shop.item values (1, E'one\\r\\ntwo\\nthree\\rfour\\t五')")
+        z_open(mut t, 0, 1)
+        assert z_text(t) == "one\r\ntwo\nthree\rfour\t五"
+        t.type_text("X")
+        t.click(testkit.sheet().child("actions").child("save"))
+        r4_apply(mut t)
+        assert r4_value(db, "select x from shop.item where id = 1") == "Xone\r\ntwo\nthree\rfour\t五"
+    }
+}
+
+test "[EDIT-10] a row that may be another record under the same key is shown whole, and changed only by a button that says so" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_r8_key_reuse"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, owner text, x text); insert into shop.item values (1, 'Alice', 'old')")
+        t.edit_cell(0, 2, "mine")
+        testkit.exec(db, "delete from shop.item where id = 1; insert into shop.item values (1, 'Bob', 'new')")
+        r4_apply(mut t)
+        assert t.shows("Row id=1 was changed by someone else, or deleted and its key given to another record")
+        assert t.shows("x: yours “mine”, theirs “new”") && t.shows("owner: “Bob”") && t.shows("id: “1”")
+        assert t.shows("Change this row, even if it is another record") && !t.shows("Keep mine")
+        // Applying again without choosing changes nothing.
+        r4_apply(mut t)
+        assert r4_value(db, "select owner || '/' || x from shop.item where id = 1") == "Bob/new"
+        t.click(app.body_id().child("conflict").child("theirs"))
+        assert r4_staged(t) == 0
+        // The same for a deletion.
+        u_click(mut t, 0, 0)
+        t.key(.Backspace, ui.Mods { cmd: true })
+        testkit.exec(db, "delete from shop.item where id = 1; insert into shop.item values (1, 'Carol', 'newer')")
+        r4_apply(mut t)
+        assert t.shows("owner: “Carol”") && t.shows("Delete this row, even if it is another record")
+        assert r4_value(db, "select owner from shop.item where id = 1") == "Carol"
+        t.click(app.body_id().child("conflict").child("theirs"))
+        t.edit_cell(0, 2, "mine")
+        testkit.exec(db, "update shop.item set x = 'again' where id = 1")
+        r4_apply(mut t)
+        t.click(app.body_id().child("conflict").child("mine"))
+        r4_apply(mut t)
+        assert r4_value(db, "select owner || '/' || x from shop.item where id = 1") == "Carol/mine"
+    }
+}
+
+test "[EDIT-09] undo in a cell with mixed line endings brings each of them back" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_r8_mixed_undo"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text); insert into shop.item values (1, E'one\\r\\ntwo\\nthree')")
+        z_open(mut t, 0, 1)
+        t.cmd('a')
+        t.type_text("gone")
+        t.cmd('z')
+        assert z_text(t) == "one\r\ntwo\nthree"
+        t.click(testkit.sheet().child("actions").child("save"))
+        assert t.s.app.windows[0].dialog is .Closed && r4_staged(t) == 0
+    }
+}
+
+test "[EDIT-10] a row with more columns than fit on the conflict bar says that there are more" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_r8_wide"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, a text, b text, c text, d text, e text, f text, g text, owner text); insert into shop.item(id, a, owner) values (1, 'old', 'Alice')")
+        t.edit_cell(0, 1, "mine")
+        testkit.exec(db, "delete from shop.item; insert into shop.item(id, a, owner) values (1, 'new', 'Bob')")
+        r4_apply(mut t)
+        assert t.shows("a: yours “mine”, theirs “new”") && t.shows("9 columns in all: scroll the list to see the other 2")
+    }
+}

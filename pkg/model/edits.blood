@@ -263,13 +263,11 @@ priv fn key_clause(meta: model.TableMeta, row: model.RowRef, mut params: Vec<Opt
     std.text.join(parts, " and ")
 }
 
-/// Reads one row as it is now: its version, then the columns edited here.
+/// Reads one row as it is now: its version, then every column of it.
 pub fn row_sql(rel: model.Relation, meta: model.TableMeta, edit: model.RowEdit) -> model.Sql {
     let params: Vec<Option<str>> = []
     let where_ = key_clause(meta, edit.row, mut params, true)
-    let columns: Vec<str> = ["xmin::text as \"__xmin\""]
-    for c in edit.cells { columns.push(sqltext.quote_ident(c.column) ?? "\"\"") }
-    model.Sql { text: "select ${std.text.join(columns, ", ")} from ${model.relation_name(rel)} where $where_", params }
+    model.Sql { text: "select xmin::text as \"__xmin\", * from ${model.relation_name(rel)} where $where_", params }
 }
 
 /// One statement per staged row, in the order deletes, updates, inserts. Each must
