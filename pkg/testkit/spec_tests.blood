@@ -757,7 +757,7 @@ priv fn sp_text(t: testkit.Harness) -> str {
     w.tabs[w.active].query.editor.text_lf().to_owned()
 }
 
-test "[SQL-09] names complete from what has been read of the catalog, without asking the server" {
+test "[SQL-09] names complete from what has been read of the catalog, without asking the server again" {
     provide { pq.Libpq, std.sys.Host } {
         sp_seed("dbx_sp_sql9")
         testkit.exec("dbx_sp_sql9", "create table shop.\"Odd Name\"(id int, \"Total Price\" int, colour text)")
@@ -772,8 +772,9 @@ test "[SQL-09] names complete from what has been read of the catalog, without as
         t.cmd('t')
         t.click(app.editor_focus_id(t.active_tab()))
         t.type_text("sel")
-        let asked = t.s.app.log.len()
         t.cmd('j')
+        // That looked for a table called so, since the list is for any name.
+        let asked = t.s.app.log.len()
         assert t.shows("selectkeyword")
         t.key(.Enter)
         assert sp_text(t) == "select"
@@ -797,7 +798,8 @@ test "[SQL-09] names complete from what has been read of the catalog, without as
         for _ in 0..21 { t.key(.Left) }
         sp_pick(mut t, "")
         assert sp_text(t) == "select \"Total Price\" from shop.\"Odd Name\""
-        assert t.s.app.log.len() == asked
+        // Once more for "tot", and never for what was opened.
+        assert t.s.app.log.len() == asked + 1
         sp_drop("dbx_sp_sql9")
     }
 }

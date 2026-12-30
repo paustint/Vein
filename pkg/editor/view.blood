@@ -29,6 +29,8 @@ priv struct Geo {
     rows: u64
     cols: u64
     dragging: bool
+    /// The bracket at the caret and its other half.
+    pair: Option<(u64, u64)>
 }
 
 /// Id of the focusable editing area of `editor.draw(.., v)` inside the scope `scope`
@@ -110,6 +112,51 @@ priv fn first_found(found: [editor.Found], at: u64) -> u64 {
     lo
 }
 
+/// Punctuation looked at for the other half of a bracket before giving up.
+priv const PAIR_REACH: u64 = 20_000
+
+priv fn bracket_at(text: str, spans: [editor.Span], at: u64) -> Option<u64> {
+    if at >= text.len() { return .None }
+    let b = text.byte(at)
+    if !(b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}') { return .None }
+    let k = first_span(spans, at)
+    if k < spans.len() && spans[k].start == at && spans[k].kind == .Operator { .Some(k) } else { .None }
+}
+
+/// The bracket the caret stands at, the one before it first, and its other half. Those in
+/// strings and comments are not brackets, and none reaches over a `;`.
+pub fn bracket_pair(s: editor.State, spans: [editor.Span]) -> Option<(u64, u64)> {
+    if !s.sel.is_empty() { return .None }
+    let text = s.doc.text()
+    let caret = s.sel.caret
+    let here: Option<u64> = if caret > 0 { bracket_at(text, spans, caret - 1) } else { .None }
+    if here is .None { here = bracket_at(text, spans, caret) }
+    let .Some(k) = here else { return .None }
+    let own = text.byte(spans[k].start)
+    let forward = own == '(' || own == '[' || own == '{'
+    let other: u8 = if own == '(' { ')' } else if own == ')' { '(' } else if own == '[' { ']' } else if own == ']' { '[' } else if own == '{' { '}' } else { '{' }
+    let depth: u64 = 0
+    let n = k
+    for _ in 0..PAIR_REACH {
+        if forward {
+            n += 1
+            if n >= spans.len() { return .None }
+        } else {
+            if n == 0 { return .None }
+            n -= 1
+        }
+        if spans[n].kind != .Operator || spans[n].end != spans[n].start + 1 { continue }
+        let b = text.byte(spans[n].start)
+        if b == ';' { return .None }
+        if b == own { depth += 1 }
+        else if b == other {
+            if depth == 0 { return .Some((spans[k].start, spans[n].start)) }
+            depth -= 1
+        }
+    }
+    .None
+}
+
 priv struct Palette {
     found: ui.Color
     bg: ui.Color
@@ -117,6 +164,7 @@ priv struct Palette {
     dim: ui.Color
     selection: ui.Color
     current: ui.Color
+    pair: ui.Color
     error: ui.Color
 }
 
@@ -128,6 +176,7 @@ priv fn palette() -> Palette {
         dim: theme.rgb(theme.DISABLED)
         selection: theme.rgb(theme.ACCENT).with_alpha(SELECTION_ALPHA)
         current: ui.Color.from_rgb(0xFFFFFF, 0.04)
+        pair: theme.rgb(theme.DISABLED)
         error: theme.rgb(theme.ACCENT_TEXT)
     }
 }
@@ -220,6 +269,9 @@ priv fn draw_line(mut v: ui.View<editor.Msg>, s: editor.State, spans: [editor.Sp
         while k < s.found.len() && s.found[k].start < to {
             mark_range(mut v, s, g, n, s.found[k].start, s.found[k].end, 1.0, LINE_H - 2.0, p.found)
             k += 1
+        }
+        if g.pair is .Some(pair) {
+            for at in [pair.0, pair.1] { if at >= from && at < to { mark_range(mut v, s, g, n, at, at + 1, 1.0, LINE_H - 2.0, p.pair) } }
         }
         mark_range(mut v, s, g, n, s.sel.start(), s.sel.end(), 0.0, LINE_H, p.selection)
         if error_here && s.error_at is .Some(e) {
@@ -325,6 +377,7 @@ pub fn draw(s: editor.State, spans: [editor.Span], mut v: ui.View<editor.Msg>, b
         rows: s.rows
         cols: s.cols
         dragging: s.dragging
+        pair: if s.focused { bracket_pair(s, spans) } else { .None }
     }
     let bg = v.style(ui.Style { bg: .Some(palette().bg), clip_children: true })
     v.col("editor-area", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
@@ -338,6 +391,16 @@ pub fn draw(s: editor.State, spans: [editor.Span], mut v: ui.View<editor.Msg>, b
     v.on_input({ move e => route(move e, g) })
 }
 
+/// Columns of text that fit an editor `width` points wide.
+pub fn cols_in<Msg>(s: editor.State, width: f32, mut v: ui.View<Msg>) -> u64 {
+    let measured = v.measure_text("0000000000", mono()) / 10.0
+    let adv = if measured > 1.0 { measured } else { 8.4 }
+    let digits = std.num.max("${s.lines.len()}".len(), 3)
+    fit_cols(width, (digits + 3).to_f32() * adv, adv)
+}
+
+priv fn fit_cols(width: f32, gutter: f32, adv: f32) -> u64 { std.num.max(whole((width - gutter) / adv), 2) - 1 }
+
 priv fn whole(x: f32) -> u64 {
     if x <= 0.0 { return 0 }
     std.f32.floor(x).to_u64()
@@ -345,7 +408,7 @@ priv fn whole(x: f32) -> u64 {
 
 priv fn route(move e: ui.InputEvent, g: Geo) -> ui.Reply<editor.Msg> {
     let rows = std.num.max(whole(e.rect.h / LINE_H), 1)
-    let cols = std.num.max(whole((e.rect.w - g.gutter) / g.adv), 2) - 1
+    let cols = fit_cols(e.rect.w, g.gutter, g.adv)
     let resized = rows != g.rows || cols != g.cols
     // `e.x`/`e.y` are relative to the node's rect.
     let x = e.x - g.gutter
@@ -409,6 +472,8 @@ priv fn key_act(key: ui.KeyIn, m: ui.Mods) -> Option<editor.Act> {
 priv fn chord(ch: u32, m: ui.Mods) -> Option<editor.Act> {
     let c = if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
     if m.cmd && !m.ctrl && !m.opt {
+        // On some keyboards the slash itself takes shift.
+        if c == '/' { return .Some(.ToggleComment) }
         if c == 'z' { return .Some(if m.shift { .Redo } else { .Undo }) }
         if m.shift { return .None }
         if c == 'a' { return .Some(.SelectAll) }

@@ -2,29 +2,31 @@
 
 Each milestone ends with something runnable and `scripts/check.sh` green.
 Tick `[x]` only when a `[ID]` test exists and passes (`scripts/trace.sh` enforces it).
-A tick means "passes headless on Linux". Nothing is verified on macOS until M0 is done.
+A tick means "passes headless on Linux". The app has also been built and used on a Mac by its owner; what was
+confirmed there is in `FEEDBACK-2026-12-30.md`, what was not is in STATUS.
 
-Not ticked on purpose: CONN-03 (real Keychain untried), PERF-06 (memory, see STATUS).
+Not ticked on purpose: PERF-06 (memory, see STATUS).
 
-## M0 Mac bring-up and go/no-go  (needs a Mac; do first)
-- [ ] Toolchain on macOS: Blood 0.0.26, Xcode CLT, `brew install libpq` + `brew link --force libpq`
+## M0 Mac bring-up  (the go was given: it runs and looks right)
+- [x] Toolchain on macOS: Blood 0.0.26, Xcode CLT, `brew install libpq` + `brew link --force libpq`
 - [ ] `scripts/check.sh` green on macOS
-- [ ] `poc/slice` opens two real windows; queries return through fd wake
+- [x] The app opens real windows and queries return (seen in the app itself, not `poc/slice`)
 - [ ] `--headless-render` produces a PNG an agent can read
-- [ ] Hands-on: text quality, trackpad scroll, typing latency, IME, cmd-W/cmd-Q behaviour
-- [ ] Spike: package a `.app` bundle with libpq and its dylibs
-- **Go/no-go:** if fonts, scrolling or input feel wrong and cannot be fixed, stop and
-  reconsider the UI layer (core/pq/runtime design carries over).
+- [x] Hands-on: window buttons, sidebar scrolling, live repaint on resize, Browse… panels, saved passwords
+- [ ] Hands-on, not reported yet: IME, typing latency, cmd-W/cmd-Q behaviour
+- [ ] `.app` bundle with libpq and its dylibs: `scripts/mac-app.sh` exists and is tested with stand-ins; a run on a Mac is not recorded
 
 ## M1 Skeleton and harness
-- [ ] Workspace with packages from ARCHITECTURE.md, pinned toolchain, git history
-- [ ] pq wrapper: async connect (incl. failures), params, multi-result, cancel, lazy cell access
-- [ ] testkit: scene driver, effect runner, `--script` replay, state/screen/log dump
+- [x] Workspace with packages from ARCHITECTURE.md, pinned toolchain, git history
+- [x] pq wrapper: async connect (incl. failures), params, multi-result, cancel
+- [ ] Lazy cell access (rows are copied out whole)
+- [x] testkit: scene driver, effect runner
+- [ ] `--script` replay with a state/screen/log dump
 - [x] LOG-01 (built in from the start)
 - [x] CONN-07  - [x] CONN-08
 
 ## M2 Connect and browse
-- [x] CONN-01  - [x] CONN-02  - [ ] CONN-03  - [x] CONN-04
+- [x] CONN-01  - [x] CONN-02  - [x] CONN-03  - [x] CONN-04
 - [x] CAT-01  - [x] CAT-02  - [x] CAT-03  - [x] CAT-04  - [x] CAT-05
 - [x] WIN-01  - [x] WIN-02  - [x] WIN-04
 - [x] PERF-01  - [x] PERF-02  - [x] PERF-05
@@ -46,19 +48,22 @@ Not ticked on purpose: CONN-03 (real Keychain untried), PERF-06 (memory, see STA
 - [x] CAT-06  - [x] CAT-07  - [x] DATA-08  - [x] DATA-09  - [x] DATA-10
 - [x] SQL-09  - [x] SQL-10  - [x] LOG-03  - [x] WIN-05  - [ ] PERF-06
 - [x] SQL-12  - [x] LOG-04
-- [x] EDIT-09  - [x] EDIT-10  - [x] SQL-11  - [x] IO-06 (the panels themselves are unseen until the Mac)
+- [x] EDIT-09  - [x] EDIT-10  - [x] SQL-11  - [x] IO-06
 
 ## M7 P2
 - [x] CAT-08  - [x] DDL-01
 - [x] WIN-06  - [x] CAT-09  - [x] CAT-10  - [x] CAT-11  - [x] DDL-02  - [x] DDL-03
 
+## M8 What a Postico user would miss  (from `reviews/2026-12-30-antigravity-gaps.md`)
+- [x] SQL-13  - [x] SQL-14  - [x] CONN-09  - [x] WIN-07  - [x] DATA-11  - [x] EDIT-11
+- [ ] Still open from that list: settings (fonts, light mode, row limits), editing in Structure, triggers and sizes there, OR filters
+  and "any column", one table in two tabs, dragging tabs, following a key backwards, redo for staged edits, COPY import
+
 ## Risks
 | Risk | Level | Mitigation |
 |---|---|---|
-| Nothing has run on macOS yet | High | M0 first |
-| Editor widget (selection, IME, clipboard) is big | High | scope in M4; append-only POC is not proof of the full thing |
+| Only one Mac has run it, and by hand: the tests have not run there | Medium | port `pg-test.sh`; see MAC.md |
+| IME in the editor is untried on macOS | Medium | first check in MAC.md |
 | Blood pre-alpha breakage or bugs | Medium | pin version; keep core plain |
-| libpq bundling/signing on macOS | Medium | M0 spike |
-| COPY and streaming over non-blocking libpq unproven | Medium | spike before IO-03/04 |
+| The bundle is signed ad hoc, not notarised: for this Mac only | Medium | a developer certificate, if it is to be shared |
 | Column scrolling snaps rather than glides | Low | revisit after M3 |
-| DNS lookup inside PQconnectStart blocks | Low | measure; resolve separately if needed |

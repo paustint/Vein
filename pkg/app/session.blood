@@ -128,6 +128,13 @@ pub fn App.restore(mut s: app.App, json: str) {
                 form.editing_mark = saved.profile.mark()
             }
         }
+        // Another database of a saved connection's server: the password is that one's.
+        let account = saved.profile.account()
+        for p in s.profiles {
+            if form.editing.is_empty() || p.name != form.editing || p.host != saved.profile.host || p.port != saved.profile.port || p.user != saved.profile.user || p.account() == account { continue }
+            form.password_from = p.account()
+        }
+        if !form.password_from.is_empty() { account = form.password_from.clone() }
         form.password_seen = s.ctx.password_at
         s.windows[n].show_form(move form)
         s.windows[n].show_log = saved.show_log
@@ -156,7 +163,7 @@ pub fn App.restore(mut s: app.App, json: str) {
         let connect = saved.connected && saved.profile.startup_sql.is_empty()
         if saved.connected && !connect { s.windows[n].status = "Press Reconnect: connecting runs this connection's startup SQL" }
         if saved.connected {
-            s.ctx.outbox.push(app.Effect.RestorePassword { win: id, account: saved.profile.account(), connect })
+            s.ctx.outbox.push(app.Effect.RestorePassword { win: id, account: move account, connect })
         }
     }
 }

@@ -24,15 +24,20 @@ native Window menu; tab-close binding TBD in M0), cmd-P palette (tables, schemas
 scratch files, every command), cmd-Enter run (cmd-shift-Enter all), cmd-. cancel,
 cmd-S apply/save, cmd-Z undo, cmd-R refresh, cmd-O open a .sql file,
 cmd-L filter schemas, cmd-shift-L log, cmd-shift-F search tables,
-cmd-F columns, cmd-E WHERE, cmd-K filter by cell (cmd-shift-K exclude),
+cmd-F columns (find in the editor, filter in a result), cmd-E WHERE, cmd-K filter by cell (cmd-shift-K exclude),
 cmd-B follow foreign key, cmd-I record sidebar, cmd-shift-C copy special,
-cmd-shift-[ and ] previous/next tab.
+cmd-shift-[ and ] previous/next tab, cmd-1 to cmd-9 a tab by number (9 is the last),
+cmd-/ comment lines, cmd-V one value into a cell.
 
 In the editor the statement that Run would send stands on a faint block: whole lines, but only
 its own characters where a line holds something else too. Nothing to run, no block. A selection is
 what Run sends and has the accent's colour; the statement it begins in keeps the block. The caret's
 line is marked in the gutter only. The log's upper edge drags like the split; a double-click puts
 either back.
+
+The inline list of names takes up, down, Return, Tab and Escape only while it is on screen; its foot says so.
+A foreign key's cell ends in an arrow in the accent's colour, and a NULL has none. With several keys the choice opens as a
+menu at the arrow. A selection count appears in the status bar from two rows on.
 
 Right-click menus open at the pointer, one pixel off it, and move in from the window's edges; a
 submenu opens beside its entry, or on the other side when there is no room. Order: open, copy, add,

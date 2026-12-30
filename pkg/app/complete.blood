@@ -1,5 +1,6 @@
 /// Completing names in the query editor from what has been read of the catalog
-/// (SQL-09). Nothing is asked of the server.
+/// (SQL-09), and asking for the little that is missing: one schema's tables once it is
+/// named, one table's columns once they are wanted.
 namespace app
 
 pub const COMPLETIONS_SHOWN: u64 = 10
@@ -36,6 +37,8 @@ priv fn word_start(text: str, end: u64) -> u64 {
     at
 }
 
+pub fn typed_word(text: str, caret: u64) -> str { text[word_start(text, caret)..caret].clone() }
+
 /// A name as it must be written in SQL.
 pub fn written_name(name: str) -> str {
     let plain = !name.is_empty()
@@ -64,15 +67,19 @@ priv struct Named {
     schema: str
     name: str
     alias: str
+    /// Where its name starts in the statement.
+    at: u64
 }
 
 priv fn named_tables(statement: str) -> Vec<Named> {
     let words: Vec<str> = []
     let names: Vec<bool> = []
+    let starts: Vec<u64> = []
     for t in sqltext.tokenize(statement) {
         if t.kind is .Comment { continue }
         words.push(statement[t.start..t.end].clone())
         names.push(t.kind is .Ident)
+        starts.push(t.start)
     }
     let out: Vec<Named> = []
     let i: u64 = 0
@@ -84,11 +91,15 @@ priv fn named_tables(statement: str) -> Vec<Named> {
             if i >= words.len() || !names[i] { break }
             let schema = ""
             let name = unwritten(words[i])
+            let at = starts[i]
             i += 1
-            if i + 1 < words.len() && words[i] == "." {
+            if i < words.len() && words[i] == "." {
                 schema = name.clone()
-                name = unwritten(words[i + 1])
-                i += 2
+                // Nothing after the dot yet: the name is about to be typed there.
+                let there = i + 1 < words.len() && names[i + 1]
+                name = if there { unwritten(words[i + 1]) } else { "" }
+                at = if there { starts[i + 1] } else { starts[i] + 1 }
+                i += if there { 2 } else { 1 }
             }
             if i < words.len() && std.text.ascii_lower_str(words[i].clone()) == "as" { i += 1 }
             let alias = ""
@@ -96,7 +107,7 @@ priv fn named_tables(statement: str) -> Vec<Named> {
                 alias = unwritten(words[i])
                 i += 1
             }
-            out.push(Named { schema: move schema, name: move name, alias: move alias })
+            out.push(Named { schema: move schema, name: move name, alias: move alias, at })
             if i >= words.len() || words[i] != "," { break }
             i += 1
         }
@@ -122,11 +133,97 @@ priv fn known_relations(side: app.Sidebar) -> Vec<model.Relation> {
     for s in side.cache.schemas {
         for r in side.cache.relations_of(s.name) { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
     }
+    for r in side.found { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
     for r in side.matches { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
     for t in side.columns {
         if seen.insert("${t.schema}.${t.name}") { out.push(model.Relation { oid: "", schema: t.schema.clone(), name: t.name.clone(), kind: "r" }) }
     }
     out
+}
+
+/// The tables named by the statement at `caret`, without the one whose name starts at
+/// `from` and is still being typed, and whether there is such a one.
+priv fn tables_around(text: str, caret: u64, from: u64) -> (Vec<Named>, bool) {
+    let .Some(s) = sqltext.statement_at(text, caret) else { return ([], false) }
+    let statement = text[s.start..s.end].clone()
+    let out: Vec<Named> = []
+    let table = false
+    for t in named_tables(statement) {
+        if s.start + t.at == from { table = true } else { out.push(Named { schema: t.schema.clone(), name: t.name.clone(), alias: t.alias.clone(), at: t.at }) }
+    }
+    (move out, table)
+}
+
+/// Something to ask of the catalog for the sake of a name being typed.
+pub enum Lookup {
+    Schema { oid: str, name: str }
+    Tables { term: str }
+    Columns { schema: str, name: str }
+}
+
+/// Columns are asked for this many of a statement's tables.
+priv const TABLES_ASKED: u64 = 8
+
+/// How a lookup is remembered as made.
+pub fn lookup_key(l: app.Lookup) -> str {
+    match l {
+        .Schema { oid, .. } => "schema $oid"
+        .Tables { term } => "tables $term"
+        .Columns { schema, name } => "columns $schema.$name"
+    }
+}
+
+/// What has not been read that could stand at `caret`, where `typed` is being typed: the
+/// tables of a schema named in front, tables that start so where a table goes (or
+/// `anywhere`), or else the columns of the tables the statement names.
+pub fn lookups(side: app.Sidebar, text: str, caret: u64, typed: str, anywhere: bool) -> Vec<app.Lookup> {
+    let out: Vec<app.Lookup> = []
+    if caret > text.len() || in_quotes(text, caret) { return out }
+    let from = word_start(text, caret)
+    let (tables, table) = tables_around(text, caret, from)
+    let wanted: Vec<app.Lookup> = []
+    if from > 0 && text.byte(from - 1) == '.' {
+        let start = word_start(text, from - 1)
+        let written: str = text[start..from - 1].clone()
+        let qualifier = unwritten(written)
+        if !table {
+            for t in tables { if t.alias == qualifier || (t.alias.is_empty() && t.name == qualifier) { wanted.push(.Columns { schema: t.schema.clone(), name: t.name.clone() }) } }
+        }
+        for s in side.schemas { if s.name == qualifier && !side.open.any({ n => n.oid == s.oid }) { wanted.push(.Schema { oid: s.oid.clone(), name: s.name.clone() }) } }
+    } else if typed.len() >= 2 || (anywhere && !table) {
+        let term = std.text.ascii_lower_str(typed.clone())
+        if (table || anywhere) && term.len() >= 2 && !tables_known(side, term) { wanted.push(.Tables { term: move term }) }
+        if !table { for t in tables { if wanted.len() < TABLES_ASKED { wanted.push(.Columns { schema: t.schema.clone(), name: t.name.clone() }) } } }
+    }
+    for l in wanted {
+        let key = app.lookup_key(l)
+        if side.asked.contains(key) || out.any({ o => app.lookup_key(o) == key }) { continue }
+        out.push(match l {
+            .Schema { oid, name } => app.Lookup.Schema { oid: oid.clone(), name: name.clone() }
+            .Tables { term } => app.Lookup.Tables { term: term.clone() }
+            .Columns { schema, name } => app.Lookup.Columns { schema: schema.clone(), name: name.clone() }
+        })
+    }
+    out
+}
+
+/// Whether every table that starts with `term` was in the answer for a shorter start.
+priv fn tables_known(side: app.Sidebar, term: str) -> bool {
+    for n in 1..=term.len() {
+        if !std.text.is_char_boundary(term, n) { continue }
+        if side.asked.contains("all of ${term[0..n]}") { return true }
+    }
+    false
+}
+
+/// Whether `caret` is in a string, a comment or a quoted name.
+priv fn in_quotes(text: str, caret: u64) -> bool {
+    for t in sqltext.tokenize(text) {
+        if t.start >= caret { break }
+        if caret > t.end { continue }
+        if t.kind is .Str || t.kind is .Comment || text.byte(t.start) == '"' { return true }
+    }
+    false
 }
 
 /// What could stand at byte `caret` of `text`, and where the word there starts.
@@ -139,8 +236,7 @@ pub fn completions(side: app.Sidebar, text: str, caret: u64) -> (u64, str, Vec<a
         let written: str = text[start..from - 1].clone()
         qualifier = unwritten(written)
     }
-    let statement = match sqltext.statement_at(text, caret) { .Some(s) => text[s.start..s.end].clone(), .None => "" }
-    let tables = named_tables(statement)
+    let (tables, table) = tables_around(text, caret, from)
     let relations = known_relations(side)
     let out: Vec<app.Candidate> = []
     if !qualifier.is_empty() {
@@ -150,7 +246,8 @@ pub fn completions(side: app.Sidebar, text: str, caret: u64) -> (u64, str, Vec<a
         }
         if out.is_empty() { columns_of(side, "", qualifier, mut out) }
     } else {
-        for t in tables { columns_of(side, t.schema, t.name, mut out) }
+        // Where a table goes, no column does.
+        if !table { for t in tables { columns_of(side, t.schema, t.name, mut out) } }
         for r in relations { out.push(app.Candidate { text: "${written_name(r.schema)}.${written_name(r.name)}", kind: "table" }) }
         for s in side.schemas { if !s.system { out.push(app.Candidate { text: written_name(s.name), kind: "schema" }) } }
         for k in std.text.split(KEYWORDS, " ") { out.push(app.Candidate { text: k.clone(), kind: "keyword" }) }
@@ -174,16 +271,14 @@ pub fn found_completions(c: app.Completion) -> Vec<u64> {
 }
 
 pub const SUGGESTIONS_SHOWN: u64 = 6
+/// How many can be gone through with the arrows.
+priv const SUGGESTIONS_KEPT: u64 = 60
 
 /// The names to offer under the editor as it is typed in: none inside a string,
 /// a comment or a quoted name, after a single letter, or when the word is done.
 pub fn suggestions(side: app.Sidebar, text: str, caret: u64) -> Option<app.Completion> {
     if caret == 0 || caret > text.len() { return .None }
-    for t in sqltext.tokenize(text) {
-        if t.start >= caret { break }
-        if caret > t.end { continue }
-        if t.kind is .Str || t.kind is .Comment || text.byte(t.start) == '"' { return .None }
-    }
+    if in_quotes(text, caret) { return .None }
     let from = word_start(text, caret)
     // The caret inside a word is an edit of it, not the typing of one.
     if caret < text.len() && word_byte(text.byte(caret)) { return .None }
@@ -193,11 +288,12 @@ pub fn suggestions(side: app.Sidebar, text: str, caret: u64) -> Option<app.Compl
     let found = app.completions(side, text, caret)
     let term = std.text.ascii_lower_str(found.1.clone())
     let out: Vec<app.Candidate> = []
+    let seen: Set<str> = Set.new()
     for c in found.2 {
         let name = std.text.ascii_lower_str(c.text.clone())
         if name == term || name.ends_with(".$term") { return .None }
         let starts = name.starts_with(term) || name.contains(".$term")
-        if starts && out.len() < SUGGESTIONS_SHOWN { out.push(app.Candidate { text: c.text.clone(), kind: c.kind.clone() }) }
+        if starts && out.len() < SUGGESTIONS_KEPT && seen.insert(c.text.clone()) { out.push(app.Candidate { text: c.text.clone(), kind: c.kind.clone() }) }
     }
     if out.is_empty() { return .None }
     .Some(app.Completion { tab: 0, from: found.0, caret, find: found.1.clone(), all: move out })
@@ -215,12 +311,14 @@ priv fn suggest_height(n: u64) -> f32 { n.to_f32() * app.LINE_H + 24.0 + 12.0 }
 
 /// The offer, hanging from the word being typed, or standing on it near the bottom of
 /// the window. (`x`, `y`) is the top left of the editing area. It never takes the
-/// keyboard: cmd-J opens the list that does, and a click takes a name.
+/// keyboard: the arrows, Return and Tab reach it through the editor, and a click takes a name.
 pub fn suggestion_list(w: app.Win, x: f32, y: f32, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(c) = w.suggest else { return }
     let .Some(t) = w.find_tab(c.tab) else { return }
     let at = editor.point_of(w.tabs[t].query.editor, c.from, mut v)
-    let h = suggest_height(c.all.len())
+    let shown = std.num.min(c.all.len(), SUGGESTIONS_SHOWN)
+    let first = if c.cursor >= shown { c.cursor - shown + 1 } else { 0 }
+    let h = suggest_height(shown)
     let line = y + at.1
     let below = line + editor.LINE_H + 2.0
     let top = if below + h > v.vp().h - 4.0 && line - h - 2.0 >= 0.0 { line - h - 2.0 } else { below }
@@ -229,10 +327,10 @@ pub fn suggestion_list(w: app.Win, x: f32, y: f32, l: app.Look, mut v: ui.View<a
     let clear = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
     v.stack("suggest", ui.Box { w: .Hug, h: .Hug, style: clear, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         v.col("list", ui.Box { w: .Fixed(SUGGEST_W), h: .Fixed(h), style: l.popup }) { mut v =>
-            for n in 0..c.all.len() {
-                app.list_row(mut v, "s$n", kind_icon(c.all[n].kind), c.all[n].text, c.all[n].kind, n == 0, l, .SuggestPick { index: n })
+            for n in first..first + shown {
+                app.list_row(mut v, "s$n", kind_icon(c.all[n].kind), c.all[n].text, c.all[n].kind, n == c.cursor, l, .SuggestPick { index: n })
             }
-            v.row("keys", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("key", "⇥ takes the first, ⌘J lists them all", l.note) }
+            v.row("keys", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("key", "↑↓ choose, ↩ or ⇥ takes it, esc closes, ⌘J lists all", l.note) }
         }
     }
 }
@@ -256,6 +354,6 @@ pub fn completion_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
             let item = c.all[found[n]]
             app.list_row(mut v, "c$n", kind_icon(item.kind), item.text, item.kind, n == c.cursor, l, .CompletePick { index: n })
         }
-        if found.is_empty() { app.text_line(mut v, "none", "Nothing read so far matches", l.note) }
+        if found.is_empty() { app.text_line(mut v, "none", "Nothing matches", l.note) }
     }
 }

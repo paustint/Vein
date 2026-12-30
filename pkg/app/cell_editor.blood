@@ -5,6 +5,8 @@ namespace app
 priv const JSON_MOST: u64 = 200_000
 /// Lines of the editor in a window with room for them.
 priv const CELL_LINES: u64 = 24
+/// How wide its dialog is.
+pub const CELL_W: f32 = 720.0
 
 pub struct CellText {
     /// The cell by what it is, not where: rows move while the dialog is open.
@@ -29,6 +31,7 @@ pub struct CellText {
     /// Escape was pressed once over a text not saved.
     pub leaving: bool = false
     pub bar_grab: Option<f32> = .None
+    pub side_grab: Option<f32> = .None
 }
 
 pub fn cell_scope_id() -> ui.Id { app.dialog_id().child("text").child("cell") }
@@ -124,7 +127,8 @@ pub fn edit_cell_text(mut w: app.Win, body: |mut app.CellText| -> ()) {
 }
 
 pub fn cell_message(mut x: app.Ctx, mut w: app.Win, move msg: editor.Msg) {
-    if !(w.dialog is .Cell { .. }) { return }
+    // A value has no comments to toggle.
+    if !(w.dialog is .Cell { .. }) || msg.act is .ToggleComment { return }
     let .Cell { cell } = std.mem.replace(mut w.dialog, .Closed) else { return }
     let c = move cell
     let before = c.editor.revision()
@@ -264,6 +268,9 @@ pub fn cell_dialog(c: app.CellText, l: app.Look, mut v: ui.View<app.Act>) {
         v.scope("cell", { move m: editor.Msg => app.Act.Editor { tab: 0, msg: m } }) { mut e => editor.draw(c.editor, c.spans.view_of(), mut e) }
         app.editor_scrollbar(mut v, 0, c.editor, c.bar_grab, rows)
     }
+    let inner = CELL_W - 40.0
+    let cols = editor.cols_in(c.editor, inner - if lines > rows { grid.BAR_W } else { 0.0 }, mut v)
+    if c.editor.columns() > cols { app.editor_side_bar(mut v, 0, c.editor, c.side_grab, cols, inner) }
     if !c.error.is_empty() {
         app.text_line(mut v, "error", c.error, if c.leaving { l.caution } else { l.bad })
     } else if c.json && c.editor.text_lf().len() < JSON_MOST && !(c.original is .None && !c.changed()) {
@@ -281,6 +288,37 @@ pub fn cell_dialog(c: app.CellText, l: app.Look, mut v: ui.View<app.Act>) {
         app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
         app.button(mut v, "save", "Stage change  ⌘S", l.primary, .CellSave)
     }
+}
+
+/// The bar under an editor `cols` columns wide with a longer line, on a track `track` long.
+pub fn editor_side_bar(mut v: ui.View<app.Act>, tab: u64, st: editor.State, grab: Option<f32>, cols: u64, track: f32) {
+    let all = st.columns().to_f32()
+    let view = cols.to_f32()
+    let at = std.num.min(st.left, st.most_left(cols)).to_f32()
+    let (start, len) = grid.thumb(all, view, at, track)
+    v.row("side_bar", ui.Box { w: .Fixed(track), h: .Fixed(grid.BAR_W) }) { mut v => grid.horizontal_bar(mut v, "bar", start, len, theme.CANVAS) }
+    let rows = st.rows
+    v.on_input({ move e =>
+        let hold: Option<f32> = match e.kind {
+            .Wheel { dx, dy, .. } => return .Send(.Editor { tab, msg: editor.Msg { act: .Scroll { dy, dx }, rows, cols } })
+            .Down { button, .. } => {
+                if !(button == .Left) { return .Pass }
+                // Beside the thumb, its middle comes to the pointer.
+                .Some(if e.x < start || e.x > start + len { len / 2.0 } else { e.x - start })
+            }
+            .Move => {
+                if grab.is_none() { return .Pass }
+                grab
+            }
+            .Up { .. } | .Cancel => {
+                if grab.is_none() { return .Pass }
+                return .Send(.EditorSide { tab, left: at.to_u64(), cols, grab: .None })
+            }
+            _ => return .Pass
+        }
+        let left = grid.thumb_pos(all, view, e.x - (hold ?? 0.0), track)
+        .Send(.EditorSide { tab, left: std.f32.round(left).to_u64(), cols, grab: hold })
+    })
 }
 
 /// The bar beside an editor `rows` lines tall that holds more; `tab` 0 is the cell's.

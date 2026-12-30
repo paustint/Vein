@@ -1,6 +1,6 @@
 # Running it on a Mac
 
-**Nothing has been built or run on macOS yet.** Expect to fix things on the first try.
+Built and used on a Mac by its owner (`FEEDBACK-2026-12-30.md` says what was confirmed). The tests have not run there.
 
 ## Set up once
 
@@ -46,15 +46,16 @@ letting the new build read a saved password. The icon PNGs are committed; after 
 art run `python3 scripts/art.py && scripts/icon.sh`. The menu bar and About panel come from
 a patch over the toolkit, see `vendor/README.md`.
 
-## What to check first (none of this can be tested on Linux)
+## What to check (ticked: confirmed on 2026-12-30; none of this can be tested on Linux)
 
-- [ ] It builds, and a window opens.
+- [x] It builds, and a window opens.
 - [ ] Text is sharp and aligned in the grid and the editor (caret sits where you click).
-- [ ] Trackpad scrolling in the grid and sidebar feels right.
+- [x] Trackpad scrolling in the sidebar feels right.
+- [ ] And in the grid, the editor (sideways too) and the log.
 - [ ] Typing, including accented characters / IME, in fields, cells and the editor.
 - [ ] cmd-C / cmd-V / cmd-X / cmd-A / cmd-Z in the editor and grid (the native Edit menu may take them).
 - [ ] cmd-N opens a second window; cmd-W closes a tab or the window; cmd-Q asks if there are staged changes.
-- [ ] Saving a connection stores the password in Keychain and loads it back.
+- [x] Saving a connection stores the password in Keychain and loads it back.
 - [ ] A long query keeps the window responsive and cmd-. cancels it.
 - [ ] The menu bar has File, Query and Help; each item does what its shortcut does, once.
 - [ ] About Vein shows the icon, version, website link and credits.

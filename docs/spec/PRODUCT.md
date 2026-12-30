@@ -7,7 +7,7 @@ Linux is a development/test host and a nice-to-have target.
 1. Never pay for what you did not open (catalog, rows, counts).
 2. Nothing writes to the database without a visible, previewable action.
 3. Transaction state is always on screen.
-4. Files are files: scratch SQL is plain `.sql` in a folder the user chose.
+4. Files are files: scratch SQL is plain `.sql` in an ordinary folder (`~/Documents/Vein`).
 5. Few settings, good defaults.
 
 Each requirement has an ID. **P0** = first daily-usable release, **P1** = next, **P2** = later.
@@ -19,11 +19,12 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CONN-01 | P0 | Create, edit, duplicate, delete saved connections; folders, search, colour, environment tag (dev/staging/prod) |
 | CONN-02 | P0 | Paste a `postgres://` URL to fill the form; copy a connection as URL (password omitted) |
 | CONN-03 | P0 | Password in macOS Keychain, never in the config file or logs |
-| CONN-04 | P0 | SSL modes and root cert as libpq supports them, never weakened without a word, contradictions refused; connection errors shown verbatim with SQLSTATE |
+| CONN-04 | P0 | SSL modes and root cert as libpq supports them, never weakened without a word, contradictions refused; connection errors shown verbatim (libpq gives no SQLSTATE for them), statement errors with their SQLSTATE in the log |
 | CONN-05 | P1 | SSH tunnel using system `ssh` (respects ~/.ssh/config, agent, jump hosts) |
 | CONN-06 | P1 | Startup SQL per connection |
 | CONN-07 | P0 | Connect and disconnect never freeze the UI; lost connection is shown and can be reconnected |
 | CONN-08 | P1 | Test connection: tries the form's settings on a connection of its own, says what came of it, and can be stopped |
+| CONN-09 | P1 | The connection menu lists the server's databases, asked for when it opens; one is switched to under the same guards as disconnecting, or opened in a new window. A saved connection opens in a new window while connected |
 
 ## Windows and navigation (WIN)
 | ID | P | Requirement |
@@ -34,6 +35,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | WIN-04 | P0 | Every action reachable by keyboard |
 | WIN-05 | P1 | Restore windows and tabs after restart |
 | WIN-06 | P1 | Right-click (ctrl-click) menus at the pointer for rows, headers, schemas, tables, routines, tabs and query files: inside the window, submenus, keyboard, only what applies |
+| WIN-07 | P1 | cmd-1 to cmd-8 go to that tab, cmd-9 to the last |
 
 ## Catalog browsing (CAT)
 | ID | P | Requirement |
@@ -61,8 +63,9 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | DATA-06 | P0 | Show/hide and find columns |
 | DATA-07 | P0 | NULL visibly distinct from empty string; large/JSON values open in a viewer, editable or not |
 | DATA-08 | P1 | Record sidebar (one row as a form) |
-| DATA-09 | P1 | Follow a foreign key |
+| DATA-09 | P1 | Follow a foreign key, by keyboard or by an arrow in its cells; asks which when the column has several |
 | DATA-10 | P1 | Resize and reorder columns, remembered per table |
+| DATA-11 | P1 | The status bar counts the selected rows |
 
 ## Editing and transactions (EDIT)
 | ID | P | Requirement |
@@ -77,11 +80,12 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | EDIT-08 | P0 | Closing a window or quitting with staged changes or an open transaction asks first |
 | EDIT-09 | P1 | Multi-line editor for long, multi-line and JSON values: stage, NULL, format, copy |
 | EDIT-10 | P1 | A conflict is settled per row (theirs or mine), without discarding the rest or writing over anything unseen; the whole row now at the key is shown, and changing it takes an action that says it may be another record |
+| EDIT-11 | P1 | cmd-V stages a single value in the selected cell or block; rows still paste as new rows |
 
 ## SQL and scratch files (SQL)
 | ID | P | Requirement |
 |---|---|---|
-| SQL-01 | P0 | New scratch tab instantly; autosaved to a real `.sql` file in a user-chosen folder |
+| SQL-01 | P0 | New scratch tab instantly; autosaved to a real `.sql` file in an ordinary folder (`~/Documents/Vein`; `VEIN_HOME` moves it) |
 | SQL-02 | P0 | Sidebar of scratch files with folders; rename, delete, open any external `.sql` |
 | SQL-03 | P0 | Pick up external edits; never silently overwrite a newer file |
 | SQL-04 | P0 | Editor: selection, clipboard, undo/redo, line numbers, keyword highlighting |
@@ -89,10 +93,12 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | SQL-06 | P0 | Cancel a running query |
 | SQL-07 | P0 | Row cap on ad-hoc results without rewriting the user's SQL |
 | SQL-08 | P0 | Errors point at the offending position |
-| SQL-09 | P1 | Schema-aware autocomplete from loaded catalog |
+| SQL-09 | P1 | Schema-aware autocomplete, of tables and columns never opened too: looked up while typing, never on connect. The inline list takes up/down, Return, Tab and Escape, and only while it is shown |
 | SQL-10 | P1 | EXPLAIN view; formatter |
 | SQL-11 | P1 | Find and replace in the editor |
 | SQL-12 | P1 | What Run would send is highlighted before it runs, and is exactly what is sent; a selection stands out more, with its statement still marked |
+| SQL-13 | P1 | Editor: cmd-/ comments lines; long lines scroll sideways with the caret in view; the matching bracket is marked |
+| SQL-14 | P1 | A result's rows can be sorted by header and filtered by text, locally; says so when the result was cut off |
 
 ## Logging (LOG)
 | ID | P | Requirement |
@@ -110,14 +116,14 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | IO-03 | P1 | Export table/query (with current filter) to CSV, JSON, SQL, streamed |
 | IO-04 | P1 | Import CSV and JSON: preview, column mapping, NULL vs empty control, one transaction, error with line number |
 | IO-05 | P1 | pg_dump / pg_restore wrapper with version check, showing the exact command |
-| IO-06 | P1 | File paths can be picked in the system's Open and Save panels |
+| IO-06 | P1 | File paths for import, export, dump, restore and SQL files can be picked in the system's Open and Save panels |
 
 ## Safety (SAFE)
 | ID | P | Requirement |
 |---|---|---|
 | SAFE-01 | P0 | Read-only connection flag (`default_transaction_read_only`; editing UI disabled). A guard rail, not a security boundary |
 | SAFE-02 | P0 | Prod connections are visibly coloured and default to manual commit |
-| SAFE-03 | P0 | Confirm UPDATE/DELETE without WHERE and destructive DDL on prod |
+| SAFE-03 | P0 | Confirm UPDATE/DELETE without WHERE and destructive DDL everywhere, and every write on prod |
 
 ## DDL UI (DDL), least important
 | ID | P | Requirement |

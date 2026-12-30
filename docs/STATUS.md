@@ -3,13 +3,14 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 515 tests, trace ok)
+## Works (`scripts/check.sh`: 532 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
 restore after restart. The editor lights what Run would send, and the log can be resized. Requests from the first good Mac run are in
 `FEEDBACK-2026-12-30.md`, all done: right-click menus with New, definitions in a query tab, refresh of one schema, drop/truncate/rename by
-oid and maintenance are the latest (`pkg/app/context.blood`, tests in `testkit/context_tests.blood`). The look is `spec/DESIGN.md`, built from `pkg/theme` and `pkg/app/look.blood`. Release budgets on the fixture: sidebar 12 ms, expand 1 ms, search 9 ms,
+oid and maintenance are the latest (`pkg/app/context.blood`, tests in `testkit/context_tests.blood`). The first gaps a Postico user would feel are closed as well (ROADMAP M8, tests in `testkit/daily_tests.blood`): completion that looks names up,
+a database switcher, sorting and filtering results, single-value paste, foreign-key arrows, tabs by number. The look is `spec/DESIGN.md`, built from `pkg/theme` and `pkg/app/look.blood`. Release budgets on the fixture: sidebar 12 ms, expand 1 ms, search 9 ms,
 300-row page 4 ms. Two code reviews found 40 problems; all are fixed with tests (`REVIEW-2026-12-29.md`).
 Later review rounds are in the same file and in `reviews/`; the second Codex review's 14 findings are fixed (tests V1..V15), and so are the three of the fourth
 (`reviews/2026-12-29-codex-fourth.md`)
@@ -20,8 +21,8 @@ The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked th
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 
 ## Not proven
-- On macOS: the Open and Save panels behind Browse… (`ui.desktop`, compiled but never opened here), the renamed Find… menu item, the redesign itself, fonts, IME, clipboard, Keychain and its move from `dbx` to Vein, native quit/close,
-  finding Homebrew `pg_dump`. `shim.c` uses pthreads and `poll`. See `MAC.md`.
+- On macOS (window buttons, sidebar scrolling, repaint on resize, Browse… and saved passwords are confirmed): the renamed Find… menu item, IME, clipboard, native quit/close,
+  finding Homebrew `pg_dump`, `cmd-/` and `cmd-1`…`cmd-9` past the native menu, sideways trackpad scrolling in the editor. `shim.c` uses pthreads and `poll`. See `MAC.md`.
 - The right-click menus on a real Mac: two-finger and ctrl-click are tested as the events macOS is documented to send.
 - `pkg/dbx/main.blood`: only delivery, launch and quitting have tests; Keychain and clipboard do not.
 - TLS and SSH are tested against local throwaway servers only (`pg-test.sh start-tls`, `ssh-test.sh`).
@@ -38,7 +39,9 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - A row changed since it was selected, by an apply too, is no longer selected after the reload.
 - Restore does not bring back window position (size, filters, sort and WHERE do come back).
 - A connection's startup SQL is saved as typed, including any password in it.
-- The editor has no horizontal scrollbar.
+- Sorting and filtering a result cover the rows held (1,000 at most); Export ignores both.
+- A foreign key is followed one way only, from the row that refers. `cmd-P` does not find tables in system schemas.
+- `cmd-S` in a query tab whose save failed or conflicts says nothing: the bar over the editor has the buttons.
 - In manual commit every query opens a transaction, a plain SELECT too, and it stays open until Commit or Roll back (DECISIONS 42).
 - A conflict cannot say whether the row at the key is the same one updated or another one (DECISIONS 43).
 - Find marks and steps through the first 10,000 matches; Replace all takes every one.
@@ -61,8 +64,9 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - Large cells and wide sparse JSON files have no memory limit. See the Outcome of the bug hunt for the hardening left open.
 
 ## Next
-1. See the redesign and its polish (`reviews/2026-12-29-antigravity-design.md`, all 15 items) on the Mac: traffic lights against the title bar, SF Pro in the measured widths, scroll direction.
-2. Whatever daily use turns up.
+1. The findings of `reviews/2026-12-30-codex-guard-review.md`, not worked on yet.
+2. The rest of the gaps list (ROADMAP M8).
+3. Whatever daily use turns up.
 
 ## Waiting on the user
-- A build on the Mac and what looks wrong there.
+- A new build on the Mac, and what feels wrong there.

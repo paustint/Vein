@@ -85,7 +85,7 @@ priv fn gp_type(mut t: testkit.Harness, text: str) needs { pq.Libpq, std.sys.Fs,
     }
 }
 
-test "[SQL-09] names are offered while typing: Tab takes the first, and Enter stays the editor's" {
+test "[SQL-09] names are offered while typing: Tab or Enter takes one, and both are the editor's when none is offered" {
     provide { pq.Libpq, std.sys.Host } {
         gp_seed("dbx_gp_sql9")
         let dir = std.r#test.TempDir.with_prefix("dbx")?
@@ -103,9 +103,11 @@ test "[SQL-09] names are offered while typing: Tab takes the first, and Enter st
         assert !t.shows("⌘J")
         gp_type(mut t, "el")
         assert t.shows("⌘J") && t.shows("select") && ui.Scene.focused(t.w) == editor
-        // Enter stays the editor's; Tab takes the first name, and indents when none is offered.
+        // Enter and Tab take a name, and break the line and indent when none is offered.
         t.key(.Enter)
-        assert gp_text(t) == "sel\n" && !t.shows("⌘J")
+        assert gp_text(t) == "select" && !t.shows("⌘J")
+        t.key(.Enter)
+        assert gp_text(t) == "select\n"
         gp_clear(mut t)
         gp_type(mut t, "sel")
         t.key(.Tab)
@@ -141,6 +143,8 @@ test "[SQL-09] names are offered while typing: Tab takes the first, and Enter st
         t.clipboard = "sel"
         t.cmd('v')
         assert gp_text(t) == "sel" && !t.shows("⌘J")
+        // Typing asked the server once: for tables that start with "sh", before the dot.
+        assert t.s.app.log.len() == asked + 1
         // cmd-J still opens the list that takes Enter, filtered by the word.
         gp_clear(mut t)
         gp_type(mut t, "sel")
@@ -148,8 +152,6 @@ test "[SQL-09] names are offered while typing: Tab takes the first, and Enter st
         assert t.shows("selectkeyword") && !t.shows("⌘J")
         t.key(.Enter)
         assert gp_text(t) == "select"
-        // Typing asked the server nothing.
-        assert t.s.app.log.len() == asked
         gp_drop("dbx_gp_sql9")
     }
 }
@@ -303,8 +305,8 @@ Menu=tab;Explain=Explain;FormatSql=Format;ClearFilters=Clear filters;CopyConnect
 RetryPage=tab;ImportJsonText=tab;ApplyUrl=Fill form from URL;DropUrlSettings=tab;CycleEnv=Change environment;ToggleReadOnly=Toggle read-only;CycleColour=Change connection colour
 NewConnection=New connection form;SaveProfile=Save connection;Connect=Connect;UseProfile=Use connection
 EditProfile=Edit connection ;DuplicateProfile=Duplicate connection;CopyProfileUrl=Copy URL of connection;AskForgetProfile=Delete connection
-EditConnection=Edit connection;Disconnect=Disconnect;NewWindow=New window;NewQueryTab=New query tab
-CloseTab=Close tab;CloseActiveTab=Close tab;SelectTab=Next tab;NextTab=Next tab;PrevTab=Previous tab
+EditConnection=Edit connection;SwitchDatabase=Switch to database;OpenDatabase=Open database;ConnectProfileIn=Open connection;MoreDatabases=key;MoreConnections=key;Disconnect=Disconnect;NewWindow=New window;NewQueryTab=New query tab
+CloseTab=Close tab;CloseActiveTab=Close tab;SelectTab=Next tab;TabAt=key;FollowNth=Follow foreign key;NextTab=Next tab;PrevTab=Previous tab
 OpenPalette=key;PaletteText=field;PaletteMove=key;PaletteAccept=key;PalettePick=key;PalettePin=key;PaletteHide=key;ClosePalette=key
 SearchText=field;FilterSchemas=field;SchemaCursor=key;ToggleCursorSchema=key;PinCursor=key;HideCursor=key
 FocusSearch=Search tables;FocusSchemaFilter=Filter schemas;ToggleSchema=key;OpenRelation=key;PinSchema=key;HideSchema=key
@@ -322,7 +324,7 @@ HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;CopyDdl=C
 Editor=Focus editor;RunStatement=Run statement;RunAll=Run all;Cancel=Cancel running;ReloadScratch=Reload file;ShowResult=Show result
 SuggestPick=key;SuggestClose=key;Complete=Complete name;QueryHistory=Query history;FocusWhere=Edit WHERE
 FilterByCell=Filter by this cell;FilterFromMenu=Filter by this cell;FollowKey=Follow foreign;ToggleRecord=Record sidebar;ToggleSide=Sidebar: show;OverwriteScratch=tab;DumpCopy=tab
-ToggleLog=Show or hide the statement log;LogFilter=Log: show;EditorBar=key;LogScroll=Log: older;ShowStatement=tab;PaletteScroll=key;Refresh=Refresh;Begin=Begin transaction;Commit=Commit;Rollback=Rollback;ToggleManual=Switch to
+ToggleLog=Show or hide the statement log;LogFilter=Log: show;EditorBar=key;EditorSide=key;SortResult=Results: sort;UnsortResult=Results: clear;FindRows=Results: filter;FindRowsText=field;FindRowsClose=Results: show every;LogScroll=Log: older;ShowStatement=tab;PaletteScroll=key;Refresh=Refresh;Begin=Begin transaction;Commit=Commit;Rollback=Rollback;ToggleManual=Switch to
 CopySpecial=Copy special;CopyAs=key;CopyDialog=tab;ScrollDialog=key;CloseDialog=key;Primary=key
 HistoryMove=key;HistoryAccept=key;UseHistory=key;ColumnsText=field;ColumnsMove=key;ColumnsAccept=key;ColumnsToggle=key;ColumnsToggleCursor=key
 ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab;ConfirmDelete=tab

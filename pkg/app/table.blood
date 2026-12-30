@@ -158,6 +158,7 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
     t.data.required = move required
     let json = t.json_columns()
     t.data.long = [json.contains(name) for name in t.data.columns]
+    t.data.links = if t.fks.is_empty() { [] } else { [t.fks.any({ k => k.columns.contains(name) }) for name in t.data.columns] }
     t.data.keys = []
     if t.meta is .Some(m) { t.data.keys = [m.key.contains(name) for name in t.data.columns] }
     t.data.rows = move rows
@@ -404,6 +405,24 @@ pub fn stage_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
     put_cell(mut t, row, col, value)
     t.notice = ""
     t.refresh()
+}
+
+/// Puts one value in the cells as one change, leaving out those that cannot be.
+pub fn stage_values(mut t: app.TableTab, rows: Vec<u64>, cols: Vec<u64>, text: str) {
+    let refused = ""
+    let begun = false
+    for r in rows {
+        for c in cols {
+            if cell_refusal(t, r, c) is .Some(reason) { refused = reason.clone() }
+            else {
+                if !begun { t.staged.remember() }
+                begun = true
+                put_cell(mut t, r, c, .Some(text.clone()))
+            }
+        }
+    }
+    t.notice = refused
+    if begun { t.refresh() }
 }
 
 /// Sets the cells to NULL as one change, leaving out those that cannot be.

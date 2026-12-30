@@ -51,6 +51,7 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
     v.key(.Char { ch: '[' }, cmd_shift, .PrevTab)
     v.key(.Char { ch: '}' }, cmd_shift, .NextTab)
     v.key(.Char { ch: '{' }, cmd_shift, .PrevTab)
+    for n in 1..10 { v.key(.Char { ch: '0' + n.to_u32() }, cmd, .TabAt { n }) }
     v.key(.Char { ch: '.' }, cmd, .Cancel)
     v.key(.Enter, cmd, .RunStatement)
     v.key(.Enter, cmd_shift, .RunAll)
@@ -413,6 +414,18 @@ priv fn entry(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, name: str, hi
     list_row(mut v, key, icon, name, hint, false, l, move act)
 }
 
+/// How many databases and saved connections the connection's menu lists; the palette has all.
+priv const DATABASES_LISTED: u64 = 7
+priv const CONNECTIONS_LISTED: u64 = 4
+
+/// An entry with a button at its right that does the same in a new window.
+priv fn with_window(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, name: str, move act: app.Act, l: app.Look, move open: app.Act) {
+    v.row(key, ui.Box { h: .Fixed(app.LINE_H), align: .Center }) { mut v =>
+        v.row("here", ui.Box { h: .Fixed(app.LINE_H) }) { mut v => list_row(mut v, "go", icon, name, "", false, l, move act) }
+        app.icon_button(mut v, "open", .Plus, "Open $name in a new window", theme.MUTED, l.ghost, move open)
+    }
+}
+
 priv fn divider(mut v: ui.View<app.Act>, key: str, l: app.Look) {
     v.col(key, ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(4.0, 4.0) }) { mut v => app.rule_h(mut v, "line", l) }
 }
@@ -436,6 +449,15 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     .Connection => {
                         v.row("who", ui.Box { h: .Fixed(app.LINE_H), align: .Center, pad: ui.Insets.xy(9.5, 0.0) }) { mut v => v.text("t", "${w.profile.user}@${w.profile.host}:${w.profile.port}/${w.profile.dbname}", l.note) }
                         divider(mut v, "d1", l)
+                        if w.conn is .Connected && !w.databases.is_empty() {
+                            for n in 0..std.num.min(w.databases.len(), DATABASES_LISTED) {
+                                let name = w.databases[n]
+                                let here = name == w.profile.dbname
+                                with_window(mut v, "db$n", if here { .Check } else { .Database }, name, if here { app.Act.Menu { menu: .Closed } } else { app.Act.SwitchDatabase { name: name.clone() } }, l, .OpenDatabase { name: name.clone() })
+                            }
+                            if w.databases.len() > DATABASES_LISTED { entry(mut v, "more_db", .Search, "All ${w.databases.len()} databases…", "", l, .MoreDatabases) }
+                            divider(mut v, "d_db", l)
+                        }
                         entry(mut v, "refresh", .RefreshCw, "Refresh", "⌘R", l, .Refresh)
                         entry(mut v, "copy_url", .Link2, "Copy connection URL", "", l, .CopyConnectionUrl)
                         entry(mut v, "history", .History, "Query history", "⌘Y", l, .QueryHistory)
@@ -443,6 +465,8 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                         entry(mut v, "log", .ScrollText, "Statement log", "⇧⌘L", l, .ToggleLog)
                         divider(mut v, "d2", l)
                         entry(mut v, "window", .Plus, "New window", "⌘N", l, .NewWindow)
+                        for n in 0..std.num.min(s.profiles.len(), CONNECTIONS_LISTED) { entry(mut v, "open$n", .Server, "Open ${s.profiles[n].name}", "new window", l, .ConnectProfileIn { index: n }) }
+                        if s.profiles.len() > CONNECTIONS_LISTED { entry(mut v, "more_conn", .Search, "All ${s.profiles.len()} saved connections…", "", l, .MoreConnections) }
                         if w.conn is .Connected { entry(mut v, "disconnect", .LogOut, "Disconnect", "", l, .Disconnect) }
                         else { entry(mut v, "edit", .Pencil, "Edit connection", "", l, .EditConnection { open: true }) }
                     }

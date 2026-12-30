@@ -567,3 +567,73 @@ test "[SQL-11] replacing each match keeps the endings around it, through undo an
     let _ = update(mut s, editor.Msg { act: .Load { text: "p\nq\r\nr" } })
     assert s.text() == "p\nq\r\nr"
 }
+
+test "[SQL-13] cmd-/ comments and uncomments the lines of the selection, as one step" {
+    let (h, w) = start("select a,\n    b\n\nfrom t", "")
+    click(mut w, mut h, false, 0, 7.0)
+    cmd(mut w, mut h, '/')
+    assert h.left.text() == "-- select a,\n    b\n\nfrom t" && h.left.caret() == 10
+    // Shift may be what it takes to type the slash.
+    key(mut w, mut h, .Char { ch: '/' }, ui.Mods { cmd: true, shift: true })
+    assert h.left.text() == "select a,\n    b\n\nfrom t" && h.left.caret() == 7
+    // Several lines: at the least indentation, blank ones left alone, the selection kept.
+    cmd(mut w, mut h, 'a')
+    cmd(mut w, mut h, '/')
+    assert h.left.text() == "-- select a,\n--     b\n\n-- from t" && h.left.has_selection()
+    cmd(mut w, mut h, '/')
+    assert h.left.text() == "select a,\n    b\n\nfrom t" && h.left.selected_text() == h.left.text()
+    cmd(mut w, mut h, 'z')
+    assert h.left.text() == "-- select a,\n--     b\n\n-- from t"
+    cmd(mut w, mut h, 'z')
+    assert h.left.text() == "select a,\n    b\n\nfrom t"
+    // One line without a comment among them: all get one more.
+    let s = State.new("-- a\r\nb\n  --c")
+    let _ = update(mut s, editor.Msg { act: .SelectAll })
+    let _ = update(mut s, editor.Msg { act: .ToggleComment })
+    assert s.text() == "-- -- a\r\n-- b\n--   --c"
+    let _ = update(mut s, editor.Msg { act: .ToggleComment })
+    assert s.text() == "-- a\r\nb\n  --c"
+    // A selection that ends at the start of a line does not touch that line.
+    let _ = update(mut s, editor.Msg { act: .Select { anchor: 5, caret: 7 } })
+    let _ = update(mut s, editor.Msg { act: .ToggleComment })
+    assert s.text() == "-- a\r\n-- b\n  --c"
+    // On an empty line it begins a comment; without its space it still ends one.
+    let e = State.new("")
+    let _ = update(mut e, editor.Msg { act: .ToggleComment })
+    assert e.text() == "-- " && e.caret() == 3
+    let _ = update(mut e, editor.Msg { act: .Load { text: "  --x" } })
+    let _ = update(mut e, editor.Msg { act: .Move { to: .DocEnd, extend: false } })
+    let _ = update(mut e, editor.Msg { act: .ToggleComment })
+    assert e.text() == "  x" && e.caret() == 3
+}
+
+test "[SQL-13] a long line scrolls sideways with the wheel, no further than its end, and follows the caret" {
+    let long = ""
+    for n in 0..40 { long.push("column_$n, ") }
+    let (h, w) = start("short\n$long", "")
+    let (x, y) = at(w, false, 0, 4.0)
+    assert screen(w).contains("column_0") && !screen(w).contains("column_39")
+    send(mut w, mut h, .Wheel { x, y, dx: 80.0, dy: 0.0, precise: true })
+    assert h.left.left == 10
+    send(mut w, mut h, .Wheel { x, y, dx: 90000.0, dy: 0.0, precise: true })
+    assert h.left.left == long.len() + 1 - h.left.cols && screen(w).contains("column_39")
+    send(mut w, mut h, .Wheel { x, y, dx: -90000.0, dy: 0.0, precise: true })
+    assert h.left.left == 0
+    click(mut w, mut h, false, 1, 2.0)
+    key(mut w, mut h, .Right, ui.Mods { cmd: true })
+    assert h.left.left > 100 && screen(w).contains("column_39")
+    // Cut short, the view comes back with it.
+    key(mut w, mut h, .Backspace, ui.Mods { cmd: true })
+    assert h.left.left == 0 && h.left.columns() == 6
+}
+
+test "[SQL-13] the bracket at the caret finds its other half, outside strings and comments" {
+    let text = "f(a, (b), ')')"
+    let s = State.new(text)
+    let spans: Vec<editor.Span> = [Span { start: 0, end: 1, kind: .Ident }, Span { start: 1, end: 2, kind: .Operator }, Span { start: 5, end: 6, kind: .Operator }, Span { start: 7, end: 8, kind: .Operator }, Span { start: 10, end: 13, kind: .String }, Span { start: 13, end: 14, kind: .Operator }]
+    let want: Vec<(u64, u64, u64)> = [(1, 1, 13), (2, 1, 13), (14, 13, 1), (6, 5, 7), (8, 7, 5), (12, 99, 0), (0, 99, 0)]
+    for (at, from, to) in want {
+        let _ = update(mut s, editor.Msg { act: .Select { anchor: at, caret: at } })
+        assert bracket_pair(s, spans.view_of()) == if from == 99 { Option<(u64, u64)>.None } else { .Some((from, to)) }
+    }
+}

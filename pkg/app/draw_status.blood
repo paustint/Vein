@@ -15,11 +15,20 @@ pub fn grouped(n: u64) -> str {
 pub fn status_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     v.row("status", ui.Box { h: .Fixed(theme.STATUS_H), gap: 4.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         if w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && !w.tabs[w.active].table.show_structure { paging(w.tabs[w.active].table, l, mut v) }
+        let picked = selected_rows(w)
+        if picked > 1 { v.row("picked", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", "${app.grouped(picked)} rows selected", l.soft) } }
         // The message gives way first; what follows it is never cut off.
         v.row("message", ui.Box { h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", w.status, l.note) }
         if w.conn is .Connected { transaction_controls(w, l, mut v) }
         app.icon_button(mut v, "logbtn", .ScrollText, "Statement log", if w.show_log { theme.ACCENT_TEXT } else { theme.MUTED }, l.ghost, .ToggleLog, 24.0, 14.0)
     }
+}
+
+/// How many rows of the tab in front are selected, wholly or in part.
+priv fn selected_rows(w: app.Win) -> u64 {
+    if w.active >= w.tabs.len() || (w.tabs[w.active].kind is .Table && w.tabs[w.active].table.show_structure) { return 0 }
+    let .Some(s) = app.context_selection(w.tabs[w.active], false) else { return 0 }
+    s.rows().len()
 }
 
 priv fn paging(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {

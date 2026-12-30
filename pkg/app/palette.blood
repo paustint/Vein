@@ -50,6 +50,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
             item(mut out, "Explain statement", "", .Explain { analyze: false })
             item(mut out, "Explain analyze (runs the statement)", "", .Explain { analyze: true })
             item(mut out, "Format SQL", "", .FormatSql)
+            item(mut out, "Comment or uncomment the lines", "cmd-/", .Editor { tab: w.tabs[w.active].id, msg: editor.Msg { act: .ToggleComment } })
             item(mut out, "Find and replace in the editor", "cmd-F", .Find)
         }
         item(mut out, "Cancel running query", "cmd-.", .Cancel)
@@ -115,6 +116,11 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Focus editor", "", .FocusEditor)
         if app.is_plan(w.tabs[w.active].query) { item(mut out, "Copy the plan", "", .CopyPlan) }
         if !w.tabs[w.active].query.data.columns.is_empty() {
+            item(mut out, "Results: filter the rows", "", .FindRows)
+            item(mut out, "Results: show every row", "", .FindRowsClose { clear: true })
+            item(mut out, "Results: sort by this column", "", .SortResult { col: .None, desc: .None, additive: false })
+            item(mut out, "Results: add this column to the sort", "", .SortResult { col: .None, desc: .None, additive: true })
+            item(mut out, "Results: clear the sort", "", .UnsortResult)
             item(mut out, "Split: more room for the editor", "", .SplitBy { delta: 0.1 })
             item(mut out, "Split: more room for the results", "", .SplitBy { delta: -0.1 })
             item(mut out, "Split: put it back", "", .SplitBy { delta: 0.0 })
@@ -204,6 +210,10 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
             item(mut out, "New procedure in $home", "", .NewObject { kind: .Procedure, schema: home.clone() })
             for op in app.DDL_OPS { item(mut out, "${app.ddl_title(op)}…", "", .OpenDdl { op }) }
         }
+        for name in w.databases {
+            if name != w.profile.dbname { item(mut out, "Switch to database $name", "", .SwitchDatabase { name: name.clone() }) }
+            item(mut out, "Open database $name in a new window", "", .OpenDatabase { name: name.clone() })
+        }
         item(mut out, "Dump with pg_dump…", "", .DumpDialog { restore: false })
         item(mut out, "Restore a dump…", "", .DumpDialog { restore: true })
         item(mut out, "Objects: list ${model.EXTENSIONS}", "", .ToggleObjects { schema: "", kind: model.EXTENSIONS.clone() })
@@ -233,6 +243,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
             item(mut out, "Duplicate connection $name", "", .DuplicateProfile { index: p })
             item(mut out, "Delete connection $name", "", .AskForgetProfile { index: p })
         }
+        item(mut out, "Open connection $name in a new window", "", .ConnectProfileIn { index: p })
         item(mut out, "Copy URL of connection $name", "", .CopyProfileUrl { index: p })
     }
     // Last: there may be hundreds, and they are found by typing.

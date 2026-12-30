@@ -46,6 +46,10 @@ pub struct TableMeta {
 
 pub const SCHEMAS_SQL: str = "select oid::text, nspname from pg_catalog.pg_namespace where nspname !~ '^pg_(toast|temp)' order by nspname"
 
+/// The databases of the server that this role may connect to. Asked for only when a list of
+/// them is to be shown.
+pub const DATABASES_SQL: str = "select datname from pg_catalog.pg_database where datallowconn and not datistemplate and pg_catalog.has_database_privilege(oid, 'CONNECT') order by datname limit 1000"
+
 pub const RELATIONS_SQL: str = "select oid::text, relname, relkind::text from pg_catalog.pg_class where relnamespace = $1::oid and relkind in ('r','p','v','m','f') and not relispartition order by relname"
 
 /// As many as SEARCH_SQL answers.
@@ -57,6 +61,21 @@ pub const COLUMNS_SQL: str = "select a.attname, pg_catalog.format_type(a.atttypi
 
 /// One row per key column of every usable unique index, primary key first.
 pub const KEYS_SQL: str = "select i.indexrelid::text, a.attname, a.attnotnull, c.relkind = 'r' and c.relhassubclass from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indrelid cross join lateral pg_catalog.unnest(i.indkey::int2[]) with ordinality as k(attnum, ord) join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum where i.indrelid = $1::oid and i.indisunique and i.indisvalid and i.indpred is null and i.indexprs is null and k.ord <= i.indnkeyatts order by i.indisprimary desc, i.indexrelid, k.ord"
+
+/// The columns of one table known by name, as a statement being typed names it: `$2` is its
+/// schema, or empty for the one the search path finds, else the first by schema.
+pub const COLUMN_NAMES_SQL: str = "select t.nspname, t.relname, a.attname from (select c.oid, n.nspname, c.relname from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.relname = $1 and ($2::text = '' or n.nspname::text = $2::text) and c.relkind in ('r','p','v','m','f') order by pg_catalog.pg_table_is_visible(c.oid) desc, n.nspname limit 1) t join pg_catalog.pg_attribute a on a.attrelid = t.oid where a.attnum > 0 and not a.attisdropped order by a.attnum"
+
+/// Tables whose names start with `term`: what SEARCH_SQL takes for them.
+pub fn prefix_params(term: str) -> Vec<Option<str>> {
+    let inside = model.like_contains(term)
+    [.Some(inside[1..].clone()), .Some("%")]
+}
+
+pub fn parse_column_names(r: dbcore.ResultSet) -> Option<model.TableColumns> {
+    if r.rows.is_empty() { return .None }
+    .Some(model.TableColumns { schema: cell(r.rows[0], 0), name: cell(r.rows[0], 1), columns: [cell(row, 2) for row in r.rows] })
+}
 
 /// A relation by schema and name: its oid and kind.
 pub const RESOLVE_SQL: str = "select c.oid::text, c.relkind::text from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relname = $2 and c.relkind in ('r','p','v','m','f')"

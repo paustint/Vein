@@ -10,7 +10,7 @@ pub fn dialog_width(d: app.Dialog) -> f32 {
         .DiscardTab { .. } | .Leave { .. } | .GiveUp | .DeleteFile { .. } | .ForgetConnection { .. } | .FileName { .. } | .FolderName { .. } | .CopyAs { .. } => 460.0
         .Columns { .. } => 280.0
         .Export { .. } => 660.0
-        _ => 720.0
+        _ => app.CELL_W
     }
 }
 

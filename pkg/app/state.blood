@@ -72,6 +72,10 @@ pub struct Sidebar {
     pub objects: Vec<model.ObjectGroup> = []
     /// Columns of the tables opened so far, for completion.
     pub columns: Vec<model.TableColumns> = []
+    /// Tables read because a statement being typed might name them, and what was asked
+    /// for since the catalog was last read, so that nothing is asked twice (SQL-09).
+    pub found: Vec<model.Relation> = []
+    pub asked: Vec<str> = []
     pub pinned_only: bool = false
     /// A schema the user went to by name: listed even where the settings leave it out.
     pub revealed: str = ""
@@ -180,6 +184,11 @@ pub struct QueryTab {
     pub results: Vec<dbcore.ResultSet> = []
     pub shown: u64 = 0
     pub data: grid.Data = grid.Data {}
+    /// What the rows shown are to contain, and which of the result's rows those are.
+    pub row_find: str = ""
+    pub order: Vec<u64> = []
+    /// Counts the times they were arranged.
+    pub rows_rev: u64 = 0
     pub running: bool = false
     /// When the statement now running was sent, in ms; 0 until the clock is read.
     pub since: u64 = 0
@@ -187,6 +196,8 @@ pub struct QueryTab {
     /// edge is held while it is being dragged.
     pub split: f32 = app.SPLIT
     pub bar_grab: Option<f32> = .None
+    /// The same for the bar under the editor.
+    pub side_grab: Option<f32> = .None
     pub split_grab: Option<f32> = .None
     pub job: u64 = 0
     /// The text's revision when it was sent: an error's place holds for that text only.
@@ -255,6 +266,8 @@ pub struct ConnForm {
     pub password_typed: bool = false
     /// `Ctx.password_at` when the password shown here was asked for.
     pub password_seen: u64 = 0
+    /// Another account of the same role on the same server, whose password this uses.
+    pub password_from: str = ""
     /// The saved connection of this name that saving again may replace (`Profile.mark`).
     pub replacing: str = ""
     /// The rarely needed fields are showing.
@@ -334,6 +347,10 @@ pub struct Win {
     /// The connection form is showing over a disconnected window's tabs.
     pub editing_connection: bool = false,
     pub server_version: i32 = 0
+    /// The server's databases, once a list of them was asked for.
+    pub databases: Vec<str> = []
+    /// The database to go on to once leaving this one has been agreed to.
+    pub next_database: str = ""
     /// Which server and database the session reaches, as the session itself says;
     /// empty until it has answered. One that will not say is `?` and a number that
     /// holds for this connection only, so it never matches the next one's.
@@ -377,6 +394,9 @@ pub struct Win {
     pub completion: Option<app.Completion> = .None
     /// Names offered while typing (SQL-09); shown only while the caret stays put.
     pub suggest: Option<app.Completion> = .None
+    /// The tab, revision and caret at the last typing: names that arrive later are
+    /// offered only if nothing has moved since.
+    pub typed_at: Option<(u64, u64, u64)> = .None
     /// The size the window was last seen at, for the next run.
     pub width: f32 = 1280.0
     pub height: f32 = 820.0
@@ -413,6 +433,12 @@ pub enum Purpose {
     Schemas
     Relations { oid: str, schema: str }
     Search
+    Databases
+    /// For names offered while typing: the tables of one schema, those whose names start
+    /// with `term`, and the columns of one table.
+    TypedSchema { name: str }
+    TypedTables { term: str }
+    TypedColumns
     Columns { tab: u64 }
     Keys { tab: u64 }
     Page { tab: u64 }
@@ -546,6 +572,8 @@ pub struct Ctx {
     pub passwords: Vec<app.PasswordChange> = []
     pub password_at: u64 = 0
     pub outbox: Vec<app.Effect> = []
+    /// The one value copied last: pasted, it is a value again, whatever it looks like.
+    pub copied_value: Option<str> = .None
     pub pending: Vec<app.Pending> = []
     /// Paths relative to the scratch folder, `/` between folders.
     pub scratch_files: Vec<str> = []
@@ -622,12 +650,22 @@ pub enum Act {
     Disconnect
     // Windows and tabs
     NewWindow
+    /// Another database of the server, here or in a new window.
+    SwitchDatabase { name: str }
+    OpenDatabase { name: str }
+    /// A saved connection in a new window, whatever this one is connected to.
+    ConnectProfileIn { index: u64 }
+    /// Every database, or every saved connection, is in the palette.
+    MoreDatabases
+    MoreConnections
     CloseWindow
     NewQueryTab
     CloseTab { tab: u64 }
     CloseActiveTab
     SelectTab { index: u64 }
     NextTab
+    /// cmd-1 to cmd-9, counted from 1; 9 is the last tab, however many there are.
+    TabAt { n: u64 }
     PrevTab
     FocusGrid
     FocusEditor
@@ -726,6 +764,12 @@ pub enum Act {
     FilterFromMenu { exclude: bool }
     ClearFilters
     SortCurrent { additive: bool }
+    /// The rows of the result shown: sort them, or keep those that contain a text.
+    SortResult { col: Option<u64>, desc: Option<bool>, additive: bool }
+    UnsortResult
+    FindRows
+    FindRowsText { text: str }
+    FindRowsClose { clear: bool }
     ClearSort
     ColumnsDialog
     ColumnsText { text: str }
@@ -736,6 +780,8 @@ pub enum Act {
     HideCurrentColumn
     ShowAllColumns
     FollowKey
+    /// The same by one of the foreign keys the cell is part of.
+    FollowNth { nth: u64 }
     ToggleRecord
     /// The record sidebar's arrows: `delta` rows down.
     RecordRow { delta: i64 }
@@ -743,6 +789,8 @@ pub enum Act {
     RecordNull { row: u64, id: str, col: u64, page: u64 }
     /// The bar beside an editor: its first line, and where the thumb is held.
     EditorBar { tab: u64, top: u64, grab: Option<f32> }
+    /// The bar under it: the first column shown.
+    EditorSide { tab: u64, left: u64, cols: u64, grab: Option<f32> }
     /// The log scrolled to `back` lines before its newest, its bar held at `grab`.
     LogScroll { back: f32, grab: Option<f32> }
     /// One statement of the log in full.
@@ -991,6 +1039,15 @@ pub fn App.take_effects(mut s: app.App) -> Vec<app.Effect> {
 }
 
 pub fn Win.set_password(mut w: app.Win, password: str) { w.password = password.clone() }
+
+/// The form that connects to database `name` of the same server, as the same role.
+pub fn Win.form_for(w: app.Win, name: str) -> app.ConnForm {
+    let form = app.form_of(w.profile)
+    if w.profile.name == "${w.profile.dbname} @ ${w.profile.host}" { form.name = "" }
+    form.dbname = name.clone()
+    form.password = w.password.clone()
+    move form
+}
 
 pub fn Win.conninfo(w: app.Win) -> str { w.profile.conninfo(w.password, w.tunnel_port) }
 

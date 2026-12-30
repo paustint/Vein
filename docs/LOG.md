@@ -112,3 +112,11 @@ All nine findings of `reviews/2026-12-30-codex-menu-review.md` were real; its Ou
 one between the check and the DROP was dropped, a tab still being looked up skipped the check, and TRUNCATE emptied inheriting tables unasked. Statements that
 destroy or rename now go in a block that locks, compares the oid and undoes itself (`app/ddl_guard.blood`). `VEIN_SHOW=menu-truncate` draws its question.
 Tests in `testkit/review12_tests.blood`; each fix was taken out again to see a test fail.
+
+## 2026-12-30 what a Postico user would miss
+The first part of `reviews/2026-12-30-antigravity-gaps.md`: comments, sideways scrolling and bracket pairs in the editor (SQL-13); completion of tables and columns
+never opened, with a list the arrows move in (SQL-09); a database switcher and saved connections in new windows (CONN-09); sorting and filtering a result (SQL-14);
+one value pasted into a cell (EDIT-11); arrows in foreign keys, with a choice (DATA-09); a count of selected rows (DATA-11); cmd-1 to cmd-9 (WIN-07).
+Its first item (the viewer on read-only cells) had been fixed by the bug hunt. The doc drift it lists was checked against the code and corrected, the ROADMAP's
+macOS statements too. Found on the way: `shop.` was read as a table named shop. Rendered headless and looked at: the grid's arrows, the connection menu, the
+result's filter and the editor's bar. Tests in `testkit/daily_tests.blood` and `editor/editor_tests.blood`.

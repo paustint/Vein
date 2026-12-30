@@ -1,0 +1,651 @@
+/// What a day's work asks of the editor, the results, the grid and the tabs (SQL-13,
+/// SQL-14, SQL-09, CONN-09, DATA-09, DATA-11, EDIT-11, WIN-07).
+namespace testkit
+
+priv fn dl_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn dl_seed(db: str, sql: str) needs { pq.Libpq } {
+    dl_drop(db)
+    testkit.exec("postgres", "create database $db")
+    if !sql.is_empty() { testkit.exec(db, sql) }
+}
+
+priv fn dl_tab(t: testkit.Harness) -> view app.Tab from t {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active]
+}
+
+priv fn dl_text(t: testkit.Harness) -> str { dl_tab(t).query.editor.text_lf().to_owned() }
+
+priv fn dl_rect(t: testkit.Harness, id: ui.Id) -> ui.Rect {
+    let .Some(r) = t.w.rect_of(id) else {
+        assert false
+        return ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    }
+    r
+}
+
+/// How many times something was painted in `colour`.
+priv fn dl_paints(t: testkit.Harness, colour: u32) -> u64 {
+    let n: u64 = 0
+    for p in t.w.slab.v.decl.paints { if p.mark.fill == theme.rgb(colour) { n += 1 } }
+    n
+}
+
+test "[SQL-13] in a query tab: comments from the keyboard and the palette, brackets light up, a bar under long lines" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_dl_editor", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_editor")
+        t.cmd('t')
+        t.type_text("select (1)")
+        assert dl_paints(t, theme.DISABLED) == 2
+        t.key(.Home)
+        assert dl_paints(t, theme.DISABLED) == 0
+        t.cmd('/')
+        assert dl_text(t) == "-- select (1)"
+        t.run_command("comment or uncomment")
+        assert dl_text(t) == "select (1)"
+        // It is saved like anything typed.
+        assert dl_tab(t).query.file == "query-1.sql"
+        let side_bar = app.body_id().child("side_bar")
+        assert t.w.rect_of(side_bar).is_none()
+        t.key(.End)
+        for n in 0..40 { t.type_text(" + column_$n") }
+        let bar = dl_rect(t, side_bar)
+        let area = dl_rect(t, app.editor_focus_id(t.active_tab()))
+        assert bar.y >= area.y + area.h - 1.0 && bar.w > 900.0
+        assert dl_tab(t).query.editor.left > 0
+        // The bar is dragged to the start, and the keyboard stays with the text.
+        t.send(.Down { x: bar.x + bar.w - 20.0, y: bar.y + 5.0 })
+        t.send(.Move { x: bar.x, y: bar.y + 5.0 })
+        assert dl_tab(t).query.editor.left == 0
+        t.send(.Up { x: bar.x, y: bar.y + 5.0 })
+        assert ui.Scene.focused(t.w) == app.editor_focus_id(t.active_tab()) && dl_tab(t).query.side_grab.is_none()
+        t.send(.Wheel { x: area.x + 300.0, y: area.y + 10.0, dy: 0.0, dx: 160.0, precise: true })
+        assert dl_tab(t).query.editor.left == 20
+        // With results under it the editor gives up the bar's height, not the results.
+        t.cmd('a')
+        t.type_text("select 1 as one, '${"x".repeat(200)}' as long")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert dl_rect(t, side_bar).y < dl_rect(t, app.body_id().child("split")).y
+        dl_drop("dbx_dl_editor")
+    }
+}
+
+/// The statements asked of the catalog since the log had `from` lines.
+priv fn dl_asked(t: testkit.Harness, from: u64) -> u64 {
+    let n: u64 = 0
+    for k in from..t.s.app.log.len() { if t.s.app.log[k].origin == "catalog" { n += 1 } }
+    n
+}
+
+priv fn dl_suggested(t: testkit.Harness) -> str {
+    let w = t.s.app.windows[t.window()]
+    let .Some(c) = w.suggest else { return "" }
+    if !app.shown_suggestion(w, w.tabs[w.active]) { return "" }
+    std.text.join([x.text.clone() for x in c.all], "|")
+}
+
+test "[SQL-09] typing reads what is missing: tables of a schema never opened, tables by name, columns of a table never opened" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_dl_lazy", """
+            create schema shop; create schema depot;
+            create table shop.item(id int, name text, colour text);
+            create table shop.invoice(id int, total numeric);
+            create table depot.crate(crate_id int, weight int);
+            create table bins(bin_id int, bin_name text);
+        """)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_lazy")
+        t.cmd('t')
+        let asked = t.s.app.log.len()
+        // Naming a schema reads that schema's tables, once.
+        t.type_text("select * from shop.")
+        assert dl_suggested(t) == "invoice|item" && dl_asked(t, asked) == 1
+        t.type_text("it")
+        assert dl_suggested(t) == "item" && dl_asked(t, asked) == 1
+        t.key(.Tab)
+        // The alias asks for that table's columns, once.
+        t.type_text(" i where i.")
+        assert dl_suggested(t) == "id|name|colour" && dl_asked(t, asked) == 2
+        t.type_text("co")
+        assert dl_suggested(t) == "colour" && dl_asked(t, asked) == 2
+        t.key(.Enter)
+        assert dl_text(t) == "select * from shop.item i where i.colour"
+        // A table by its own name, wherever it is; a longer start asks nothing more.
+        t.cmd('a')
+        t.type_text("select * from cr")
+        assert dl_suggested(t).starts_with("depot.crate") && dl_asked(t, asked) == 3
+        t.type_text("a")
+        assert dl_suggested(t) == "depot.crate" && dl_asked(t, asked) == 3
+        t.key(.Enter)
+        assert dl_text(t) == "select * from depot.crate"
+        // A bare table is the one the search path finds, and its columns come with the word.
+        t.cmd('a')
+        t.type_text("select * from bins where bi")
+        assert dl_suggested(t) == "bin_id|bin_name|public.bins" && dl_asked(t, asked) == 4
+        // A string, a comment and a name of nothing ask for nothing twice.
+        t.cmd('a')
+        t.type_text("select 'shop.")
+        assert dl_asked(t, asked) == 4
+        t.cmd('a')
+        t.type_text("with q as (select 1) select * from q where zz")
+        t.type_text("z")
+        assert dl_asked(t, asked) == 5
+        // Reading the catalog again forgets what was read this way.
+        testkit.exec("dbx_dl_lazy", "alter table shop.item add column height int")
+        t.cmd('r')
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.cmd('a')
+        t.type_text("select * from shop.item i where i.")
+        assert dl_suggested(t) == "id|name|colour|height"
+        // cmd-J reads too, by what is typed into it.
+        t.cmd('a')
+        t.type_text("select ")
+        t.cmd('j')
+        t.fill(app.completion_field_id(), "invo")
+        assert t.shows("shop.invoicetable")
+        t.key(.Enter)
+        assert dl_text(t) == "select shop.invoice"
+        dl_drop("dbx_dl_lazy")
+    }
+}
+
+test "[SQL-09] the arrows go through the names offered, and are the caret's again once the list is gone" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_dl_arrows", "create table t(ca int, cb int, cc int, cd int, ce int, cf int, cg int, ch int)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_arrows")
+        t.cmd('t')
+        t.type_text("select 1;")
+        t.key(.Enter)
+        t.type_text("select * from t where t.")
+        assert dl_suggested(t) == "ca|cb|cc|cd|ce|cf|cg|ch"
+        let list = ui.key("win").child("all").child("suggest").child("list")
+        assert t.w.rect_of(list.child("s5")).is_some() && t.w.rect_of(list.child("s6")).is_none()
+        for _ in 0..6 { t.key(.Down) }
+        assert t.w.rect_of(list.child("s6")).is_some() && t.w.rect_of(list.child("s0")).is_none()
+        t.key(.Up)
+        t.key(.Enter)
+        assert dl_text(t) == "select 1;\nselect * from t where t.cf"
+        // Around the end, and Tab the same.
+        t.type_text(" and t.")
+        t.key(.Up)
+        t.key(.Tab)
+        assert dl_text(t) == "select 1;\nselect * from t where t.cf and t.ch"
+        // With the list away the keys are the editor's.
+        t.type_text(" or t.")
+        t.key(.Escape)
+        assert dl_suggested(t) == ""
+        t.key(.Up)
+        assert dl_tab(t).query.editor.caret() == 9
+        t.key(.Down)
+        t.key(.End)
+        t.key(.Enter)
+        assert dl_text(t).ends_with(" or t.\n")
+        // Shift and the arrow select, and cmd-Return runs, with the list there.
+        t.key(.Backspace)
+        assert dl_suggested(t) != ""
+        t.key(.Up, ui.Mods { shift: true })
+        assert dl_tab(t).query.editor.has_selection() && dl_suggested(t) == ""
+        dl_drop("dbx_dl_arrows")
+    }
+}
+
+/// The row of a database in the connection's menu, once that is open.
+priv fn dl_database(t: testkit.Harness, name: str) -> ui.Id {
+    let all = t.s.app.windows[t.window()].databases
+    for n in 0..all.len() { if all[n] == name { return app.menu_id().child("db$n") } }
+    let _ = dbg("database not listed")
+    assert false
+    app.menu_id()
+}
+
+priv fn dl_connection() -> ui.Id { testkit.root().child("title").child("connection") }
+
+test "[CONN-09] the connection's menu lists the server's databases, and choosing one switches to it" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_0a_one", "create table first_one(id int primary key, name text); insert into first_one values (1, 'a')")
+        dl_seed("dbx_0a_two", "create table second_one(id int primary key)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_0a_one")
+        t.click_schema("public")
+        // Nothing about databases was asked before the menu was opened.
+        assert !t.s.app.log.any({ e => e.sql.contains("datallowconn") })
+        t.click(dl_connection())
+        assert t.shows("dbx_0a_one") && t.shows("dbx_0a_two") && !t.shows("template1")
+        t.click(dl_database(t, "dbx_0a_two").child("here").child("go"))
+        assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[0].profile.dbname == "dbx_0a_two"
+        t.click_schema("public")
+        assert t.shows("second_one") && !t.shows("first_one")
+        // And back, from the palette.
+        t.run_command("switch to database dbx_0a_one")
+        t.click_schema("public")
+        assert t.shows("first_one") && t.s.app.windows.len() == 1
+        // Staged changes and an open transaction stop it, as they do for another connection.
+        t.click_table("first_one")
+        t.edit_cell(0, 1, "b")
+        t.key(.Enter)
+        t.click(dl_connection())
+        t.click(dl_database(t, "dbx_0a_two").child("here").child("go"))
+        assert t.s.app.windows[0].profile.dbname == "dbx_0a_one" && t.shows("Apply or discard the staged changes")
+        assert t.s.app.windows[0].unsaved() == 1
+        t.run_command("discard staged")
+        t.click(testkit.sheet().child("actions").child("discard"))
+        t.run_command("begin transaction")
+        t.click(dl_connection())
+        t.click(dl_database(t, "dbx_0a_two").child("here").child("go"))
+        assert t.s.app.windows[0].profile.dbname == "dbx_0a_one" && t.shows("Commit or roll back the open transaction first")
+        t.run_command("rollback")
+        t.click(dl_connection())
+        t.click(dl_database(t, "dbx_0a_two").child("here").child("go"))
+        assert t.s.app.windows[0].profile.dbname == "dbx_0a_two" && t.s.app.windows[0].tabs.is_empty()
+        dl_drop("dbx_0a_one")
+        dl_drop("dbx_0a_two")
+    }
+}
+
+test "[CONN-09] statements that may hold a transaction are asked about, and agreeing goes on to the other database" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_0b_one", "")
+        dl_seed("dbx_0b_two", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_0b_one")
+        t.click(dl_connection())
+        t.key(.Escape)
+        t.cmd('t')
+        t.type_text("begin; select pg_sleep(8); select 1")
+        t.hold = true
+        t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        assert t.s.app.ctx.may_hold_tx(t.s.app.windows[0])
+        t.click(dl_connection())
+        t.click(dl_database(t, "dbx_0b_two").child("here").child("go"))
+        assert t.shows("Disconnect while these statements run?")
+        // Keeping them forgets the other database: leaving later is only leaving.
+        t.key(.Escape)
+        t.run_command("disconnect")
+        assert t.s.app.windows[0].next_database.is_empty()
+        t.key(.Escape)
+        t.run_command("switch to database dbx_0b_two")
+        t.click(testkit.sheet().child("actions").child("discard"))
+        t.hold = false
+        t.pump()
+        assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[0].profile.dbname == "dbx_0b_two"
+        dl_drop("dbx_0b_one")
+        dl_drop("dbx_0b_two")
+    }
+}
+
+test "[CONN-09] another database, and a saved connection, open in a window of their own; a restart finds the password" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_0c_one", "")
+        dl_seed("dbx_0c_two", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        t.fill(t.form("name"), "Home")
+        t.fill(t.form("host"), testkit.HOST)
+        t.fill(t.form("port"), "${testkit.PORT}")
+        t.fill(t.form("user"), "postgres")
+        t.fill(t.form("password"), testkit.PASSWORD)
+        t.fill(t.form("dbname"), "dbx_0c_one")
+        t.click(t.form("actions").child("save"))
+        t.click(t.form("actions").child("connect"))
+        assert t.s.app.windows[0].conn is .Connected
+        t.run_command("begin transaction")
+        t.click(dl_connection())
+        t.click(dl_database(t, "dbx_0c_two").child("open"))
+        // This window and its transaction are as they were.
+        assert t.s.app.windows.len() == 2 && t.s.app.windows[0].profile.dbname == "dbx_0c_one" && t.s.app.windows[0].in_transaction()
+        assert t.s.app.windows[1].conn is .Connected && t.s.app.windows[1].profile.dbname == "dbx_0c_two" && t.s.app.windows[1].profile.name == "Home"
+        t.click(dl_connection())
+        t.click(app.menu_id().child("open0"))
+        assert t.s.app.windows.len() == 3 && t.s.app.windows[2].conn is .Connected && t.s.app.windows[2].profile.dbname == "dbx_0c_one"
+        t.close()
+        let keychain: Map<str, str> = []
+        let _ = keychain.insert("postgres@127.0.0.1:54329/dbx_0c_one", testkit.PASSWORD.clone())
+        let again = testkit.restart(root, move keychain)
+        defer again.close()
+        assert again.s.app.windows.len() == 3
+        for w in again.s.app.windows { assert w.conn is .Connected }
+        assert again.s.app.windows[1].profile.dbname == "dbx_0c_two"
+        dl_drop("dbx_0c_one")
+        dl_drop("dbx_0c_two")
+    }
+}
+
+/// Column `col` of the rows shown, top to bottom.
+priv fn dl_column(t: testkit.Harness, col: u64) -> str {
+    let tab = dl_tab(t)
+    let rows = if tab.kind is .Table { tab.table.data.rows.len() } else { tab.query.data.rows.len() }
+    let out: Vec<str> = []
+    for r in 0..rows {
+        let v = if tab.kind is .Table { tab.table.data.value(r, col) } else { tab.query.data.value(r, col) }
+        out.push(v ?? "-")
+    }
+    std.text.join(out, ",")
+}
+
+/// Clicks the header of a column. Two in one place would be a double click.
+priv fn dl_header(mut t: testkit.Harness, col: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(0, col)
+    t.click_at(900.0, 760.0)
+    t.click_at(x, y - grid.HEADER_H)
+}
+
+priv fn dl_run(mut t: testkit.Harness, sql: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(app.editor_focus_id(t.active_tab()))
+    t.cmd('a')
+    t.type_text(sql)
+    t.key(.Escape)
+    t.key(.Enter, ui.Mods { cmd: true })
+}
+
+test "[SQL-14] a header sorts the rows a query returned, by value and without asking the server" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        dl_seed("dbx_dl_sort", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_sort")
+        t.cmd('t')
+        dl_run(mut t, "select * from (values (10::numeric, 'pear'), (9, 'Apple'), (null, 'fig'), (-2.50, 'apple'), (9.0, null)) v(n, name)")
+        let asked = t.s.app.log.len()
+        dl_header(mut t, 0)
+        assert dl_column(t, 0) == "-2.50,9,9.0,10,-"
+        dl_header(mut t, 0)
+        assert dl_column(t, 0) == "-,10,9,9.0,-2.50"
+        dl_header(mut t, 0)
+        assert dl_column(t, 0) == "10,9,-,-2.50,9.0"
+        // Text whatever its case; shift adds a column.
+        dl_header(mut t, 1)
+        assert dl_column(t, 1) == "Apple,apple,fig,pear,-"
+        assert t.shows("name ▲")
+        // What is copied is what is seen, and the chosen row stays chosen.
+        let (x, y) = t.cell(1, 0)
+        t.click_at(x, y)
+        t.cmd('c')
+        assert t.clipboard == "n\tname\n-2.50\tapple"
+        dl_header(mut t, 1)
+        assert dl_column(t, 1) == "-,pear,fig,apple,Apple"
+        t.click_at(t.cell(3, 0).0, t.cell(3, 0).1)
+        t.cmd('c')
+        assert t.clipboard == "n\tname\n-2.50\tapple"
+        // The header's own menu, and a new run starts in the order it came.
+        t.press_with(t.cell(0, 0).0, t.cell(0, 0).1 - grid.HEADER_H, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("down"))
+        assert dl_column(t, 0) == "-,10,9,9.0,-2.50"
+        assert t.s.app.log.len() == asked
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert dl_column(t, 0) == "10,9,-,-2.50,9.0"
+        dl_drop("dbx_dl_sort")
+    }
+}
+
+test "[SQL-14] cmd-F in the results keeps the rows that contain a text" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_dl_rows", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_rows")
+        t.cmd('t')
+        dl_run(mut t, "select n, 'Row ' || n as name, null as nothing from generate_series(1, 1200) n")
+        let asked = t.s.app.log.len()
+        t.click_at(t.cell(0, 0).0, t.cell(0, 0).1)
+        t.cmd('f')
+        let field = app.result_find_id(dl_tab(t).query)
+        assert ui.Scene.focused(t.w) == field && dl_tab(t).query.find.is_none()
+        t.type_text("row 99")
+        assert dl_column(t, 0) == "99,990,991,992,993,994,995,996,997,998,999" && t.shows("11 of 1,000 rows match")
+        // Sorting is of what is left. Return goes to the rows, Escape brings all back.
+        dl_header(mut t, 0)
+        dl_header(mut t, 0)
+        assert dl_column(t, 0).starts_with("999,998")
+        t.click(field)
+        t.key(.Enter)
+        assert ui.Scene.focused(t.w) == t.grid_id()
+        t.cmd('f')
+        t.key(.Escape)
+        assert dl_tab(t).query.data.rows.len() == 1000 && dl_column(t, 0).starts_with("1000,999") && t.shows("only these rows are sorted")
+        t.cmd('f')
+        t.type_text("no such row")
+        assert dl_tab(t).query.data.rows.is_empty() && t.shows("0 of 1,000 rows match") && t.shows("No rows")
+        // Nothing can be copied from rows that are not there; the button shows them again.
+        t.clipboard = "kept"
+        t.key(.Enter)
+        t.cmd('c')
+        assert t.clipboard == "kept"
+        t.click(app.body_id().child("head").child("every"))
+        assert dl_tab(t).query.data.rows.len() == 1000
+        assert t.s.app.log.len() == asked
+        // In the editor cmd-F is still the editor's.
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.cmd('f')
+        assert dl_tab(t).query.find.is_some()
+        dl_drop("dbx_dl_rows")
+    }
+}
+
+test "[SQL-14] cells whose bytes are not text are refused by the row they are in, wherever that is shown" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_drop("dbx_dl_bytes")
+        testkit.exec("postgres", "create database dbx_dl_bytes encoding 'SQL_ASCII' locale 'C' template template0")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_bytes")
+        t.cmd('t')
+        dl_run(mut t, "select * from (values (2, convert_from('\\xff', 'SQL_ASCII')), (1, 'plain')) v(n, x)")
+        assert dl_tab(t).query.results[0].invalid.len() == 1
+        dl_header(mut t, 0)
+        assert dl_column(t, 0) == "1,2"
+        t.click_at(t.cell(0, 1).0, t.cell(0, 1).1)
+        t.cmd('c')
+        assert t.clipboard == "n\tx\n1\tplain"
+        t.click_at(t.cell(1, 1).0, t.cell(1, 1).1)
+        t.cmd('c')
+        assert t.clipboard == "n\tx\n1\tplain" && t.shows("Not copied")
+        dl_drop("dbx_dl_bytes")
+    }
+}
+
+test "[SQL-14] numbers are compared by value, however long, and NaN is last" {
+    let up: Vec<(str, str)> = [("2", "10"), ("-10", "-2"), ("-1", "0"), ("1.5", "1.50001"), ("9007199254740992", "9007199254740993"), ("1e3", "1e20"), ("99", "1e3"), ("Infinity", "NaN"), ("-Infinity", "-5"), ("0.09", "0.1")]
+    for (a, b) in up { assert app.compare_numbers(a, b) == .Less && app.compare_numbers(b, a) == .Greater }
+    let same: Vec<(str, str)> = [("1", "1.00"), ("-0", "0"), ("007", "7"), ("NaN", "NaN")]
+    for (a, b) in same { assert app.compare_numbers(a, b) == .Equal }
+}
+
+/// Presses the arrow at the right end of a cell.
+priv fn dl_arrow(mut t: testkit.Harness, row: u64, col: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(row, col)
+    let w = dl_tab(t).grid.width(dl_tab(t).table.data, col)
+    t.click_at(x + w / 2.0 - 8.0, y)
+}
+
+test "[EDIT-11] cmd-V puts a single value in the selected cell, and rows still become new rows" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_dl_paste", "create table t(id int primary key, a text, b text, g int generated always as (id * 2) stored); insert into t(id, a, b) values (1, 'one', 'x'), (2, 'two', 'y'), (3, E'two\\nlines', 'z'); create table empty(a text primary key)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_paste")
+        t.click_schema("public")
+        t.click_table("t")
+        t.click_at(t.cell(0, 1).0, t.cell(0, 1).1)
+        t.clipboard = "pasted\n"
+        t.cmd('v')
+        assert dl_column(t, 1).starts_with("pasted,two,") && dl_tab(t).table.staged.count() == 1 && dl_tab(t).table.staged.inserts.is_empty()
+        // A block takes it in every cell, as one step to take back.
+        t.key(.Right)
+        t.key(.Left)
+        t.key(.Right, ui.Mods { shift: true })
+        t.key(.Down, ui.Mods { shift: true })
+        t.clipboard = "all"
+        t.cmd('v')
+        assert dl_column(t, 1).starts_with("all,all,") && dl_column(t, 2) == "all,all,z"
+        t.cmd('z')
+        assert dl_column(t, 1).starts_with("pasted,two,") && dl_column(t, 2) == "x,y,z"
+        // One value copied here is one value, with its line ends and tabs.
+        t.click_at(t.cell(2, 1).0, t.cell(2, 1).1)
+        t.key(.Right)
+        t.key(.Left)
+        t.cmd('c')
+        assert t.clipboard == "two\nlines"
+        t.key(.Up)
+        t.cmd('v')
+        assert dl_column(t, 1) == "pasted,two\nlines,two\nlines" && dl_tab(t).table.staged.inserts.is_empty()
+        // A column the database fills in says why not.
+        t.click_at(t.cell(0, 3).0, t.cell(0, 3).1)
+        t.clipboard = "7"
+        t.cmd('v')
+        assert t.shows("generated by the database")
+        // Rows are rows.
+        t.clipboard = "id\ta\n9\tnine"
+        t.cmd('v')
+        assert dl_tab(t).table.staged.inserts.len() == 1
+        t.run_command("discard staged")
+        t.click(testkit.sheet().child("actions").child("discard"))
+        t.click_at(t.cell(0, 1).0, t.cell(0, 1).1)
+        t.clipboard = "kept"
+        t.cmd('v')
+        t.cmd('s')
+        t.cmd('s')
+        assert testkit.query("dbx_dl_paste", "select a from t where id = 1").rows[0][0] == .Some("kept")
+        // With no cell to put it in, one value is not taken for a row.
+        t.click_table("empty")
+        t.click(t.grid_id())
+        t.cmd('v')
+        assert dl_tab(t).table.staged.is_empty() && t.shows("Nothing to paste")
+        dl_drop("dbx_dl_paste")
+    }
+}
+
+test "[DATA-09] an arrow in a foreign key's cells goes to the row, and asks which when there are several" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_dl_arrow", """
+            create table person(id int primary key, name text); insert into person values (1, 'ann'), (2, 'bea');
+            create table team(id int primary key, title text); insert into team values (1, 'red'), (2, 'blue');
+            create table seat(id int primary key, person int references person, both_of int references person references team);
+            insert into seat values (1, 2, 2), (2, null, 1);
+        """)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_arrow")
+        t.click_schema("public")
+        t.click_table("seat")
+        // One in each cell that has a value, and none in the others.
+        assert t.w.rect_of(t.grid_id().child("body").child("main").child("cells").index(0).child("go1")).is_some()
+        assert t.w.rect_of(t.grid_id().child("body").child("main").child("cells").index(1).child("go1")).is_none()
+        dl_arrow(mut t, 0, 1)
+        assert dl_tab(t).title == "public.person" && dl_column(t, 1) == "bea" && ui.Scene.focused(t.w) == t.grid_id()
+        t.chord('[')
+        // Beside the arrow a click selects as anywhere else, and a NULL has nothing to follow.
+        t.click_at(t.cell(0, 1).0 - 10.0, t.cell(0, 1).1)
+        assert dl_tab(t).title == "public.seat" && dl_tab(t).grid.cursor.col == 1
+        dl_arrow(mut t, 1, 1)
+        assert dl_tab(t).title == "public.seat" && dl_tab(t).grid.cursor.row == 1
+        // Two keys from one column: the user says which.
+        dl_arrow(mut t, 0, 2)
+        assert dl_tab(t).title == "public.seat" && t.shows("Go to the row in person") && t.shows("Go to the row in team")
+        t.click(testkit.context("follow1"))
+        assert dl_tab(t).title == "public.team" && dl_column(t, 1) == "blue"
+        t.chord('[')
+        t.chord('[')
+        assert dl_tab(t).title == "public.seat"
+        // The same from the keyboard.
+        t.cmd('b')
+        t.key(.Down)
+        t.key(.Up)
+        t.key(.Enter)
+        assert dl_tab(t).title == "public.person"
+        dl_drop("dbx_dl_arrow")
+    }
+}
+
+test "[DATA-11] the status bar counts the rows selected, of a table and of a result" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_dl_count", "create table t(id int primary key); insert into t select generate_series(1, 5)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_count")
+        t.click_schema("public")
+        t.click_table("t")
+        t.click_at(t.cell(1, 0).0, t.cell(1, 0).1)
+        assert !t.shows("rows selected")
+        t.key(.Down, ui.Mods { shift: true })
+        t.key(.Down, ui.Mods { shift: true })
+        assert t.shows("3 rows selected")
+        t.cmd('a')
+        assert t.shows("5 rows selected")
+        t.cmd('t')
+        assert !t.shows("rows selected")
+        dl_run(mut t, "select generate_series(1, 2000)")
+        t.click_at(t.cell(1, 0).0, t.cell(1, 0).1)
+        t.cmd('a')
+        assert t.shows("1,000 rows selected")
+        dl_drop("dbx_dl_count")
+    }
+}
+
+test "[WIN-07] cmd-1 to cmd-8 go to that tab, cmd-9 to the last, and to none that is not there" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_dl_tabs", "create table a(id int primary key); create table b(id int primary key); create table c(id int primary key)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dl_tabs")
+        t.click_schema("public")
+        t.click_table("a")
+        t.click_table("b")
+        t.click_table("c")
+        t.cmd('1')
+        assert dl_tab(t).title == "public.a" && ui.Scene.focused(t.w) == t.grid_id()
+        t.cmd('2')
+        assert dl_tab(t).title == "public.b"
+        t.cmd('7')
+        assert dl_tab(t).title == "public.b"
+        t.cmd('9')
+        assert dl_tab(t).title == "public.c"
+        // From inside the editor too, where nothing is typed by it.
+        t.cmd('t')
+        t.type_text("select 1")
+        t.cmd('1')
+        assert dl_tab(t).title == "public.a"
+        t.cmd('9')
+        assert dl_text(t) == "select 1"
+        // Not under something open over the page.
+        t.cmd('p')
+        t.cmd('1')
+        assert dl_text(t) == "select 1"
+        dl_drop("dbx_dl_tabs")
+    }
+}

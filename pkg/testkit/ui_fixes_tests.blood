@@ -141,7 +141,7 @@ test "[DATA-07] cmd-C and cmd-V duplicate rows as new ones without their generat
         ux_click_cell(mut t, 0, 2)
         t.cmd('v')
         assert t.s.app.windows[0].tabs[0].table.staged.inserts.len() == 1
-        t.clipboard = "just some words"
+        t.clipboard = "just some\nwords"
         ux_click_cell(mut t, 0, 2)
         t.cmd('v')
         assert t.s.app.windows[0].tabs[0].table.staged.inserts.len() == 1 && t.shows("Nothing to paste")

@@ -418,23 +418,42 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     app.find_bar(tab, t.query, l, mut v)
     // The editor takes the top part; with no results yet it takes everything.
     let editor_h: ui.Sizing = if t.query.data.columns.is_empty() { .Fill } else { .Fixed(std.f32.min(v.vp().h * t.query.split, app.editor_room(w, v.vp().h))) }
-    v.row("editor_area", ui.Box { h: editor_h, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+    // The room for text, without the bar beside it, which may be there or not.
+    let area = v.vp().w - if w.side_hidden { 0.0 } else { app.side_width(w) + 1.0 } - if w.show_record { RECORD_W + 1.0 } else { 0.0 }
+    let cols = editor.cols_in(t.query.editor, area - grid.BAR_W, mut v)
+    let wide = t.query.editor.columns() > cols
+    // The bar under it takes the foot's place, and a little of the text's.
+    let foot: f32 = if wide { 0.0 } else { 6.0 }
+    let area_h: ui.Sizing = if editor_h is .Fixed { pt } && wide { .Fixed(pt - grid.BAR_W) } else { editor_h }
+    v.row("editor_area", ui.Box { h: area_h, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: foot, specified: true } }) { mut v =>
         editor.gutter_rule(t.query.editor, mut v)
         v.scope("e$tab", { move m: editor.Msg => app.Act.Editor { tab, msg: m } }) { mut c =>
             editor.draw(t.query.editor, t.query.spans.view_of(), mut c, t.query.run_block())
         }
-        let rows = if editor_h is .Fixed { pt } { ((pt - 12.0) / editor.LINE_H).to_u64() } else { t.query.editor.rows }
+        let rows = if area_h is .Fixed { pt } { ((pt - 6.0 - foot) / editor.LINE_H).to_u64() } else { t.query.editor.rows }
         app.editor_scrollbar(mut v, tab, t.query.editor, t.query.bar_grab, rows)
     }
     // A text cursor over the editor.
     let shape = w.pointer
     v.on_input({ move e => text_pointer(e, shape) })
+    if wide { app.editor_side_bar(mut v, tab, t.query.editor, t.query.side_grab, cols, area) }
     let failed = t.query.message.starts_with("ERROR") || t.query.message.starts_with("UNKNOWN")
     if t.query.data.columns.is_empty() { app.rule_h(mut v, "results_rule", l) }
     else { split_handle(t.query, shape, l, mut v) }
     v.row("head", ui.Box { h: .Hug, min_h: 34.0, gap: 8.0, align: .Center, style: if failed { l.alarm } else { l.chrome }, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
         if failed { theme.icon(mut v, "icon", .CircleAlert, theme.ACCENT_TEXT, 14.0) }
         v.row("message", ui.Box { h: .Hug }) { mut v => v.text("t", if t.query.message.is_empty() { "Results appear here" } else { t.query.message.clone() }, if failed { l.text } else { l.note }) }
+        if t.query.data.searched && !app.is_plan(t.query) {
+            let note = t.query.shown_note()
+            if !note.is_empty() { v.text("shown", note, l.soft) }
+            let finding = !t.query.row_find.is_empty()
+            v.field("rows${t.query.job}_${t.query.shown}", "Filter these rows", t.query.row_find, ui.FieldSpec { w: .Fixed(170.0), h: .Fixed(24.0), style: l.field }, { move x => app.Act.FindRowsText { text: x } })
+            v.describe_label("Filter these rows")
+            v.on_key(.Escape, ui.Mods {}, .FindRowsClose { clear: true })
+            v.on_key(.Enter, ui.Mods {}, .FindRowsClose { clear: false })
+            v.on_key(.Down, ui.Mods {}, .FindRowsClose { clear: false })
+            if finding { app.icon_button(mut v, "every", .X, "Show every row", theme.MUTED, l.ghost, .FindRowsClose { clear: true }, 22.0, 13.0) }
+        }
         if app.is_plan(t.query) { app.labelled(mut v, "copy_plan", .Copy, "Copy plan", theme.SECONDARY, l.ghost, .CopyPlan) }
         if !t.query.data.columns.is_empty() { app.labelled(mut v, "export", .Download, "Export", theme.SECONDARY, l.ghost, .ExportDialog) }
     }

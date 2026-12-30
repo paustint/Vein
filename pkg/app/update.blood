@@ -246,7 +246,11 @@ priv fn schemas_arrived(mut x: app.Ctx, mut w: app.Win, move schemas: Vec<model.
 
 priv fn remember_columns(mut w: app.Win, i: u64, meta: model.TableMeta) {
     let rel = w.tabs[i].table.rel
-    let entry = model.TableColumns { schema: rel.schema.clone(), name: rel.name.clone(), columns: [c.name.clone() for c in meta.columns] }
+    w.sidebar.asked.push(app.lookup_key(.Columns { schema: rel.schema.clone(), name: rel.name.clone() }))
+    keep_columns(mut w, model.TableColumns { schema: rel.schema.clone(), name: rel.name.clone(), columns: [c.name.clone() for c in meta.columns] })
+}
+
+priv fn keep_columns(mut w: app.Win, move entry: model.TableColumns) {
     for k in 0..w.sidebar.columns.len() {
         if w.sidebar.columns[k].schema == entry.schema && w.sidebar.columns[k].name == entry.name {
             w.sidebar.columns[k] = move entry
@@ -256,10 +260,68 @@ priv fn remember_columns(mut w: app.Win, i: u64, meta: model.TableMeta) {
     w.sidebar.columns.push(move entry)
 }
 
+/// Asks for what typing in tab `t` needs and has not been read. `typed` is what the names
+/// are to start with.
+priv fn look_up(mut x: app.Ctx, mut w: app.Win, t: u64, typed: str, anywhere: bool) {
+    if !(w.conn is .Connected) || w.meta_down { return }
+    let wanted = app.lookups(w.sidebar, w.tabs[t].query.editor.text_lf(), w.tabs[t].query.editor.caret(), typed, anywhere)
+    while !wanted.is_empty() {
+        let .Ok(one) = try wanted.remove(0) else { break }
+        // One search at a time: its answer may do for what was typed meanwhile.
+        if one is .Tables { .. } && x.pending.any({ p => p.win == w.id && p.purpose is .TypedTables { .. } }) { continue }
+        w.sidebar.asked.push(app.lookup_key(one))
+        let _ = match move one {
+            .Schema { oid, name } => app.catalog(mut x, w, model.RELATIONS_SQL, [.Some(move oid)], .TypedSchema { name: move name })
+            .Tables { term } => app.catalog(mut x, w, model.SEARCH_SQL, model.prefix_params(term), .TypedTables { term: term.clone() })
+            .Columns { schema, name } => app.catalog(mut x, w, model.COLUMN_NAMES_SQL, [.Some(move name), .Some(move schema)], .TypedColumns)
+        }
+    }
+}
+
+/// Keeps tables read for a name being typed.
+priv fn keep_found(mut w: app.Win, move found: Vec<model.Relation>) {
+    for r in found {
+        if !w.sidebar.found.any({ f => f.name == r.name && f.schema == r.schema }) { w.sidebar.found.push(app.copy_relation(r)) }
+    }
+}
+
+/// Offers names again now that more are known, if nothing has moved since they were asked
+/// for, with the same one chosen.
+priv fn offer_again(mut x: app.Ctx, mut w: app.Win) {
+    if w.completion is .Some(c) {
+        let .Some(t) = w.find_tab(c.tab) else { return }
+        if w.tabs[t].query.editor.revision() != c.revision { return }
+        let found = app.found_completions(c)
+        let chosen = if c.cursor > 0 && c.cursor < found.len() { c.all[found[c.cursor]].text.clone() } else { "" }
+        let find = c.find.clone()
+        let .Some(next) = take_completion(mut w) else { return }
+        next.all = app.completions(w.sidebar, w.tabs[t].query.editor.text_lf(), next.caret).2
+        next.cursor = 0
+        let again = app.found_completions(next)
+        for n in 0..again.len() { if !chosen.is_empty() && next.all[again[n]].text == chosen { next.cursor = n } }
+        w.completion = .Some(move next)
+        look_up(mut x, mut w, t, find, true)
+        return
+    }
+    let .Some(at) = w.typed_at else { return }
+    let .Some(t) = w.find_tab(at.0) else { return }
+    if w.active != t || w.tabs[t].query.editor.revision() != at.1 || w.tabs[t].query.editor.caret() != at.2 { return }
+    let chosen = ""
+    if w.suggest is .Some(c) { if c.cursor > 0 && c.cursor < c.all.len() { chosen = c.all[c.cursor].text.clone() } }
+    suggest(mut x, mut w, t)
+    let .Some(c) = std.mem.replace(mut w.suggest, .None) else { return }
+    let c = move c
+    for n in 0..c.all.len() { if !chosen.is_empty() && c.all[n].text == chosen { c.cursor = n } }
+    w.suggest = .Some(move c)
+}
+
 pub fn refresh_catalog(mut x: app.Ctx, mut w: app.Win) {
     if !(w.conn is .Connected) && !(w.conn is .Connecting) { return }
     w.sidebar.loading = true
     w.catalog_changed = false
+    // What was read for names being typed may have changed too.
+    w.sidebar.found = []
+    w.sidebar.asked = []
     let _ = app.catalog(mut x, w, model.SCHEMAS_SQL, [], .Schemas)
     for i in 0..w.sidebar.open.len() { load_schema(mut x, mut w, i) }
     for n in 0..w.sidebar.objects.len() { load_objects(mut x, w, w.sidebar.objects[n].schema, w.sidebar.objects[n].kind) }
@@ -334,6 +396,7 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
         return
     }
     let other = next.account() != w.profile.account()
+    if next.host != w.profile.host || next.port != w.profile.port || next.user != w.profile.user { w.databases = [] }
     // The same address under another name or environment may be another server.
     let relabelled = !other && (next.name != w.profile.name || next.env != w.profile.env || next.extra_text() != w.profile.extra_text())
     // Staged rows and open tables belong to the database they were read from.
@@ -539,6 +602,20 @@ priv fn give_up(mut x: app.Ctx, mut w: app.Win) {
     w.conn_error = "Disconnected. The statement may still be running on the server, and finish there"
 }
 
+/// Asks for the databases to list. Not on connect: only when they are to be seen.
+priv fn read_databases(mut x: app.Ctx, w: app.Win) {
+    if w.conn is .Connected && !w.meta_down { let _ = app.catalog(mut x, w, model.DATABASES_SQL, [], .Databases) }
+}
+
+/// Connects window `i` to another database of its server. Staged changes stop it.
+priv fn switch_database(mut s: app.App, i: u64, name: str) {
+    let before = s.windows[i].profile.dbname.clone()
+    let form = s.windows[i].form_for(name)
+    let kept = std.mem.replace(mut s.windows[i].form, move form)
+    connect(mut s.ctx, mut s.windows[i])
+    if s.windows[i].profile.dbname == before { s.windows[i].form = move kept } else { s.windows[i].form_no += 1 }
+}
+
 priv fn cancel(mut x: app.Ctx, mut w: app.Win) {
     // A statement of an apply can be stopped (it may be waiting on a lock), which
     // rolls the whole apply back. The commit and the rollback are left to finish.
@@ -611,6 +688,23 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             w.sidebar.search_job = 0
             if message.is_empty() && !results.is_empty() { w.sidebar.matches = model.parse_search(results[0]) }
             else { w.status = move message }
+        }
+        .Databases => { if message.is_empty() && !results.is_empty() { w.databases = [model.cell(row, 0) for row in results[0].rows] } else { w.status = move message } }
+        // Nothing is said of a failure: the names are only not offered.
+        .TypedSchema { name } => {
+            if message.is_empty() && !results.is_empty() { keep_found(mut w, model.parse_relations(results[0], name)) }
+            offer_again(mut x, mut w)
+        }
+        .TypedTables { term } => {
+            if message.is_empty() && !results.is_empty() {
+                if results[0].rows.len() < model.SEARCH_MAX { w.sidebar.asked.push("all of $term") }
+                keep_found(mut w, model.parse_search(results[0]))
+            }
+            offer_again(mut x, mut w)
+        }
+        .TypedColumns => {
+            if message.is_empty() && !results.is_empty() { if model.parse_column_names(results[0]) is .Some(c) { keep_columns(mut w, move c) } }
+            offer_again(mut x, mut w)
         }
         .Columns { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
@@ -771,7 +865,10 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         }
         .ForeignKeys { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
-            if message.is_empty() && !results.is_empty() { w.tabs[i].table.fks = model.parse_foreign_keys(results[0]) }
+            if message.is_empty() && !results.is_empty() {
+                w.tabs[i].table.fks = model.parse_foreign_keys(results[0])
+                w.tabs[i].table.refresh()
+            }
         }
         .Structure { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
@@ -924,9 +1021,9 @@ priv fn row_do(mut s: app.App, i: u64, tab: u64, row: u64, col: Option<u64>, pag
             }
             table_act(mut s.ctx, mut s.windows[i], .FilterByCell { exclude: what == .Exclude })
         }
-        .Follow => {
+        .Follow { nth } => {
             s.windows[i].tabs[t].grid.cursor = grid.CellRef { row, col: c }
-            table_act(mut s.ctx, mut s.windows[i], .FollowKey)
+            table_act(mut s.ctx, mut s.windows[i], .FollowNth { nth })
             s.windows[i].tabs[t].grid.cursor = cursor
         }
         .Duplicate => { if s.windows[i].apply.is_none() { add_and_show(mut s.windows[i].tabs[t], .Some(row)) } }
@@ -966,6 +1063,9 @@ priv fn show_context(mut s: app.App, i: u64, of: app.MenuOf, mut cmds: ui.Cmds<a
             }
         }
         .Table => { if at is .Some(t) && w.tabs[t].kind is .Table { target = .Some(.Relation { rel: app.copy_relation(w.tabs[t].table.rel) }) } }
+        .Keys => {
+            if at is .Some(t) && w.tabs[t].kind is .Table { target = .Some(.Keys { tab: w.tabs[t].id, row: w.tabs[t].grid.cursor.row, col: w.tabs[t].grid.cursor.col, page: w.tabs[t].table.loaded }) }
+        }
         .Schema => {
             let name = ""
             let rows = app.listed_schemas(s, i)
@@ -1217,6 +1317,7 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                     }
                     warn_blank_copy(mut w.tabs[i], selection, text)
                     w.status = copied_note(selection)
+                    x.copied_value = one_value(selection, text)
                     x.outbox.push(app.Effect.Copy { text })
                 }
             }
@@ -1244,7 +1345,8 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                 if is_table { app.delete_rows(mut w.tabs[i].table, rows) }
             }
             .SortRequested { col, additive } => {
-                if is_table && w.apply.is_none() { app.cycle_sort(mut x, mut w, i, col, additive) }
+                if !is_table { w.tabs[i].query.sort_rows(col, additive) }
+                else if w.apply.is_none() { app.cycle_sort(mut x, mut w, i, col, additive) }
             }
             .NearEnd { .. } => {}
             .PasteRequested => {
@@ -1255,6 +1357,21 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                     w.tabs[i].table.notice = w.tabs[i].table.data.read_only.clone() ?? "Wait for the table to load"
                 }
             }
+            .FollowRequested { row, col, x: px, y: py } => {
+                if !is_table { continue }
+                w.tabs[i].grid.cursor = grid.CellRef { row, col }
+                w.tabs[i].grid.anchor = grid.CellRef { row, col }
+                w.tabs[i].grid.kind = .Rows
+                w.tabs[i].grid.cleared = false
+                if app.keys_of(w.tabs[i].table, col).len() > 1 {
+                    app.open_context(mut w, .Keys { tab, row, col, page: w.tabs[i].table.loaded }, px, py)
+                    cmds.focus(app.context_id())
+                } else {
+                    table_act(mut x, mut w, .FollowKey)
+                    if w.active != i { focus_active(w, mut cmds) }
+                }
+            }
+            .FindRequested => { if !is_table { cmds.focus(app.result_find_id(w.tabs[i].query)) } }
             .UndoRequested => { if is_table { app.undo(mut w.tabs[i].table) } }
             .Cursor { shape } => {
                 w.pointer = shape
@@ -1287,7 +1404,26 @@ priv fn show_new_rows(mut t: app.Tab, first: u64, last: u64) {
     t.grid.select_rows(t.table.data, first, last)
 }
 
-priv fn paste_into(mut t: app.Tab, text: str) {
+/// `text` as one value for a cell: what was copied from one here, or a line without tabs.
+/// A line end after it, which other programs add, is not part of it.
+priv fn pasted_value(x: app.Ctx, text: str) -> Option<str> {
+    if x.copied_value is .Some(v) && v == text && !v.is_empty() { return .Some(v.clone()) }
+    let end = text.len()
+    if end > 0 && text.byte(end - 1) == '\n' { end -= 1 }
+    if end > 0 && text.byte(end - 1) == '\r' { end -= 1 }
+    let line: str = text[0..end].clone()
+    if line.is_empty() || line.contains("\n") || line.contains("\r") || line.contains("\t") { return .None }
+    .Some(line)
+}
+
+/// One value goes into the cell the ring is on, or every cell of a block; rows become new
+/// ones. With no cell chosen a value alone is no row, and `paste_rows` says so.
+priv fn paste_into(x: app.Ctx, mut t: app.Tab, text: str) {
+    if t.table.editable() && t.grid.selection(t.table.data) is .Some(sel) && pasted_value(x, text) is .Some(value) {
+        let cell = t.grid.cursor
+        if sel.whole_rows { app.stage_values(mut t.table, [cell.row], [cell.col], value) } else { app.stage_values(mut t.table, sel.rows(), sel.cols, value) }
+        return
+    }
     let added = app.paste_rows(mut t.table, text)
     if added is .Some(rows) { show_new_rows(mut t, rows.0, rows.1) }
 }
@@ -1311,6 +1447,9 @@ priv fn copied_note(s: grid.Selection, how: str = "") -> str {
     let r = if rows == 1 { "1 row" } else { "${app.grouped(rows)} rows" }
     if s.whole_rows { "Copied $r$how" } else { "Copied $r of ${if cols == 1 { "1 column" } else { "$cols columns" }}$how" }
 }
+
+/// The text of a copied selection that is a single value.
+priv fn one_value(s: grid.Selection, text: str) -> Option<str> { if s.rows().len() == 1 && s.cols.len() == 1 && !s.whole_rows { .Some(text.clone()) } else { .None } }
 
 /// The rows to be deleted: rows picked as rows, never those a block of cells crosses.
 priv fn rows_to_delete(w: app.Win) -> Option<Vec<u64>> {
@@ -1341,7 +1480,7 @@ priv fn grouped_text(n: str) -> str {
 
 /// Acts that load rows, or change which rows would be loaded.
 priv fn reads_rows(act: app.Act) -> bool {
-    act is .NextPage | .PrevPage | .Reload | .RetryPage | .CountRows | .ClearWhere | .AddFilter | .RemoveFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey
+    act is .NextPage | .PrevPage | .Reload | .RetryPage | .CountRows | .ClearWhere | .AddFilter | .RemoveFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey | .FollowNth { .. }
 }
 
 priv fn add_and_show(mut t: app.Tab, from: Option<u64>) {
@@ -1491,6 +1630,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
             app.restart(mut x, mut w, i)
         }
         .FollowKey => app.follow_key(mut x, mut w, i)
+        .FollowNth { nth } => app.follow_key(mut x, mut w, i, nth)
         .RecordField { row, id, col, page, text } => { app.record_field(mut w.tabs[i].table, row, id, col, page, text) }
         .RecordNull { row, id, col, page } => { if !applying && page == w.tabs[i].table.loaded && w.tabs[i].table.data.id_of(row) == id { app.stage_nulls(mut w.tabs[i].table, [row], [col]) } }
         .InsertRow => { if !applying { add_and_show(mut w.tabs[i], .None) } }
@@ -1813,7 +1953,10 @@ priv fn refuse_copy(mut t: app.Tab, format: app.CopyFormat, selection: grid.Sele
         if !app.bad_within(t.table.bad, selection, keys) { return false }
         t.table.notice = move reason
     } else {
-        if t.query.shown >= t.query.results.len() || !app.bad_within(t.query.results[t.query.shown].invalid, selection, []) { return false }
+        if t.query.shown >= t.query.results.len() { return false }
+        // The rows selected are of those shown, which may be in another order.
+        let of = t.query.order
+        if !t.query.results[t.query.shown].invalid.any({ p => selection.cols.contains(p.col) && selection.rows().any({ r => r < of.len() && of[r] == p.row }) }) { return false }
         t.query.message = move reason
     }
     true
@@ -1830,6 +1973,7 @@ priv fn copy_cells(mut s: app.App, i: u64) {
     }
     warn_blank_copy(mut s.windows[i].tabs[t], found.1, text)
     s.windows[i].status = copied_note(found.1)
+    s.ctx.copied_value = one_value(found.1, text)
     s.ctx.outbox.push(app.Effect.Copy { text })
 }
 
@@ -1991,7 +2135,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 /// looking around: an act that is not known here must not cost what was typed.
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
-    let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
+    let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .EditorSide { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
     let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSeen { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
@@ -2103,6 +2247,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .Menu { menu } => {
             // What opened a menu closes it.
             s.windows[i].menu = if s.windows[i].menu == menu { app.Menu.Closed } else { menu }
+            if s.windows[i].menu == .Connection { read_databases(mut s.ctx, s.windows[i]) }
         }
         .OpenContext { target, x, y } => {
             s.windows[i].menu = .Closed
@@ -2110,6 +2255,11 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             cmds.focus(app.context_id())
         }
         .ShowContext { of } => show_context(mut s, i, of, mut cmds)
+        .FollowKey => {
+            // A cell of several keys: which of them is asked.
+            let several = active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table && !s.windows[i].tabs[t].grid.cleared && s.windows[i].tabs[t].grid.cursor.row < s.windows[i].tabs[t].table.data.rows.len() && app.keys_of(s.windows[i].tabs[t].table, s.windows[i].tabs[t].grid.cursor.col).len() > 1
+            if several { show_context(mut s, i, .Keys, mut cmds) } else { table_act(mut s.ctx, mut s.windows[i], .FollowKey) }
+        }
         .ContextPoint { level, row, x } => app.context_point(mut s, i, level, row, x)
         .ContextKey { key } => { if app.context_key(mut s, i, key) is .Some(at) { act_on(mut s, i, .ContextPick { level: at.0, row: at.1 }, mut cmds) } }
         .ContextPick { level, row } => {
@@ -2180,6 +2330,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
         }
         .Disconnect => {
+            s.windows[i].next_database = ""
             if s.windows[i].unstopped.is_some() {
                 // Neither Commit nor Roll back can be sent, so this is the way out.
                 if asks_to_give_up(s.ctx, s.windows[i]) { s.windows[i].dialog = .GiveUp } else { give_up(mut s.ctx, mut s.windows[i]) }
@@ -2196,6 +2347,37 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             disconnect(mut s.ctx, mut s.windows[i])
         }
         .NewWindow => { let _ = s.add_window() }
+        .SwitchDatabase { name } => {
+            if !(s.windows[i].conn is .Connected) || name == s.windows[i].profile.dbname { return }
+            // What would be lost is asked about as for leaving the connection.
+            if s.windows[i].unstopped.is_some() || s.ctx.may_hold_tx(s.windows[i]) {
+                if s.windows[i].unstopped.is_some() && !asks_to_give_up(s.ctx, s.windows[i]) { give_up(mut s.ctx, mut s.windows[i]) }
+                else {
+                    s.windows[i].next_database = move name
+                    s.windows[i].dialog = .GiveUp
+                    return
+                }
+            } else if s.windows[i].unsaved() > 0 && !(s.windows[i].tx is .Idle) {
+                s.windows[i].status = "Commit or roll back the open transaction first"
+                return
+            }
+            switch_database(mut s, i, name)
+        }
+        .OpenDatabase { name } => {
+            if !(s.windows[i].conn is .Connected) { return }
+            let form = s.windows[i].form_for(name)
+            let id = s.add_window()
+            let .Some(n) = s.find_window(id) else { return }
+            s.windows[n].show_form(move form)
+            connect(mut s.ctx, mut s.windows[n])
+        }
+        .ConnectProfileIn { index } => {
+            if index >= s.profiles.len() { return }
+            let id = s.add_window()
+            let .Some(n) = s.find_window(id) else { return }
+            app.load_profile(mut s, n, index, true)
+            s.ctx.outbox.push(app.Effect.RestorePassword { win: id, account: s.profiles[index].account(), connect: true })
+        }
         .CloseWindow => {
             if s.windows[i].tabs.any({ t => t.query.saving > 0 }) { s.ctx.waiting.push(app.Closing.Window { win: s.windows[i].id }) }
             else if s.windows[i].unsaved() > 0 || s.ctx.may_hold_tx(s.windows[i]) { s.windows[i].dialog = .Leave { quit: false } }
@@ -2214,6 +2396,12 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             else { act_on(mut s, i, .CloseTab { tab: s.windows[i].tabs[s.windows[i].active].id }, mut cmds) }
         }
         .SelectTab { index } => select_tab(mut s, i, index, mut cmds)
+        .TabAt { n } => {
+            // What is open over the page is about the tab under it.
+            let w = s.windows[i]
+            if !(w.dialog is .Closed) || w.palette.is_some() || w.tabs.is_empty() { return }
+            select_tab(mut s, i, if n == 9 { w.tabs.len() - 1 } else { n - 1 }, mut cmds)
+        }
         .NextTab => {
             let n = s.windows[i].tabs.len()
             if n > 0 { select_tab(mut s, i, (s.windows[i].active + 1) % n, mut cmds) }
@@ -2226,7 +2414,18 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if active_tab(s.windows[i]) is .Some(t) { cmds.focus(s.windows[i].tabs[t].grid.grid_id()) }
         }
         .FocusEditor => focus_active(s.windows[i], mut cmds)
-        .OpenPalette => app.open_palette(mut s.windows[i], mut cmds)
+        .OpenPalette => {
+            if s.windows[i].databases.is_empty() { read_databases(mut s.ctx, s.windows[i]) }
+            app.open_palette(mut s.windows[i], mut cmds)
+        }
+        .MoreDatabases => {
+            app.open_palette(mut s.windows[i], mut cmds)
+            app.palette_text(mut s.ctx, mut s.windows[i], "Switch to database ")
+        }
+        .MoreConnections => {
+            app.open_palette(mut s.windows[i], mut cmds)
+            app.palette_text(mut s.ctx, mut s.windows[i], "Open connection ")
+        }
         .PaletteText { text } => app.palette_text(mut s.ctx, mut s.windows[i], text)
         .PaletteMove { delta } => {
             let .Some(p) = s.windows[i].palette else { return }
@@ -2530,22 +2729,41 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .Editor { tab, msg } => {
             if s.windows[i].find_tab(tab) is .Some(t) && s.windows[i].tabs[t].kind is .Table {
                 // The clipboard, asked for by cmd-V in the grid.
-                if msg.act is .Paste { text } { paste_into(mut s.windows[i].tabs[t], text.clone()) }
+                if msg.act is .Paste { text } { paste_into(s.ctx, mut s.windows[i].tabs[t], text.clone()) }
             } else if s.windows[i].find_tab(tab) is .Some(t) {
                 // Typing and backspace offer names; pasting, undo and moving do not.
-                // Tab takes the first name offered.
-                if msg.act is .Indent && app.shown_suggestion(s.windows[i], s.windows[i].tabs[t]) {
-                    pick_suggestion(mut s, i, 0, mut cmds)
-                    return
+                // While names are offered the arrows go through them, and Return or Tab
+                // takes the one they are at.
+                if app.shown_suggestion(s.windows[i], s.windows[i].tabs[t]) {
+                    let n = match s.windows[i].suggest { .Some(c) => c.all.len(), .None => 0 }
+                    let at = match s.windows[i].suggest { .Some(c) => c.cursor, .None => 0 }
+                    match msg.act {
+                        .Indent | .Newline => {
+                            pick_suggestion(mut s, i, at, mut cmds)
+                            return
+                        }
+                        .Move { to: .Down, extend: false } => {
+                            suggest_at(mut s.windows[i], (at + 1) % n)
+                            return
+                        }
+                        .Move { to: .Up, extend: false } => {
+                            suggest_at(mut s.windows[i], (at + n - 1) % n)
+                            return
+                        }
+                        _ => {}
+                    }
                 }
                 let typed = msg.act is .Insert { .. } || msg.act is .Delete { forward: false, .. }
                 let before = s.windows[i].tabs[t].query.editor.revision()
                 app.editor_message(mut s.ctx, mut s.windows[i], t, move msg)
-                if typed && s.windows[i].tabs[t].query.editor.revision() != before { suggest(mut s.windows[i], t) }
+                if typed && s.windows[i].tabs[t].query.editor.revision() != before { suggest(mut s.ctx, mut s.windows[i], t) }
             }
         }
         .SuggestPick { index } => pick_suggestion(mut s, i, index, mut cmds)
-        .SuggestClose => s.windows[i].suggest = .None
+        .SuggestClose => {
+            s.windows[i].suggest = .None
+            s.windows[i].typed_at = .None
+        }
         .WindowResized { w, h, focused } => {
             if focused { s.ctx.focused = s.windows[i].id }
             if w >= 200.0 && h >= 150.0 {
@@ -2619,6 +2837,35 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 s.windows[i].tabs[t].grid.reset()
                 app.show_result(mut s.windows[i].tabs[t].query, index)
             }
+        }
+        .SortResult { col, desc, additive } => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            if !(s.windows[i].tabs[t].kind is .Query) { return }
+            let c = col ?? s.windows[i].tabs[t].grid.cursor.col
+            if desc is .Some(down) {
+                if c >= s.windows[i].tabs[t].query.data.columns.len() { return }
+                s.windows[i].tabs[t].query.data.sort = [grid.SortKey { col: c, desc: down }]
+                s.windows[i].tabs[t].query.arrange()
+            } else { s.windows[i].tabs[t].query.sort_rows(c, additive) }
+        }
+        .UnsortResult => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            s.windows[i].tabs[t].query.data.sort = []
+            s.windows[i].tabs[t].query.arrange()
+        }
+        .FindRows => { if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Query { cmds.focus(app.result_find_id(s.windows[i].tabs[t].query)) } }
+        .FindRowsText { text } => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            s.windows[i].tabs[t].query.row_find = move text
+            s.windows[i].tabs[t].query.arrange()
+        }
+        .FindRowsClose { clear } => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            if clear && !s.windows[i].tabs[t].query.row_find.is_empty() {
+                s.windows[i].tabs[t].query.row_find = ""
+                s.windows[i].tabs[t].query.arrange()
+            }
+            cmds.focus(s.windows[i].tabs[t].grid.grid_id())
         }
         .OpenScratch { file } => {
             for t in 0..s.windows[i].tabs.len() {
@@ -2884,19 +3131,23 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .Complete => {
             s.windows[i].suggest = .None
+            s.windows[i].typed_at = .None
             if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Query {
                 let text = s.windows[i].tabs[t].query.editor.text_lf().to_owned()
                 let caret = s.windows[i].tabs[t].query.editor.caret()
                 let found = app.completions(s.windows[i].sidebar, text, caret)
                 s.windows[i].completion = .Some(app.Completion { tab: s.windows[i].tabs[t].id, revision: s.windows[i].tabs[t].query.editor.revision(), from: found.0, caret, find: found.1.clone(), all: [app.Candidate { text: c.text.clone(), kind: c.kind.clone() } for c in found.2] })
+                look_up(mut s.ctx, mut s.windows[i], t, found.1, true)
                 cmds.focus(app.completion_field_id())
             }
         }
         .CompleteText { text } => {
             if take_completion(mut s.windows[i]) is .Some(c) {
-                c.find = move text
+                c.find = text.clone()
                 c.cursor = 0
+                let tab = c.tab
                 s.windows[i].completion = .Some(move c)
+                if s.windows[i].find_tab(tab) is .Some(t) { look_up(mut s.ctx, mut s.windows[i], t, text, true) }
             }
         }
         .CompleteMove { delta } => {
@@ -2982,8 +3233,9 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
         }
         .PasswordRestored { account, password, connect: now, denied } => {
-            if app.form_account(s.windows[i].form) != account { return }
-            if !password.is_empty() { s.windows[i].form.kept_for = account.clone() }
+            let own = app.form_account(s.windows[i].form) == account
+            if !own && s.windows[i].form.password_from != account { return }
+            if own && !password.is_empty() { s.windows[i].form.kept_for = account.clone() }
             if !s.windows[i].form.password_typed { s.windows[i].form.password = move password }
             // Without it the server would only be sent an empty one.
             if denied { s.windows[i].status = "The keychain did not give the saved password: enter it, or allow access and press Reconnect" }
@@ -3039,6 +3291,23 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 s.windows[i].tabs[t].query.bar_grab = grab
             }
         }
+        .EditorSide { tab, left, cols, grab } => {
+            if tab == 0 {
+                app.edit_cell_text(mut s.windows[i], { mut c => {
+                    c.editor.cols = cols
+                    c.editor.left = left
+                    c.side_grab = grab
+                } })
+                cmds.focus(app.cell_editor_id())
+                return
+            }
+            if s.windows[i].find_tab(tab) is .Some(t) {
+                s.windows[i].tabs[t].query.editor.cols = cols
+                s.windows[i].tabs[t].query.editor.left = left
+                s.windows[i].tabs[t].query.side_grab = grab
+                cmds.focus(app.editor_focus_id(tab))
+            }
+        }
         .LogScroll { back, grab } => {
             s.windows[i].log_back = back
             s.windows[i].log_grab = grab
@@ -3066,6 +3335,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 .GiveUp => {
                     if s.windows[i].unstopped.is_some() { give_up(mut s.ctx, mut s.windows[i]) }
                     else if s.ctx.may_hold_tx(s.windows[i]) { disconnect(mut s.ctx, mut s.windows[i]) }
+                    let next = std.mem.replace(mut s.windows[i].next_database, "")
+                    if !next.is_empty() { switch_database(mut s, i, next) }
                 }
                 .DiscardTab { tab, close } => {
                     if s.windows[i].find_tab(tab) is .Some(t) {
@@ -3147,7 +3418,17 @@ priv fn splits_token(e: editor.State) -> bool {
     false
 }
 
-priv fn suggest(mut w: app.Win, t: u64) {
+priv fn suggest_at(mut w: app.Win, cursor: u64) {
+    let .Some(c) = std.mem.replace(mut w.suggest, .None) else { return }
+    let c = move c
+    c.cursor = cursor
+    w.suggest = .Some(move c)
+}
+
+priv fn suggest(mut x: app.Ctx, mut w: app.Win, t: u64) {
+    let caret = w.tabs[t].query.editor.caret()
+    w.typed_at = .Some((w.tabs[t].id, w.tabs[t].query.editor.revision(), caret))
+    look_up(mut x, mut w, t, app.typed_word(w.tabs[t].query.editor.text_lf(), caret), false)
     let found = app.suggestions(w.sidebar, w.tabs[t].query.editor.text_lf(), w.tabs[t].query.editor.caret())
     match move found {
         .Some(c) => {
@@ -3161,6 +3442,7 @@ priv fn suggest(mut w: app.Win, t: u64) {
 
 priv fn pick_suggestion(mut s: app.App, i: u64, index: u64, mut cmds: ui.Cmds<app.Msg>) {
     let taken = std.mem.replace(mut s.windows[i].suggest, .None)
+    s.windows[i].typed_at = .None
     let .Some(c) = move taken else { return }
     s.windows[i].completion = .Some(move c)
     accept_completion(mut s, i, .Some(index), mut cmds)

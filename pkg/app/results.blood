@@ -1,0 +1,135 @@
+/// Sorting and filtering the rows a query returned, here and without asking the server
+/// (SQL-14). The result itself is left as it came: only what is shown of it changes.
+namespace app
+
+/// The field over the results. Each run has its own, so that undo stays within it.
+pub fn result_find_id(q: app.QueryTab) -> ui.Id { app.body_id().child("head").child("rows${q.job}_${q.shown}") }
+
+/// A number as text: whether it is negative, its whole part without leading zeros, and
+/// its fraction without trailing ones.
+priv fn digits_of(text: str) -> Option<(bool, str, str)> {
+    let negative = text.starts_with("-")
+    let from: u64 = if negative { 1 } else { 0 }
+    let dot = text.len()
+    for i in from..text.len() {
+        let b = text.byte(i)
+        if b == '.' && dot == text.len() { dot = i } else if b < '0' || b > '9' { return .None }
+    }
+    let a = from
+    while a < dot && text.byte(a) == '0' { a += 1 }
+    let z = text.len()
+    while z > dot + 1 && text.byte(z - 1) == '0' { z -= 1 }
+    let fraction: str = if z > dot + 1 { text[dot + 1..z].clone() } else { "" }
+    .Some((negative, text[a..dot].clone(), move fraction))
+}
+
+/// Numbers in order, with NaN after everything else, as the server has it. Those written
+/// out in full are compared digit by digit: a float cannot tell long ones apart.
+pub fn compare_numbers(a: str, b: str) -> Ordering {
+    if digits_of(a) is .Some(x) && digits_of(b) is .Some(y) {
+        let zero_a = x.1.is_empty() && x.2.is_empty()
+        let zero_b = y.1.is_empty() && y.2.is_empty()
+        let minus_a = x.0 && !zero_a
+        let minus_b = y.0 && !zero_b
+        if minus_a != minus_b { return if minus_a { .Less } else { .Greater } }
+        let size = if x.1.len() != y.1.len() { x.1.len().cmp(y.1.len()) } else if x.1 != y.1 { x.1.cmp(y.1) } else { x.2.cmp(y.2) }
+        return if minus_a { size.reverse() } else { size }
+    }
+    let p = std.num.parse_f64(a) catch { _ => std.f64.NAN }
+    let q = std.num.parse_f64(b) catch { _ => std.f64.NAN }
+    if p != p || q != q { return if p != p && q != q { .Equal } else if p != p { .Greater } else { .Less } }
+    if p < q { .Less } else if p > q { .Greater } else { .Equal }
+}
+
+/// Text in order whatever its case, and by its case where that is all that differs.
+priv fn compare_text(a: str, b: str) -> Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let x = lowered(a.byte(i))
+        let y = lowered(b.byte(i))
+        if x != y { return x.cmp(y) }
+    }
+    if a.len() != b.len() { return a.len().cmp(b.len()) }
+    a.cmp(b)
+}
+
+priv fn lowered(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+/// NULL is after every value, as it is for the server.
+priv fn compare_cells(a: Option<str>, b: Option<str>, number: bool) -> Ordering {
+    if a is .Some(x) {
+        if b is .Some(y) { return if number { app.compare_numbers(x, y) } else { compare_text(x, y) } }
+        return .Less
+    }
+    if b is .Some(_) { .Greater } else { .Equal }
+}
+
+/// Whether `text` holds `find`, which is in lower case already.
+priv fn holds(text: str, find: str) -> bool {
+    if find.len() > text.len() { return false }
+    let first = find.byte(0)
+    for i in 0..=text.len() - find.len() {
+        if lowered(text.byte(i)) != first { continue }
+        let n: u64 = 1
+        while n < find.len() && lowered(text.byte(i + n)) == find.byte(n) { n += 1 }
+        if n == find.len() { return true }
+    }
+    false
+}
+
+/// Puts the rows that are to be seen, in their order, before the grid.
+pub fn QueryTab.arrange(mut q: app.QueryTab) {
+    if q.shown >= q.results.len() { return }
+    let find = std.text.ascii_lower_str(q.row_find.trim().clone())
+    let order: Vec<u64> = []
+    for n in 0..q.results[q.shown].rows.len() {
+        let row = q.results[q.shown].rows[n]
+        if find.is_empty() || row.any({ c => match c { .Some(x) => holds(x, find), .None => false } }) { order.push(n) }
+    }
+    if !q.data.sort.is_empty() {
+        let rows = q.results[q.shown].rows
+        let sort = [k for k in q.data.sort]
+        let numbers = [q.data.is_numeric(k.col) for k in sort]
+        order.sort_by({ a, b =>
+            for k in 0..sort.len() {
+                let c = compare_cells(rows[a][sort[k].col], rows[b][sort[k].col], numbers[k])
+                if c != .Equal { return if sort[k].desc { c.reverse() } else { c } }
+            }
+            a.cmp(b)
+        })
+    }
+    q.data.rows = [q.results[q.shown].rows[n].clone() for n in order]
+    // The selection stays with its row.
+    q.data.ids = ["$n" for n in order]
+    q.rows_rev += 1
+    q.data.rev = q.rows_rev
+    q.order = move order
+}
+
+/// A click on a header: up, down, and back to the order the rows came in.
+pub fn QueryTab.sort_rows(mut q: app.QueryTab, col: u64, additive: bool) {
+    if col >= q.data.columns.len() { return }
+    let old = [k for k in q.data.sort]
+    let was: Option<bool> = .None
+    for k in old { if k.col == col { was = .Some(k.desc) } }
+    let next: Vec<grid.SortKey> = []
+    if additive || old.len() == 1 && was.is_some() {
+        for k in old {
+            if k.col != col { next.push(k) } else if !k.desc { next.push(grid.SortKey { col, desc: true }) }
+        }
+        if was.is_none() { next.push(grid.SortKey { col }) }
+    } else {
+        next.push(grid.SortKey { col })
+    }
+    q.data.sort = move next
+    q.arrange()
+}
+
+/// What the line over the results says of the rows shown.
+pub fn QueryTab.shown_note(q: app.QueryTab) -> str {
+    if q.shown >= q.results.len() || q.data.columns.is_empty() { return "" }
+    let r = q.results[q.shown]
+    if !q.row_find.trim().is_empty() { return "${app.grouped(q.data.rows.len())} of ${app.rows_of(r.rows.len())} match" }
+    if !q.data.sort.is_empty() && r.truncated { return "only these rows are sorted" }
+    ""
+}

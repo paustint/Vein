@@ -8,6 +8,8 @@ pub enum Target {
     /// A cell, or with `col` empty a whole row, of a tab's grid. `page` is the load it is from.
     Row { tab: u64, row: u64, col: Option<u64>, page: u64 }
     Header { tab: u64, col: u64 }
+    /// A cell that several foreign keys go out from.
+    Keys { tab: u64, row: u64, col: u64, page: u64 }
     /// Below the rows.
     Blank { tab: u64 }
     Schema { oid: str, name: str }
@@ -53,7 +55,7 @@ pub struct Entry {
 
 /// What a row's menu does to the cells it was opened on.
 @derive(Copy, Eq)
-pub enum RowWhat { View, Copy { format: app.CopyFormat, rows: bool }, Keep, Exclude, Follow, Duplicate, Null, Delete, SortUp, SortDown, Hide, CopyName }
+pub enum RowWhat { View, Copy { format: app.CopyFormat, rows: bool }, Keep, Exclude, Follow { nth: u64 }, Duplicate, Null, Delete, SortUp, SortDown, Hide, CopyName }
 
 /// What a table is opened for from its menu.
 @derive(Copy, Eq)
@@ -65,7 +67,7 @@ pub enum NewKind { Table, View, MatView, Function, Procedure }
 
 /// Which menu is asked for from the keyboard.
 @derive(Copy, Eq)
-pub enum MenuOf { Rows, Table, Schema }
+pub enum MenuOf { Rows, Table, Schema, Keys }
 
 priv fn entry_of(key: str, icon: theme.Icon, label: str, move act: app.Act, hint: str = "") -> app.Entry {
     app.Entry { key: key.clone(), icon, label: label.clone(), act: move act, hint: hint.clone() }
@@ -297,6 +299,21 @@ priv fn copy_as_entries(p: Place, rows: bool, table: bool) -> Vec<app.Entry> {
     move out
 }
 
+/// One entry for each foreign key the column is part of; the key's columns tell apart
+/// those that go to the same table.
+priv fn key_entries(t: app.TableTab, p: Place, col: u64, busy: bool) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    let keys = app.keys_of(t, col)
+    for n in 0..keys.len() {
+        let fk = t.fks[keys[n]]
+        let same = keys.any({ k => k != keys[n] && t.fks[k].table == fk.table })
+        let by = if same { " by ${std.text.join([c.clone() for c in fk.columns], ", ")} (${fk.name})" } else { "" }
+        let key = if n == 0 { "follow" } else { "follow$n" }
+        out.push(app.Entry { off: busy, ..entry_of(key, .Link2, "Go to the row in ${fk.table}$by", p.does(.Follow { nth: n }), if keys.len() == 1 { "⌘B" } else { "" }) })
+    }
+    out
+}
+
 priv fn row_entries(w: app.Win, tab: u64, row: u64, col: Option<u64>, page: u64) -> Vec<app.Entry> {
     let out: Vec<app.Entry> = []
     let .Some(i) = w.find_tab(tab) else { return out }
@@ -318,11 +335,10 @@ priv fn row_entries(w: app.Win, tab: u64, row: u64, col: Option<u64>, page: u64)
         let busy = w.apply.is_some() || !(w.conn is .Connected)
         out.push(app.Entry { off: busy, ..entry_of("keep", .ListFilter, "Show only this value", p.does(.Keep), "⌘K") })
         out.push(app.Entry { off: busy, ..entry_of("exclude", .ListFilter, "Exclude this value", p.does(.Exclude), "⇧⌘K") })
-        let name = if c < t.table.data.columns.len() { t.table.data.columns[c].clone() } else { "" }
-        for fk in t.table.fks {
-            if !fk.columns.contains(name) { continue }
-            out.push(app.Entry { off: busy, ..entry_of("follow", .Link2, "Go to the row in ${fk.table}", p.does(.Follow), "⌘B") })
-            break
+        let keys = key_entries(t.table, p, c, busy)
+        while !keys.is_empty() {
+            let .Ok(e) = try keys.remove(0) else { break }
+            out.push(e)
         }
     }
     if edits {
@@ -346,6 +362,11 @@ priv fn header_entries(w: app.Win, tab: u64, col: u64) -> Vec<app.Entry> {
         out.push(app.Entry { off: busy, ..entry_of("up", .ArrowUp, "Sort ascending", p.does(.SortUp)) })
         out.push(app.Entry { off: busy, ..entry_of("down", .ArrowDown, "Sort descending", p.does(.SortDown)) })
         if !t.table.query.sort.is_empty() { out.push(app.Entry { off: busy, ..entry_of("unsorted", .X, "Clear sort", .ClearSort) }) }
+        line(mut out)
+    } else {
+        out.push(entry_of("up", .ArrowUp, "Sort ascending", .SortResult { col: .Some(col), desc: .Some(false), additive: false }))
+        out.push(entry_of("down", .ArrowDown, "Sort descending", .SortResult { col: .Some(col), desc: .Some(true), additive: false }))
+        if !t.query.data.sort.is_empty() { out.push(entry_of("unsorted", .X, "Clear sort", .UnsortResult)) }
         line(mut out)
     }
     out.push(entry_of("copy_name", .Copy, "Copy column name", p.does(.CopyName)))
@@ -391,6 +412,10 @@ pub fn context_entries(s: app.App, i: u64) -> Vec<app.Entry> {
     out = match c.target {
         .Row { tab, row, col, page } => row_entries(w, tab, row, col, page)
         .Header { tab, col } => header_entries(w, tab, col)
+        .Keys { tab, row, col, page } => {
+            let .Some(t) = w.find_tab(tab) else { return [] }
+            key_entries(w.tabs[t].table, Place { tab, row, col: .Some(col), page }, col, w.apply.is_some() || !(w.conn is .Connected))
+        }
         .Blank { tab } => blank_entries(w, tab)
         .Schema { oid, name } => schema_entries(s, i, oid, name)
         .Relation { rel } => relation_entries(w, rel)

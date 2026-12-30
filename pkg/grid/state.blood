@@ -8,6 +8,8 @@ pub const CELL_PAD: f32 = 8.0
 /// Room before the title of a key column, for its mark.
 pub const KEY_W: f32 = 18.0
 pub const MIN_COL_W: f32 = 48.0
+/// The arrow of a cell that points elsewhere, at the cell's right end.
+pub const LINK_W: f32 = 22.0
 /// The least a column of text is given by itself: room to type a longer value.
 pub const MIN_TEXT_W: f32 = 110.0
 pub const MAX_AUTO_COL_W: f32 = 360.0
@@ -178,6 +180,8 @@ pub enum Effect {
     /// The value is multi-line or too long for the one-line editor.
     ViewRequested { row: u64, col: u64 }
     SortRequested { col: u64, additive: bool }
+    /// The arrow of a cell in a `links` column was pressed, at (`x`, `y`) of the window.
+    FollowRequested { row: u64, col: u64, x: f32, y: f32 }
     CopyRequested { selection: grid.Selection, special: bool }
     ContextRequested { target: grid.Target, x: f32, y: f32 }
     DeleteRowsRequested { rows: Vec<u64> }
@@ -185,6 +189,8 @@ pub enum Effect {
     PasteRequested
     /// cmd-Z: the parent takes back its last staged change.
     UndoRequested
+    /// cmd-F, where the data is `searched`.
+    FindRequested
     /// The pointer should take another shape: over a resize edge, or a cell that can be edited.
     Cursor { shape: ui.PointerCursor }
     /// Escape with nothing left to collapse: the keyboard goes to the controls.
@@ -331,7 +337,7 @@ pub fn State.width(s: grid.State, d: grid.Data, col: u64) -> f32 {
         if len > most { most = len }
     }
     let least = if worded && !d.is_numeric(col) { MIN_TEXT_W } else { MIN_COL_W }
-    std.num.min(std.num.max(most.to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0 + 2.0 + (if d.is_key(col) { KEY_W } else { 0.0 }), least), MAX_AUTO_COL_W)
+    std.num.min(std.num.max(most.to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0 + 2.0 + (if d.is_key(col) { KEY_W } else { 0.0 }) + (if col < d.links.len() && d.links[col] { LINK_W } else { 0.0 }), least), MAX_AUTO_COL_W)
 }
 
 /// Width of the row-number gutter.

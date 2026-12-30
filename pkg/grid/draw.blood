@@ -121,6 +121,7 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
     // A key's name, with its icon right before it.
     let head_near = v.style(ui.Style { pad: ui.Insets { left: 5.0, top: 0.0, right: CELL_PAD, bottom: 0.0, specified: true }, color: .Some(title_ink), font: title_font })
     // Padded so that small numbers stand on the line that the values stand on.
+    let arrow = v.style(ui.Style { pad: ui.Insets { left: 3.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true }, color: .Some(theme.rgb(theme.ACCENT_TEXT)), font: mono, skip_text_measure: true, clip_children: true })
     let num = v.style(cell_look(faint, true, small, 7.5))
     let marked = v.style(cell_look(title_ink, true, small, 7.5))
     let corner = v.style(cell_look(faint, true, small, 8.5))
@@ -253,7 +254,10 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                                         }
                                     }
                                     let look: u64 = if is_null { 1 } else { 0 }
-                                    v.text_box(keys[i], text, .Fixed(w), .Fixed(ROW_H), looks[if d.is_numeric(col) { 2 + look } else { look }])
+                                    let link = w == widths[i] && s.editing is .None && d.is_link(r, col)
+                                    if link { text = display_text(d.rows[r][col] ?? "", fit(w - grid.LINK_W)) }
+                                    v.text_box(keys[i], text, .Fixed(if link { w - grid.LINK_W } else { w }), .Fixed(ROW_H), looks[if d.is_numeric(col) { 2 + look } else { look }])
+                                    if link { v.text_box("go$col", "→", .Fixed(grid.LINK_W), .Fixed(ROW_H), arrow) }
                                 }
                             }
                         }
@@ -329,6 +333,7 @@ priv fn editor(draft: str, was_null: bool, required: bool, w: f32, faint: ui.Col
 priv fn pointer_at(s: grid.State, d: grid.Data, x: f32, y: f32) -> (Option<u64>, ui.PointerCursor) {
     let over_bar = (s.has_vbar(d) && x >= s.view_w - grid.BAR_W) || (s.max_left(d) > 0 && y >= s.view_h - grid.BAR_W)
     if over_bar { return (.None, ui.PointerCursor.Default) }
+    if s.link_at(d, x, y).is_some() { return (.None, ui.PointerCursor.Pointer) }
     match s.hit(d, x, y) {
         .Edge { col } => (.Some(col), ui.PointerCursor.ResizeEW)
         .Cell { row, .. } => {
@@ -395,7 +400,7 @@ priv fn react(s: grid.State, d: grid.Data, move e: ui.InputEvent) -> ui.Reply<gr
                 .Up | .Down | .Left | .Right | .PageUp | .PageDown | .Home | .End | .Tab | .Delete | .Backspace => true
                 .Escape => !cmd
                 .Space => e.mods.shift && !cmd
-                .Char { ch } => cmd && !(e.mods.shift && (ch == 'z' || ch == 'Z' || ch == 'v' || ch == 'V')) && (ch == 'a' || ch == 'A' || ch == 'c' || ch == 'C' || ch == 'v' || ch == 'V' || ch == 'z' || ch == 'Z')
+                .Char { ch } => cmd && (ch == 'f' || ch == 'F') && !e.mods.shift && d.searched || cmd && !(e.mods.shift && (ch == 'z' || ch == 'Z' || ch == 'v' || ch == 'V')) && (ch == 'a' || ch == 'A' || ch == 'c' || ch == 'C' || ch == 'v' || ch == 'V' || ch == 'z' || ch == 'Z')
                 _ => false
             }
             if !wanted { return .Pass }

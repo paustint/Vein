@@ -42,6 +42,8 @@ pub struct Data {
     pub keys: Vec<bool> = []
     /// Columns whose values want the caller's big editor, likewise.
     pub long: Vec<bool> = []
+    /// Columns that point at a row elsewhere: their values get an arrow that goes there.
+    pub links: Vec<bool> = []
     /// What each row is, whatever its place: selection and the open editor follow it.
     /// Empty when rows have no identity, and then places are all there is.
     pub ids: Vec<str> = []
@@ -50,6 +52,8 @@ pub struct Data {
     pub unset: Map<grid.CellRef, bool> = []
     /// Changes whenever `columns`, `rows` or `ids` do, for data that has `ids`.
     pub rev: u64 = 0
+    /// cmd-F looks through these rows, instead of being left to the application.
+    pub searched: bool = false
 }
 
 pub fn Data.is_numeric(d: grid.Data, col: u64) -> bool { col < d.numeric.len() && d.numeric[col] }
@@ -57,6 +61,9 @@ pub fn Data.is_numeric(d: grid.Data, col: u64) -> bool { col < d.numeric.len() &
 pub fn Data.is_key(d: grid.Data, col: u64) -> bool { col < d.keys.len() && d.keys[col] }
 
 pub fn Data.is_long(d: grid.Data, col: u64) -> bool { col < d.long.len() && d.long[col] }
+
+/// Whether the cell has an arrow to follow.
+pub fn Data.is_link(d: grid.Data, row: u64, col: u64) -> bool { col < d.links.len() && d.links[col] && row < d.rows.len() && col < d.rows[row].len() && d.rows[row][col] is .Some(_) }
 
 /// What the row is, or nothing when its table has no key.
 pub fn Data.id_of(d: grid.Data, row: u64) -> str { if row < d.ids.len() { d.ids[row].clone() } else { "" } }

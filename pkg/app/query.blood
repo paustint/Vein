@@ -275,10 +275,13 @@ pub fn show_result(mut q: app.QueryTab, index: u64) {
     q.shown = index
     let r = q.results[index]
     q.data.columns = [c.name.clone() for c in r.columns]
-    q.data.rows = [row.clone() for row in r.rows]
     q.data.numeric = [app.is_number(c.type_oid) for c in r.columns]
     q.data.long = [app.column_kind(c.type_oid) is .Json for c in r.columns]
     q.data.read_only = .Some("Query results are read-only. Open the table to edit.")
+    q.data.searched = !r.columns.is_empty()
+    q.data.sort = []
+    q.row_find = ""
+    q.arrange()
 }
 
 pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec<dbcore.ResultSet>, notices: str, ms: u64, unknown: str = "") {

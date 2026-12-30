@@ -221,14 +221,21 @@ pub fn cycle_sort(mut x: app.Ctx, mut w: app.Win, i: u64, col: u64, additive: bo
     app.restart(mut x, mut w, i)
 }
 
-/// Opens the row a foreign key under the cursor points at (DATA-09).
 priv fn same_filters(a: Vec<model.Filter>, b: Vec<model.Filter>) -> bool {
     if a.len() != b.len() { return false }
     for n in 0..a.len() { if a[n].column != b[n].column || a[n].op != b[n].op || a[n].value != b[n].value { return false } }
     true
 }
 
-pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64) {
+/// The foreign keys that column `col` is part of, by their place among the table's.
+pub fn keys_of(t: app.TableTab, col: u64) -> Vec<u64> {
+    if col >= t.data.columns.len() { return [] }
+    [n for n in 0..t.fks.len() if t.fks[n].columns.contains(t.data.columns[col])]
+}
+
+/// Opens the row that a foreign key under the cursor points at (DATA-09): the `nth` of
+/// those its column is part of.
+pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64 = 0) {
     let .Some(cell) = current_cell(w.tabs[i]) else {
         w.tabs[i].table.notice = "Select a cell of a foreign key column first"
         return
@@ -242,8 +249,13 @@ pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let filters: Vec<model.Filter> = []
     let target: Option<model.Relation> = .None
     let null = false
+    let skip = nth
     for fk in w.tabs[i].table.fks {
         if !fk.columns.contains(column) { continue }
+        if skip > 0 {
+            skip -= 1
+            continue
+        }
         for k in 0..fk.columns.len() {
             let value: Option<str> = .None
             for c in 0..w.tabs[i].table.data.columns.len() {

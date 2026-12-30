@@ -43,6 +43,20 @@ pub fn State.hit(s: grid.State, d: grid.Data, x: f32, y: f32) -> grid.Hit {
     .Empty
 }
 
+/// The cell whose arrow is at `(x, y)`.
+pub fn State.link_at(s: grid.State, d: grid.Data, x: f32, y: f32) -> Option<grid.CellRef> {
+    if d.links.is_empty() { return .None }
+    let .Cell { row, col } = s.hit(d, x, y) else { return .None }
+    if !d.is_link(row, col) || (s.editing is .Some(e) && e.row == row) { return .None }
+    let right = s.gutter(d)
+    let vis = s.visible_columns(d)
+    for p in s.left..vis.len() {
+        right += s.width(d, vis[p])
+        if vis[p] == col { return if x >= right - LINK_W { .Some(grid.CellRef { row, col }) } else { .None } }
+    }
+    .None
+}
+
 /// Applies one message and returns what the parent must do. Pure: no I/O, `d` is only read.
 pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.Effect> {
     let out: Vec<grid.Effect> = []
@@ -219,6 +233,11 @@ priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32,
             _ => grid.Target.Table
         }
         out.push(.ContextRequested { target, x: ox + x, y: oy + y })
+        return
+    }
+    if !cmd && !shift && s.link_at(d, x, y) is .Some(c) {
+        s.grab = .Idle
+        if clicks < 2 { out.push(.FollowRequested { row: c.row, col: c.col, x: ox + x, y: oy + y }) }
         return
     }
     if cmd && !shift {
@@ -593,6 +612,8 @@ priv fn keyboard(mut s: grid.State, d: grid.Data, key: ui.KeyIn, shift: bool, cm
                 out.push(.PasteRequested)
             } else if cmd && (ch == 'z' || ch == 'Z') {
                 out.push(.UndoRequested)
+            } else if cmd && (ch == 'f' || ch == 'F') {
+                out.push(.FindRequested)
             }
         }
         _ => {}

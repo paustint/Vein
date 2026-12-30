@@ -86,6 +86,20 @@ priv fn column_of(text: str, from: u64, at: u64) -> u64 {
     col
 }
 
+/// Cells of the longest line of `text`.
+priv fn longest_line(text: str, lines: Vec<u64>) -> u64 {
+    let best: u64 = 0
+    for n in 0..lines.len() {
+        let from = lines[n]
+        let to = line_end(lines, text.len(), n)
+        // Only a tab takes more cells than it has bytes: most lines need not be walked.
+        if (to - from) * TAB_WIDTH <= best { continue }
+        if to - from <= best && std.bytes.count_byte(text[from..to], 9u8) == 0 { continue }
+        best = std.num.max(best, column_of(text, from, to))
+    }
+    best
+}
+
 /// The same, but no further than column `most`, however long the line is.
 priv fn column_within(text: str, from: u64, at: u64, most: u64) -> u64 {
     let i = from

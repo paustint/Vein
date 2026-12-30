@@ -65,6 +65,8 @@ pub enum Act {
     Newline
     Indent
     Outdent
+    /// Puts `-- ` before every line the selection touches, or takes it away when they all have it.
+    ToggleComment
     Delete { forward: bool, grain: editor.Grain }
     Move { to: editor.Motion, extend: bool }
     SelectAll
@@ -161,6 +163,9 @@ pub struct State {
     pub error_at: Option<u64> = .None
     /// Marked stretches, in order; the caller renews them when the text changes.
     pub found: Vec<editor.Found> = []
+    /// Cells of the longest line, and the revision it was measured at.
+    priv widest: u64 = 0
+    priv widest_rev: Option<u64> = .None
     priv wheel_y: f32 = 0.0
     priv wheel_x: f32 = 0.0
 }
@@ -213,7 +218,7 @@ pub fn State.new(text: str) -> editor.State {
     let lf = normalize_newlines(text)
     let lines = index_lines(lf)
     let ends = mixed_ends(text)
-    editor.State {
+    let s = editor.State {
         doc: ui.doc.Document.new(move lf, history_limit())
         lines: move lines
         sel: ui.doc.Selection {}
@@ -221,7 +226,22 @@ pub fn State.new(text: str) -> editor.State {
         mixed: !ends.is_empty()
         ends: move ends
     }
+    s.measure()
+    move s
 }
+
+/// Finds the longest line again if the text changed since it was last looked for.
+priv fn State.measure(mut s: editor.State) {
+    if s.widest_rev == .Some(s.doc.rev()) { return }
+    s.widest_rev = .Some(s.doc.rev())
+    s.widest = longest_line(s.doc.text(), s.lines)
+}
+
+/// Columns there are to show: the longest line, and a place for the caret after it.
+pub fn State.columns(s: editor.State) -> u64 { s.widest + 1 }
+
+/// How far right the view can go, `cols` columns wide.
+pub fn State.most_left(s: editor.State, cols: u64) -> u64 { if s.columns() > cols { s.columns() - cols } else { 0 } }
 
 /// The document as it should be saved, its line endings as the loaded file had them.
 pub fn State.text(s: editor.State) -> str {
@@ -448,6 +468,78 @@ priv fn shift_lines(mut s: editor.State, indent: bool) {
     }
 }
 
+/// Comments the lines the selection touches, or uncomments them when none is left to
+/// comment. Blank lines among others stay blank. One undo step.
+priv fn toggle_comment(mut s: editor.State) {
+    let first = line_of(s.lines, s.sel.start())
+    let last = line_of(s.lines, s.sel.end())
+    if last > first && s.sel.end() == s.lines[last] { last -= 1 }
+    let text = s.doc.text().to_owned()
+    let from = s.lines[first]
+    let to = line_end(s.lines, text.len(), last)
+    let starts: Vec<u64> = []
+    let least = std.u64.MAX
+    let commented = true
+    let blank = true
+    for n in first..=last {
+        let at = s.lines[n]
+        let end = line_end(s.lines, text.len(), n)
+        let i = at
+        while i < end && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+        starts.push(i)
+        if i == end { continue }
+        blank = false
+        least = std.num.min(least, i - at)
+        if !(i + 1 < end && text.byte(i) == '-' && text.byte(i + 1) == '-') { commented = false }
+    }
+    // Lines with nothing on them get a comment to be written.
+    if blank {
+        commented = false
+        least = 0
+    }
+    let next: str = ""
+    let anchor = s.sel.anchor
+    let caret = s.sel.caret
+    let lone = anchor == caret
+    for n in first..=last {
+        let at = s.lines[n]
+        let end = line_end(s.lines, text.len(), n)
+        let i = starts[n - first]
+        if n > first { next.push("\n") }
+        if i == end && !blank {
+            next.push(text[at..end])
+        } else if commented {
+            let gone: u64 = if i + 2 < end && text.byte(i + 2) == ' ' { 3 } else { 2 }
+            // A blank that carries a combining mark is one character with it.
+            gone = ui.doc.boundary(text, i + gone, .Before) - i
+            next.push(text[at..i])
+            next.push(text[i + gone..end])
+            anchor = drawn_back(s.sel.anchor, i, gone, anchor)
+            caret = drawn_back(s.sel.caret, i, gone, caret)
+        } else {
+            let p = at + least
+            next.push(text[at..p])
+            next.push("-- ")
+            next.push(text[p..end])
+            if s.sel.anchor > p || (lone && s.sel.anchor == p) { anchor += 3 }
+            if s.sel.caret > p || (lone && s.sel.caret == p) { caret += 3 }
+        }
+    }
+    let ends: Vec<u8> = []
+    if s.mixed { for n in first..last { ends.push(s.ends[n]) } }
+    let before = s.sel
+    if splice(mut s, from, to, next, ends) is .Some(_) {
+        let now = s.doc.text()
+        s.sel = ui.doc.Selection { anchor: ui.doc.boundary(now, anchor, .Before), caret: ui.doc.boundary(now, caret, .Before) }
+        record(mut s, before, 1, .None, false)
+    }
+}
+
+/// Where `now`, which came from `was`, goes when the `gone` bytes at `i` are taken out.
+priv fn drawn_back(was: u64, i: u64, gone: u64, now: u64) -> u64 {
+    if was <= i { now } else { now - std.num.min(was - i, gone) }
+}
+
 priv fn tab(mut s: editor.State) {
     if line_of(s.lines, s.sel.start()) != line_of(s.lines, s.sel.end()) {
         shift_lines(mut s, true)
@@ -618,7 +710,7 @@ priv fn scroll_by(mut s: editor.State, dy: f32, dx: f32) {
     }
     while s.wheel_x >= 8.0 {
         s.wheel_x -= 8.0
-        if s.left < 10_000 { s.left += 1 }
+        s.left += 1
     }
     while s.wheel_x <= -8.0 {
         s.wheel_x += 8.0
@@ -647,6 +739,7 @@ pub fn update(mut s: editor.State, move msg: editor.Msg) -> Option<editor.Effect
         .Newline => newline(mut s)
         .Indent => tab(mut s)
         .Outdent => shift_lines(mut s, false)
+        .ToggleComment => toggle_comment(mut s)
         .Delete { forward, grain } => delete(mut s, forward, grain)
         .Move { to, extend } => {
             vertical_move = to == .Up || to == .Down || to == .PageUp || to == .PageDown
@@ -754,5 +847,8 @@ pub fn update(mut s: editor.State, move msg: editor.Msg) -> Option<editor.Effect
     }
     if !vertical_move && follow { s.goal = .None }
     if follow { reveal(mut s) }
+    s.measure()
+    // Not past the end of the longest line, which may have been cut shorter just now.
+    s.left = std.num.min(s.left, s.most_left(s.cols))
     out
 }
