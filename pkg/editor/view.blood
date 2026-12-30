@@ -183,35 +183,35 @@ priv struct Palette {
     error: ui.Color
 }
 
-priv fn palette() -> Palette {
+priv fn palette(c: theme.Colors) -> Palette {
     Palette {
-        found: theme.rgb(theme.WARNING).with_alpha(0.22)
-        bg: theme.rgb(theme.CANVAS)
-        text: theme.rgb(theme.TEXT)
-        dim: theme.rgb(theme.DISABLED)
-        selection: theme.rgb(theme.ACCENT).with_alpha(SELECTION_ALPHA)
-        current: ui.Color.from_rgb(0xFFFFFF, 0.04)
-        pair: theme.rgb(theme.DISABLED)
-        error: theme.rgb(theme.ACCENT_TEXT)
+        found: theme.rgb(c.warning).with_alpha(0.22)
+        bg: theme.rgb(c.canvas)
+        text: theme.rgb(c.text)
+        dim: theme.rgb(c.disabled)
+        selection: theme.rgb(c.accent).with_alpha(SELECTION_ALPHA)
+        current: ui.Color.from_rgb(c.wash, 0.04)
+        pair: theme.rgb(c.disabled)
+        error: theme.rgb(c.accent_text)
     }
 }
 
-priv fn ink(kind: editor.SpanKind, p: Palette) -> ui.Color {
+priv fn ink(kind: editor.SpanKind, c: theme.Colors) -> ui.Color {
     match kind {
-        .Keyword => theme.rgb(theme.SQL_KEYWORD)
-        .Type => theme.rgb(theme.SQL_NUMBER)
-        .Function => theme.rgb(theme.TEXT)
-        .String => theme.rgb(theme.SQL_STRING)
-        .Number => theme.rgb(theme.SQL_NUMBER)
-        .Comment => theme.rgb(theme.SQL_COMMENT)
-        .Operator => theme.rgb(theme.SECONDARY)
-        .Unseen => theme.rgb(theme.WARNING)
-        .Plain | .Ident => p.text
+        .Keyword => theme.rgb(c.sql_keyword)
+        .Type => theme.rgb(c.sql_number)
+        .Function => theme.rgb(c.text)
+        .String => theme.rgb(c.sql_string)
+        .Number => theme.rgb(c.sql_number)
+        .Comment => theme.rgb(c.sql_comment)
+        .Operator => theme.rgb(c.secondary)
+        .Unseen => theme.rgb(c.warning)
+        .Plain | .Ident => theme.rgb(c.text)
     }
 }
 
 /// The colour a span of SQL has, for SQL shown elsewhere.
-pub fn span_ink(kind: editor.SpanKind) -> ui.Color { ink(kind, palette()) }
+pub fn span_ink(kind: editor.SpanKind, c: theme.Colors) -> ui.Color { ink(kind, c) }
 
 priv fn mono(pt: f32) -> ui.Font {
     ui.Font { face: ui.FACE_MONO, explicit_face: true, size_pt: pt }
@@ -266,8 +266,8 @@ priv fn number_cells(n: u64, digits: u64) -> str {
     out
 }
 
-priv fn draw_line(mut v: ui.View<editor.Msg>, s: editor.State, spans: [editor.Span], g: Geo, n: u64, digits: u64, block: Option<editor.Found>) {
-    let p = palette()
+priv fn draw_line(mut v: ui.View<editor.Msg>, c: theme.Colors, s: editor.State, spans: [editor.Span], g: Geo, n: u64, digits: u64, block: Option<editor.Found>) {
+    let p = palette(c)
     let text = s.doc.text()
     let from = s.lines[n]
     let to = line_end(s.lines, text.len(), n)
@@ -276,7 +276,7 @@ priv fn draw_line(mut v: ui.View<editor.Msg>, s: editor.State, spans: [editor.Sp
     let comp = caret_here && s.focused && !s.composing.is_empty()
     v.row_ix(n, ui.Box { h: .Fixed { pt: s.line_h() } }) { mut v =>
         // Backgrounds must be painted before the first child.
-        if block is .Some(b) { mark_block(mut v, s, g, n, b, theme.rgb(theme.STATEMENT)) }
+        if block is .Some(b) { mark_block(mut v, s, g, n, b, theme.rgb(c.statement)) }
         // Beside the number only: across the line it would hide which statement of it is lit.
         if caret_here && s.focused && s.sel.is_empty() { mark(mut v, 0.0, 0.0, std.f32.floor(g.gutter - g.adv), s.line_h(), p.current) }
         if error_here { mark(mut v, 0.0, 0.0, 4000.0, s.line_h(), p.error.with_alpha(0.14)) }
@@ -302,7 +302,7 @@ priv fn draw_line(mut v: ui.View<editor.Msg>, s: editor.State, spans: [editor.Sp
                 let inner = column_of(s.composing, 0, s.composing_caret)
                 mark(mut v, x + inner.to_f32() * g.adv, 1.0, 1.5, s.line_h() - 2.0, p.text)
             } else {
-                mark(mut v, x, 1.0, 2.0, s.line_h() - 2.0, theme.rgb(theme.ACCENT_TEXT))
+                mark(mut v, x, 1.0, 2.0, s.line_h() - 2.0, theme.rgb(c.accent_text))
             }
         }
 
@@ -317,7 +317,7 @@ priv fn draw_line(mut v: ui.View<editor.Msg>, s: editor.State, spans: [editor.Sp
         let ix: u64 = 0
         let shown_comp = false
         for seg in segs {
-            let style = v.style(ui.Style { font: mono(s.pt), color: .Some(ink(seg.kind, p)), skip_text_measure: true })
+            let style = v.style(ui.Style { font: mono(s.pt), color: .Some(ink(seg.kind, c)), skip_text_measure: true })
             if !shown_comp && comp && seg.cell + seg.cells > split {
                 // ASCII runs can be cut by cell count; other runs are a single grapheme.
                 let head = if split > seg.cell && seg.text.len() == seg.cells { split - seg.cell } else { 0 }
@@ -350,12 +350,12 @@ priv fn put_run(mut v: ui.View<editor.Msg>, mut ix: u64, text: str, cells: u64, 
 
 /// The line between the numbers and the text, painted down the whole of the node being
 /// drawn. Call it before that node's first child.
-pub fn gutter_rule<Msg>(s: editor.State, mut v: ui.View<Msg>) {
+pub fn gutter_rule<Msg>(s: editor.State, c: theme.Colors, mut v: ui.View<Msg>) {
     let measured = v.measure_text("0000000000", mono(s.pt)) / 10.0
     let adv = if measured > 1.0 { measured } else { 0.6 * s.pt }
     let digits = std.num.max("${s.lines.len()}".len(), 3)
     let x = std.f32.floor((digits.to_f32() + 2.0) * adv)
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, 4000.0), fill: theme.rgb(theme.GRID_RULE) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, 4000.0), fill: theme.rgb(c.grid_rule) })
 }
 
 /// Whether the line holding byte `at` is among those shown.
@@ -379,7 +379,7 @@ pub fn point_of<Msg>(s: editor.State, at: u64, mut v: ui.View<Msg>) -> (f32, f32
 /// Draw the editor, filling the parent. Put each instance in its own `v.scope` (which also
 /// maps its messages into the parent's `Msg`); `spans` highlight `s.text_lf()`, and `block`
 /// is a stretch of it that stands on a faint ground of its own.
-pub fn draw(s: editor.State, spans: [editor.Span], mut v: ui.View<editor.Msg>, block: Option<editor.Found> = .None) {
+pub fn draw(s: editor.State, spans: [editor.Span], c: theme.Colors, mut v: ui.View<editor.Msg>, block: Option<editor.Found> = .None) {
     let measured = v.measure_text("0000000000", mono(s.pt)) / 10.0
     let adv = if measured > 1.0 { measured } else { 0.6 * s.pt }
     let digits = std.num.max("${s.lines.len()}".len(), 3)
@@ -395,13 +395,13 @@ pub fn draw(s: editor.State, spans: [editor.Span], mut v: ui.View<editor.Msg>, b
         dragging: s.dragging
         pair: if s.focused { bracket_pair(s, spans) } else { .None }
     }
-    let bg = v.style(ui.Style { bg: .Some(palette().bg), clip_children: true })
+    let bg = v.style(ui.Style { bg: .Some(palette(c).bg), clip_children: true })
     v.col("editor-area", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
-        gutter_rule(s, mut v)
+        gutter_rule(s, c, mut v)
         let count = std.num.max(g.rows + 1, MIN_DRAWN)
         let last = std.num.min(g.top + count, g.lines)
         for n in g.top..last {
-            draw_line(mut v, s, spans, g, n, digits, block)
+            draw_line(mut v, c, s, spans, g, n, digits, block)
         }
     }
     v.on_input({ move e => route(move e, g) })

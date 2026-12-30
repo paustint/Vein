@@ -66,3 +66,5 @@ a patch over the toolkit, see `vendor/README.md`.
 - [ ] A tunnel with a port and a key file from the form; one whose key has a passphrase works once it is in the agent (`ssh-add --apple-use-keychain`).
 - [ ] The lists for booleans, enums and dates open at their cell, by Return and by double-click.
 - [ ] A CSV of some hundred MB imports with the window responsive, and Stop ends it at once.
+- [ ] Settings, Light: the native title bar and the traffic lights go light with the rest, at once and after a restart; text in fields is dark.
+- [ ] Dragging a tab with the trackpad and the mouse, also past the end of the row; the window itself does not move along.

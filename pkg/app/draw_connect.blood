@@ -65,11 +65,11 @@ priv fn saved_list(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         v.row("head", ui.Box { h: .Fixed(theme.CONTROL_H), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             v.text("title", "Saved connections", l.title)
             app.gap(mut v, "fill")
-            app.labelled(mut v, "new", .Plus, "New", theme.SECONDARY, l.ghost, .NewConnection)
+            app.labelled(mut v, "new", .Plus, "New", l.c.secondary, l.ghost, .NewConnection)
         }
         if s.profiles.is_empty() {
             v.col("none", ui.Box { h: .Hug, gap: 6.0, style: l.card, pad: ui.Insets.all(16.0) }) { mut v =>
-                theme.icon(mut v, "icon", .Database, theme.DISABLED, 24.0)
+                theme.icon(mut v, "icon", .Database, l.c.disabled, 24.0)
                 v.text("a", "No saved connections yet", l.soft)
                 v.text("b", "Fill in the form and press Save. The password goes to the system keychain, never to a file.", l.note)
             }
@@ -84,7 +84,7 @@ priv fn saved_list(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                 if profile.folder != folder {
                     folder = profile.folder.clone()
                     v.row("folder$p", ui.Box { h: .Fixed(28.0), gap: 6.0, align: .End, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
-                        theme.icon(mut v, "icon", .Folder, theme.MUTED, 13.0)
+                        theme.icon(mut v, "icon", .Folder, l.c.muted, 13.0)
                         v.text("t", folder, l.section)
                     }
                 }
@@ -100,21 +100,21 @@ priv fn saved_card(mut v: ui.View<app.Act>, p: u64, profile: model.Profile, pick
     v.col_ix(p, ui.Box { h: .Hug }) { mut v =>
         v.stack("use", ui.Box { h: .Fixed(50.0), style: if picked { l.on } else { l.item }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
             v.row("card", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                app.dot(mut v, "dot", theme.swatch(profile.colour) ?? theme.HEADER_RULE, 9.0)
+                app.dot(mut v, "dot", l.c.swatch(profile.colour) ?? l.c.header_rule, 9.0)
                 v.col("words", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
                     v.row("top", ui.Box { h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                         v.text_box("name", profile.name, .Hug, .Fixed(18.0), l.text)
-                        if app.env_mark(profile.env) is .Some(mark) { app.badge(mut v, "env", mark.0, mark.1) }
+                        if app.env_mark(l.c, profile.env) is .Some(mark) { app.badge(mut v, "env", mark.0, mark.1) }
                     }
                     v.text_box("where", "${profile.user}@${profile.host}/${profile.dbname}", .Fill, .Fixed(17.0), l.note)
                 }
             }
             // Over the words, which have the whole width until the pointer is here.
-            let plate = v.style(ui.Style { opacity: 0.0005, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true, border_w: app.RING_W, border: .Some(ui.Color.clear()), pressed_border: .Some(theme.rgb(theme.ACCENT)), bg: .Some(theme.rgb(if picked { theme.SELECTION } else { theme.HOVER })), hover_bg: .Some(theme.rgb(if picked { theme.SELECTION } else { theme.HOVER })) })
+            let plate = v.style(ui.Style { opacity: 0.0005, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true, border_w: app.RING_W, border: .Some(ui.Color.clear()), pressed_border: .Some(theme.rgb(l.c.accent)), bg: .Some(theme.rgb(if picked { l.c.selection } else { l.c.hover })), hover_bg: .Some(theme.rgb(if picked { l.c.selection } else { l.c.hover })) })
             v.row("tools", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
-                app.icon_button(mut v, "duplicate", .Copy, "Duplicate ${profile.name}", theme.SECONDARY, plate, .DuplicateProfile { index: p }, 26.0, 14.0)
-                app.icon_button(mut v, "url", .Link2, "Copy the URL of ${profile.name}", theme.SECONDARY, plate, .CopyProfileUrl { index: p }, 26.0, 14.0)
-                app.icon_button(mut v, "forget", .Trash2, "Delete ${profile.name}", theme.SECONDARY, plate, .AskForgetProfile { index: p }, 26.0, 14.0)
+                app.icon_button(mut v, "duplicate", .Copy, "Duplicate ${profile.name}", l.c.secondary, plate, .DuplicateProfile { index: p }, 26.0, 14.0)
+                app.icon_button(mut v, "url", .Link2, "Copy the URL of ${profile.name}", l.c.secondary, plate, .CopyProfileUrl { index: p }, 26.0, 14.0)
+                app.icon_button(mut v, "forget", .Trash2, "Delete ${profile.name}", l.c.secondary, plate, .AskForgetProfile { index: p }, 26.0, 14.0)
             }
         }
         v.on_click(.UseProfile { index: p })
@@ -199,14 +199,14 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                     v.col("c_colour", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
                         v.text("label", "Colour", l.label)
                         v.row("colour", ui.Box { h: .Fixed(theme.FIELD_H), gap: 6.0, align: .Center }) { mut v =>
-                            swatch(mut v, "none", "", f.colour.is_empty())
-                            for name in std.text.split(model.COLOURS, " ") { swatch(mut v, name, name, f.colour == name) }
+                            swatch(mut v, l, "none", "", f.colour.is_empty())
+                            for name in std.text.split(model.COLOURS, " ") { swatch(mut v, l, name, name, f.colour == name) }
                         }
                     }
                 }
                 app.check(mut v, "readonly", "Read-only: refuse every change on this connection", f.read_only, l, .ToggleReadOnly)
                 if f.env == "prod" { app.text_line(mut v, "prod_note", "Production connections ask before writing and start in manual commit.", l.caution) }
-                app.labelled(mut v, "advanced", if f.advanced { .ChevronDown } else { .ChevronRight }, "Advanced: SSH tunnel, certificate, startup SQL", theme.SECONDARY, l.flush, .ToggleAdvanced)
+                app.labelled(mut v, "advanced", if f.advanced { .ChevronDown } else { .ChevronRight }, "Advanced: SSH tunnel, certificate, startup SQL", l.c.secondary, l.flush, .ToggleAdvanced)
                 if f.advanced {
                     v.col("more", ui.Box { h: .Hug, gap: 14.0 }) { mut v =>
                         v.row("r_ssh", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
@@ -243,17 +243,17 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
 }
 
 /// A colour to pick, ringed when it is the one; `name` is empty for no colour.
-priv fn swatch(mut v: ui.View<app.Act>, key: str, name: str, on: bool) {
+priv fn swatch(mut v: ui.View<app.Act>, l: app.Look, key: str, name: str, on: bool) {
     let ring = v.style(ui.Style {
         corners: .Circle, border_w: 1.5
-        border: .Some(if on { theme.rgb(theme.TEXT) } else { ui.Color.clear() })
-        hover_border: .Some(theme.rgb(if on { theme.TEXT } else { theme.HEADER_RULE }))
-        pressed_border: .Some(theme.rgb(theme.ACCENT))
+        border: .Some(if on { theme.rgb(l.c.text) } else { ui.Color.clear() })
+        hover_border: .Some(theme.rgb(if on { l.c.text } else { l.c.header_rule }))
+        pressed_border: .Some(theme.rgb(l.c.accent))
         bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
     })
     v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: ring }) { mut v =>
-        if name.is_empty() { theme.icon(mut v, "none", .Ban, if on { theme.TEXT } else { theme.MUTED }, 15.0) }
-        else { app.dot(mut v, "dot", theme.swatch(name) ?? theme.MUTED, 14.0) }
+        if name.is_empty() { theme.icon(mut v, "none", .Ban, if on { l.c.text } else { l.c.muted }, 15.0) }
+        else { app.dot(mut v, "dot", l.c.swatch(name) ?? l.c.muted, 14.0) }
     }
     v.on_click(.PickColour { name: name.clone() })
     v.describe_label(if name.is_empty() { "No colour" } else { "Colour $name" })
@@ -263,17 +263,17 @@ priv fn swatch(mut v: ui.View<app.Act>, key: str, name: str, on: bool) {
 /// What came of the last thing asked for, in the colour of how it went.
 priv fn outcome(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let (text, look, icon, ink) = if w.conn is .Connecting {
-        ("Connecting to ${w.profile.host}…", l.soft, theme.Icon.RefreshCw, theme.MUTED)
+        ("Connecting to ${w.profile.host}…", l.soft, theme.Icon.RefreshCw, l.c.muted)
     } else if !w.form.error.is_empty() {
-        (w.form.error.clone(), l.bad, theme.Icon.CircleAlert, theme.ACCENT_TEXT)
+        (w.form.error.clone(), l.bad, theme.Icon.CircleAlert, l.c.accent_text)
     } else if !w.trial.message.is_empty() {
-        if w.trial.running { (w.trial.message.clone(), l.soft, theme.Icon.RefreshCw, theme.MUTED) }
-        else if w.trial.ok { (w.trial.message.clone(), l.good, theme.Icon.Check, theme.SUCCESS) }
-        else { (w.trial.message.clone(), l.bad, theme.Icon.CircleAlert, theme.ACCENT_TEXT) }
+        if w.trial.running { (w.trial.message.clone(), l.soft, theme.Icon.RefreshCw, l.c.muted) }
+        else if w.trial.ok { (w.trial.message.clone(), l.good, theme.Icon.Check, l.c.success) }
+        else { (w.trial.message.clone(), l.bad, theme.Icon.CircleAlert, l.c.accent_text) }
     } else if !w.conn_error.is_empty() {
-        (w.conn_error.clone(), l.bad, theme.Icon.CircleAlert, theme.ACCENT_TEXT)
+        (w.conn_error.clone(), l.bad, theme.Icon.CircleAlert, l.c.accent_text)
     } else {
-        (w.status.clone(), l.soft, theme.Icon.Info, theme.MUTED)
+        (w.status.clone(), l.soft, theme.Icon.Info, l.c.muted)
     }
     if text.is_empty() { return }
     v.row("status", ui.Box { h: .Hug, justify: .Center, pad: ui.Insets.xy(32.0, 10.0) }) { mut v =>

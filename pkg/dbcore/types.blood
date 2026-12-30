@@ -127,6 +127,9 @@ pub struct Statement {
     pub keep_tx: bool = false
     /// Opens the transaction for the statement after it: not sent when one is open by then.
     pub begins: bool = false
+    /// Opens a transaction for itself when none is open, and leaves it open unless it fails:
+    /// then, or when it could not even be begun, there is none afterwards either.
+    pub opens: bool = false
 }
 
 /// What the model asks the runtime to do.

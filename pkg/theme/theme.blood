@@ -1,46 +1,162 @@
 /// The one place colours, type sizes and row heights are decided
-/// (docs/spec/DESIGN.md). Crimson over warm neutrals; nothing here is blue.
+/// (docs/spec/DESIGN.md). Crimson over warm neutrals, dark or light; nothing here is blue.
 namespace theme
 
-// Surfaces, darkest first.
-pub const WINDOW: u32 = 0x0c0c0c
-pub const CANVAS: u32 = 0x101012
-pub const FIELD: u32 = 0x111113
-pub const SIDEBAR: u32 = 0x161618
-pub const CHROME: u32 = 0x1a1a1d
-pub const RAISED: u32 = 0x212125
-pub const HOVER: u32 = 0x29292e
-pub const SELECTION: u32 = 0x33333b
-/// Under the statement that Run would send.
-pub const STATEMENT: u32 = 0x2b2b35
-// Lines.
-pub const SEPARATOR: u32 = 0x303034
-pub const GRID_RULE: u32 = 0x242428
-pub const HEADER_RULE: u32 = 0x45454c
-// Ink.
-pub const TEXT: u32 = 0xf4eeee
-pub const SECONDARY: u32 = 0xc3bfc4
-pub const MUTED: u32 = 0xa4a1a8
-pub const DISABLED: u32 = 0x77747c
-// The accent, and what goes with it.
-pub const ACCENT: u32 = 0xe01e3c
-pub const ACCENT_HOVER: u32 = 0xec2947
-pub const ACCENT_PRESSED: u32 = 0xbd1631
-pub const ACCENT_TEXT: u32 = 0xff788b
-pub const ACCENT_SURFACE: u32 = 0x30171d
-pub const WARNING: u32 = 0xe4b878
-pub const WARNING_SURFACE: u32 = 0x2c2418
-pub const SUCCESS: u32 = 0x91c8ac
-// SQL.
-pub const SQL_KEYWORD: u32 = 0xefa2af
-pub const SQL_STRING: u32 = 0xb5c9af
-pub const SQL_NUMBER: u32 = 0xdcc39f
-pub const SQL_COMMENT: u32 = 0x96939d
-// Rows of the grid that hold changes not yet applied.
-pub const ROW_EDITED: u32 = 0x3a2f1a
-pub const ROW_INSERTED: u32 = 0x1d3327
-pub const ROW_DELETED: u32 = 0x3d1a20
-pub const ROW_CONFLICT: u32 = 0x5a1f2c
+/// Every colour there is, by what it is for. A window draws with one of the two sets below
+/// and never names a colour of its own.
+@derive(Copy)
+pub struct Colors {
+    /// Whether it is dark ink on light ground.
+    pub light: bool
+    // Surfaces: in the dark the lowest is the darkest.
+    pub window: u32
+    pub canvas: u32
+    pub field: u32
+    pub sidebar: u32
+    pub chrome: u32
+    pub raised: u32
+    pub hover: u32
+    pub selection: u32
+    /// Under the statement that Run would send.
+    pub statement: u32
+    // Lines.
+    pub separator: u32
+    pub grid_rule: u32
+    pub header_rule: u32
+    // Ink.
+    pub text: u32
+    pub secondary: u32
+    pub muted: u32
+    pub disabled: u32
+    // The accent, and what goes with it.
+    pub accent: u32
+    pub accent_hover: u32
+    pub accent_pressed: u32
+    /// The accent as ink.
+    pub accent_text: u32
+    pub accent_surface: u32
+    /// What stands on the accent.
+    pub on_accent: u32
+    /// Under a button that destroys, while the pointer is on it.
+    pub danger_hover: u32
+    pub warning: u32
+    pub warning_surface: u32
+    pub success: u32
+    // SQL.
+    pub sql_keyword: u32
+    pub sql_string: u32
+    pub sql_number: u32
+    pub sql_comment: u32
+    // Rows of the grid that hold changes not yet applied.
+    pub row_edited: u32
+    pub row_inserted: u32
+    pub row_deleted: u32
+    pub row_conflict: u32
+    // Laid thinly over what is there: the line of the caret, and all that is behind a dialog.
+    pub wash: u32
+    pub shade: u32
+    // What a connection can be marked with.
+    pub red: u32
+    pub orange: u32
+    pub yellow: u32
+    pub green: u32
+    pub teal: u32
+    pub purple: u32
+}
+
+pub const DARK: Colors = Colors {
+    light: false
+    window: 0x0c0c0c
+    canvas: 0x101012
+    field: 0x111113
+    sidebar: 0x161618
+    chrome: 0x1a1a1d
+    raised: 0x212125
+    hover: 0x29292e
+    selection: 0x33333b
+    statement: 0x2b2b35
+    separator: 0x303034
+    grid_rule: 0x242428
+    header_rule: 0x45454c
+    text: 0xf4eeee
+    secondary: 0xc3bfc4
+    muted: 0xa4a1a8
+    disabled: 0x77747c
+    accent: 0xe01e3c
+    accent_hover: 0xec2947
+    accent_pressed: 0xbd1631
+    accent_text: 0xff788b
+    accent_surface: 0x30171d
+    on_accent: 0xffffff
+    danger_hover: 0xbd1631
+    warning: 0xe4b878
+    warning_surface: 0x2c2418
+    success: 0x91c8ac
+    sql_keyword: 0xefa2af
+    sql_string: 0xb5c9af
+    sql_number: 0xdcc39f
+    sql_comment: 0x96939d
+    row_edited: 0x3a2f1a
+    row_inserted: 0x1d3327
+    row_deleted: 0x3d1a20
+    row_conflict: 0x5a1f2c
+    wash: 0xffffff
+    shade: 0x000000
+    red: 0xd9534f
+    orange: 0xe8862e
+    yellow: 0xd9c32e
+    green: 0x5fae7b
+    teal: 0x6fa8a0
+    purple: 0xa9749f
+}
+
+pub const LIGHT: Colors = Colors {
+    light: true
+    window: 0xe9e5e3
+    canvas: 0xfdfcfb
+    field: 0xffffff
+    sidebar: 0xf3f0ee
+    chrome: 0xefebe9
+    raised: 0xf6f3f1
+    hover: 0xe7e1df
+    selection: 0xdbd3d1
+    statement: 0xf4eaea
+    separator: 0xd8d1ce
+    grid_rule: 0xebe6e3
+    header_rule: 0xb8afac
+    text: 0x1f1a1b
+    secondary: 0x4a4345
+    muted: 0x645b5e
+    disabled: 0x7a7074
+    accent: 0xc8183a
+    accent_hover: 0xd92345
+    accent_pressed: 0xa51230
+    accent_text: 0xb01530
+    accent_surface: 0xfbe6e9
+    on_accent: 0xffffff
+    danger_hover: 0xf5cdd3
+    warning: 0x80520a
+    warning_surface: 0xfbf0da
+    success: 0x1f6843
+    sql_keyword: 0xa61c3c
+    sql_string: 0x3a6631
+    sql_number: 0x84500f
+    sql_comment: 0x6d6564
+    row_edited: 0xfbedc8
+    row_inserted: 0xdaf1e2
+    row_deleted: 0xf9dcdf
+    row_conflict: 0xf3b9c2
+    wash: 0x000000
+    shade: 0x000000
+    red: 0xb93a36
+    orange: 0xa3540e
+    yellow: 0x786500
+    green: 0x2b7346
+    teal: 0x2a6d66
+    purple: 0x7d4674
+}
+
+pub fn colors(light: bool) -> theme.Colors { if light { theme.LIGHT } else { theme.DARK } }
 
 // Sizes, in points.
 pub const TITLE_H: f32 = 38.0
@@ -64,14 +180,14 @@ pub fn font(pt: f32 = 13.0, weight: u8 = 0) -> ui.Font { ui.Font.sized(pt, weigh
 pub fn mono(pt: f32 = 13.0) -> ui.Font { ui.Font.sized(pt, ui.FACE_MONO) }
 
 /// The colour picked for a connection, or `.None` for a name that is not one.
-pub fn swatch(name: str) -> Option<u32> {
-    if name == "red" { return .Some(0xd9534f) }
-    if name == "orange" { return .Some(0xe8862e) }
-    if name == "yellow" { return .Some(0xd9c32e) }
-    if name == "green" { return .Some(0x5fae7b) }
+pub fn Colors.swatch(c: theme.Colors, name: str) -> Option<u32> {
+    if name == "red" { return .Some(c.red) }
+    if name == "orange" { return .Some(c.orange) }
+    if name == "yellow" { return .Some(c.yellow) }
+    if name == "green" { return .Some(c.green) }
     // Connections saved before teal took its place still say blue.
-    if name == "teal" || name == "blue" { return .Some(0x6fa8a0) }
-    if name == "purple" { return .Some(0xa9749f) }
+    if name == "teal" || name == "blue" { return .Some(c.teal) }
+    if name == "purple" { return .Some(c.purple) }
     .None
 }
 

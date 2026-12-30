@@ -561,6 +561,7 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
     w.catalog_changed = false
     w.session_locked = false
     w.settings_touched = false
+    w.import_plan = .None
     let dialog = std.mem.replace(mut w.dialog, .Closed)
     match move dialog {
         .GiveUp | .Confirm { .. } | .Review { .. } | .CopyAs { .. } | .Export { .. } | .Import { .. } | .Ddl { .. } => {}
@@ -631,6 +632,7 @@ priv fn give_up(mut x: app.Ctx, mut w: app.Win) {
 /// runs the startup SQL.
 priv fn session_ready(mut x: app.Ctx, mut w: app.Win) {
     w.conn = .Connected
+    w.session_no += 1
     // Before anything is read, so that each page knows where it came from.
     let _ = app.command(mut x, w, .Catalog, "$READ_ONLY_SQL; $IDENTITY_SQL", .Identity)
     run_search(mut x, mut w)
@@ -812,6 +814,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 }
             }
             w.tabs[i].table.meta = .Some(meta)
+            w.tabs[i].table.meta_in = w.session_no
             if w.tabs[i].table.columns_result is .None { w.tabs[i].table.refresh() }
             app.load_page(mut x, mut w, i)
         }
@@ -834,7 +837,10 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 w.tabs[i].table.rereading = false
             } else if !page_belongs(mut x, mut w, i, results[0]) { return }
             app.page_arrived(mut w.tabs[i].table, results[0])
-            if dbcore.first_error(results).is_none() { w.tabs[i].table.loaded_on = w.server.clone() }
+            if dbcore.first_error(results).is_none() {
+                w.tabs[i].table.loaded_on = w.server.clone()
+                w.tabs[i].table.loaded_in = w.session_no
+            }
             // An open editor or copy dialog points at rows that were replaced.
             w.tabs[i].grid.editing = .None
             if !w.tabs[i].table.error.is_empty() { return }
@@ -1254,6 +1260,12 @@ priv const IDENTITY_SQL: str = "select s.system_identifier::text || '/' || d.oid
 priv fn reload_tables(mut x: app.Ctx, mut w: app.Win) {
     for t in 0..w.tabs.len() {
         if !(w.tabs[t].kind is .Table) || w.tabs[t].table.meta is .None { continue }
+        if w.tabs[t].table.reshaped && w.tx is .Idle && w.tabs[t].table.staged.is_empty() {
+            w.tabs[t].table.reshaped = false
+            w.tabs[t].table.notice = ""
+            app.reload_table(mut x, mut w, t)
+            continue
+        }
         w.tabs[t].table.forget_count()
         app.load_page(mut x, mut w, t)
     }
@@ -2393,6 +2405,11 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             cmds.focus(app.dialog_id().child("folder"))
         }
         .TextSize { delta } => app.change_text(mut s.ctx, delta)
+        .Appearance { light } => {
+            if s.ctx.prefs.light == light { return }
+            s.ctx.prefs.light = light
+            app.save_prefs(mut s.ctx)
+        }
         .PageRows { rows } => app.change_rows(mut s, rows)
         .SettingsFolder { text } => { if s.windows[i].dialog is .Settings { .. } { s.windows[i].dialog = .Settings { folder: move text } } }
         .UseFolder => app.use_folder(mut s.ctx, mut s.windows[i])
@@ -2534,6 +2551,11 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             app.ask_ddl(mut s.ctx, mut s.windows[i], op, on)
             // Never on the button that does it.
             cmds.focus(app.dialog_id().child(if op is .RenameSchema | .RenameTable | .RenameRoutine { "value" } else { "actions" }))
+        }
+        .AlterPart { tab, op, id } => {
+            if app.alter_part(mut s.windows[i], tab, op, id) {
+                cmds.focus(app.dialog_id().child(if op is .AddColumn | .CreateIndex { "name" } else if op is .RenameColumn | .ColumnType | .ColumnDefault { "value" } else { "actions" }))
+            }
         }
         .CopyText { text } => copy_words(mut s, i, text)
         .CopyStructure => {
@@ -2912,6 +2934,14 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let w = s.windows[i].tabs[t].grid.view_w
             let h = s.windows[i].tabs[t].grid.view_h
             app.grid_apply(mut s.windows[i].tabs[t], .Key { key: if delta < 0 { .Up } else { .Down }, shift: false, cmd: false, w, h })
+        }
+        .TabDrag { tab, phase, x, row } => {
+            app.drag_tab(mut s.windows[i], tab, phase, x, row)
+            if phase is .Down && s.windows[i].find_tab(tab) is .Some(n) { select_tab(mut s, i, n, mut cmds) }
+        }
+        .TabBy { back } => {
+            let .Some(n) = active_tab(s.windows[i]) else { return }
+            if !back { app.move_tab(mut s.windows[i], n, n + 1) } else if n > 0 { app.move_tab(mut s.windows[i], n, n - 1) }
         }
         .SideDrag { phase, x } => app.drag_side(mut s.ctx, mut s.windows[i], phase, x)
         .RecordDrag { phase, x } => app.drag_record(mut s.ctx, mut s.windows[i], phase, x)
@@ -3541,7 +3571,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .DdlSchema { text } => edit_ddl(mut s.windows[i], { mut d => { d.schema = text.clone(); by_name(mut d) } })
         .DdlTable { text } => edit_ddl(mut s.windows[i], { mut d => { d.table = text.clone(); by_name(mut d) } })
-        .DdlName { text } => edit_ddl(mut s.windows[i], { mut d => { d.name = text.clone(); if !d.op.on_column() { by_name(mut d) } } })
+        .DdlName { text } => edit_ddl(mut s.windows[i], { mut d => { d.name = text.clone(); if !d.op.on_column() && !d.fixed { by_name(mut d) } } })
         .DdlValue { text } => edit_ddl(mut s.windows[i], { mut d => d.value = text.clone() })
         .DdlFlag => edit_ddl(mut s.windows[i], { mut d => d.flag = !d.flag })
         .DdlTree => edit_ddl(mut s.windows[i], { mut d => d.all = !d.all })

@@ -1,0 +1,118 @@
+/// The review of the import's fixes (`docs/reviews/2026-12-30-codex-import-fixes-review.md`).
+namespace testkit
+
+/// The connection ends by itself and is opened again from the form.
+priv fn rs_again(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = '$db'")
+    assert r9_until(mut t, { h => !(h.s.app.windows[0].conn is .Connected) })
+    t.run_command("connect")
+    if !(hh_win(t).conn is .Connected) { t.click(t.form("actions").child("connect")) }
+    t.pump()
+    assert hh_win(t).conn is .Connected
+}
+
+test "[IO-07] F1 nothing is imported into a table whose rows were read on the connection before" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rs_old", "$RQ_SQL; insert into item values (9, 'n', 'n'); create table gate(n int); insert into gate values (1)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,a\n1,x\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rs_old", "item")
+        r4_act(mut t, .WhereText { text: "1 / (select count(*) from gate) > 0" })
+        r4_act(mut t, .ApplyWhere)
+        t.pump()
+        assert hh_tab(t).table.data.rows.len() == 1
+        // Previewed before the connection changed: the preview goes with it.
+        rq_preview(mut t, "$root/in.csv")
+        testkit.exec("dbx_rs_old", "delete from gate")
+        rs_again(mut t, "dbx_rs_old")
+        assert hh_win(t).import_plan is .None && !(hh_win(t).dialog is .Import { .. })
+        // The server is known and is the same, but the page could not be read from it.
+        assert !hh_win(t).server.is_empty() && !hh_tab(t).table.error.is_empty() && hh_tab(t).table.data.rows.len() == 1
+        rq_preview(mut t, "$root/in.csv")
+        t.click(ra_button("import"))
+        assert t.shows("not read on this connection") && rq_count("dbx_rs_old") == "1"
+        t.key(.Escape)
+        testkit.exec("dbx_rs_old", "insert into gate values (1)")
+        r4_act(mut t, .Reload)
+        t.pump()
+        rq_preview(mut t, "$root/in.csv")
+        t.click(ra_button("import"))
+        assert t.shows("1 row imported into item") && rq_count("dbx_rs_old") == "2"
+        dl_drop("dbx_rs_old")
+    }
+}
+
+test "[IO-07] F3 an old snapshot does not hide that a column's type changed since the preview" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rs_type", "create table item(id int primary key, price numeric(10,2)); create table other(n int)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,price\n1,12.75\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rs_type", "item")
+        for level in ["repeatable read", "serializable"] {
+            r4_sql(mut t, "begin isolation level $level; insert into other values (1)")
+            rq_preview(mut t, "$root/in.csv")
+            testkit.exec("dbx_rs_type", "alter table item alter price type numeric(10,${if level == "serializable" { "2" } else { "0" }})")
+            t.click(ra_button("import"))
+            assert t.shows("a column of item was changed since the file was previewed")
+            assert hh_win(t).tx is .InTransaction
+            t.key(.Escape)
+            t.run_command("rollback")
+            assert rq_count("dbx_rs_type") == "0"
+        }
+        // Unchanged, it goes in, and nothing of the check is left behind.
+        r4_sql(mut t, "begin isolation level repeatable read; insert into other values (1)")
+        rq_preview(mut t, "$root/in.csv")
+        t.click(ra_button("import"))
+        assert t.shows("1 row imported into item. Commit to keep them")
+        t.run_command("commit")
+        assert ci_one("dbx_rs_type", "select price from item") == "12.75" && ci_one("dbx_rs_type", "select count(*) from pg_class where relname like 'vein%'") == "0"
+        dl_drop("dbx_rs_type")
+    }
+}
+
+test "[IO-07] F4 a file refused before anything was sent leaves no transaction open in manual commit" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rs_manual", RQ_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,a\n1,x\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_rs_manual", "item")
+        t.run_command("manual commit")
+        assert hh_win(t).manual
+        rq_preview(mut t, "$root/in.csv")
+        std.sys.write_text("$root/in.csv", "id,a\n1,x\n2,y\n")?
+        t.click(ra_button("import"))
+        assert t.shows("changed since it was previewed") && hh_win(t).tx is .Idle
+        // Nor does one the server refuses.
+        std.sys.write_text("$root/in.csv", "id,a\none,x\n")?
+        rq_preview(mut t, "$root/in.csv")
+        t.click(ra_button("import"))
+        assert t.shows("Nothing was imported. Line 2 of in.csv") && hh_win(t).tx is .Idle
+        t.key(.Escape)
+        // One that works opens it, and waits for the commit.
+        std.sys.write_text("$root/in.csv", "id,a\n1,x\n")?
+        rq_preview(mut t, "$root/in.csv")
+        t.click(ra_button("import"))
+        assert t.shows("1 row imported into item. Commit to keep them") && hh_win(t).tx is .InTransaction && rq_count("dbx_rs_manual") == "0"
+        // What was open before a refusal stays open.
+        rq_preview(mut t, "$root/in.csv")
+        std.sys.write_text("$root/in.csv", "id,a\n2,x\n3,x\n")?
+        t.click(ra_button("import"))
+        assert t.shows("changed since it was previewed") && hh_win(t).tx is .InTransaction
+        t.key(.Escape)
+        t.run_command("commit")
+        assert rq_count("dbx_rs_manual") == "1"
+        dl_drop("dbx_rs_manual")
+    }
+}

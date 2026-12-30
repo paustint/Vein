@@ -277,7 +277,7 @@ pub fn cell_dialog(c: app.CellText, l: app.Look, mut v: ui.View<app.Act>) {
     }
     let lines = c.editor.line_count()
     let room = std.num.max(((v.vp().h - 300.0) / c.editor.line_h()).to_u64(), 4)
-    cell_well(c, std.num.min(room, CELL_LINES), CELL_W - 40.0, mut v)
+    cell_well(c, std.num.min(room, CELL_LINES), CELL_W - 40.0, l, mut v)
     if !c.error.is_empty() {
         app.text_line(mut v, "error", c.error, if c.leaving { l.caution } else { l.bad })
     } else if c.json && c.editor.text_lf().len() < JSON_MOST && !(c.original is .None && !c.changed()) {
@@ -287,10 +287,10 @@ pub fn cell_dialog(c: app.CellText, l: app.Look, mut v: ui.View<app.Act>) {
         app.text_line(mut v, "size", if lines == 1 { "1 line" } else { "$lines lines" }, l.note)
     }
     app.dialog_actions(mut v) { mut v =>
-        app.labelled(mut v, "copy", .Copy, "Copy", theme.SECONDARY, l.ghost, .CopyDialog)
-        if c.json || c.editor.text_lf().starts_with("{") || c.editor.text_lf().starts_with("[") { app.labelled(mut v, "format", .AlignLeft, "Format JSON", theme.SECONDARY, l.ghost, .CellFormat) }
-        if !c.required { app.labelled(mut v, "null", .Ban, "Set NULL", theme.SECONDARY, l.ghost, .CellNull) }
-        if c.can_be_emptied() { app.labelled(mut v, "empty", .Minus, "Set to empty text", theme.SECONDARY, l.ghost, .CellEmpty) }
+        app.labelled(mut v, "copy", .Copy, "Copy", l.c.secondary, l.ghost, .CopyDialog)
+        if c.json || c.editor.text_lf().starts_with("{") || c.editor.text_lf().starts_with("[") { app.labelled(mut v, "format", .AlignLeft, "Format JSON", l.c.secondary, l.ghost, .CellFormat) }
+        if !c.required { app.labelled(mut v, "null", .Ban, "Set NULL", l.c.secondary, l.ghost, .CellNull) }
+        if c.can_be_emptied() { app.labelled(mut v, "empty", .Minus, "Set to empty text", l.c.secondary, l.ghost, .CellEmpty) }
         app.gap(mut v, "fill")
         app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
         app.button(mut v, "save", "Stage change  ⌘S", l.primary, .CellSave)
@@ -298,21 +298,21 @@ pub fn cell_dialog(c: app.CellText, l: app.Look, mut v: ui.View<app.Act>) {
 }
 
 /// The text itself, `rows` lines of it on a ground `inner` points wide, with its bars.
-priv fn cell_well(c: app.CellText, rows: u64, inner: f32, mut v: ui.View<app.Act>) {
-    let well = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), radius: theme.RADIUS, border_w: 1.0, border: .Some(theme.rgb(theme.SEPARATOR)), clip_children: true })
+priv fn cell_well(c: app.CellText, rows: u64, inner: f32, l: app.Look, mut v: ui.View<app.Act>) {
+    let well = v.style(ui.Style { bg: .Some(theme.rgb(l.c.canvas)), radius: theme.RADIUS, border_w: 1.0, border: .Some(theme.rgb(l.c.separator)), clip_children: true })
     v.row("text", ui.Box { h: .Fixed(rows.to_f32() * c.editor.line_h() + 12.0), style: well, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
-        editor.gutter_rule(c.editor, mut v)
-        v.scope("cell", { move m: editor.Msg => app.Act.Editor { tab: 0, msg: m } }) { mut e => editor.draw(c.editor, c.spans.view_of(), mut e) }
-        app.editor_scrollbar(mut v, 0, c.editor, c.bar_grab, rows)
+        editor.gutter_rule(c.editor, l.c, mut v)
+        v.scope("cell", { move m: editor.Msg => app.Act.Editor { tab: 0, msg: m } }) { mut e => editor.draw(c.editor, c.spans.view_of(), l.c, mut e) }
+        app.editor_scrollbar(mut v, l, 0, c.editor, c.bar_grab, rows)
     }
     let cols = editor.cols_in(c.editor, inner - if c.editor.line_count() > rows { grid.BAR_W } else { 0.0 }, mut v)
-    if c.editor.columns() > cols { app.editor_side_bar(mut v, 0, c.editor, c.side_grab, cols, inner) }
+    if c.editor.columns() > cols { app.editor_side_bar(mut v, l, 0, c.editor, c.side_grab, cols, inner) }
 }
 
 /// The same editor at its field's place in the record sidebar, `inner` points wide.
 pub fn cell_beside(c: app.CellText, inner: f32, l: app.Look, mut v: ui.View<app.Act>) {
     v.col("beside", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
-        cell_well(c, std.num.min(std.num.max(c.editor.line_count(), 4), 12), inner, mut v)
+        cell_well(c, std.num.min(std.num.max(c.editor.line_count(), 4), 12), inner, l, mut v)
         if !c.error.is_empty() { app.text_line(mut v, "error", c.error, if c.leaving { l.caution } else { l.bad }) }
         v.row("actions", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 6.0, align: .Center }) { mut v =>
             v.button_box("window", "Open in full", .Hug, .Fixed(22.0), l.dim, .CellWindow)
@@ -324,12 +324,12 @@ pub fn cell_beside(c: app.CellText, inner: f32, l: app.Look, mut v: ui.View<app.
 }
 
 /// The bar under an editor `cols` columns wide with a longer line, on a track `track` long.
-pub fn editor_side_bar(mut v: ui.View<app.Act>, tab: u64, st: editor.State, grab: Option<f32>, cols: u64, track: f32) {
+pub fn editor_side_bar(mut v: ui.View<app.Act>, l: app.Look, tab: u64, st: editor.State, grab: Option<f32>, cols: u64, track: f32) {
     let all = st.columns().to_f32()
     let view = cols.to_f32()
     let at = std.num.min(st.left, st.most_left(cols)).to_f32()
     let (start, len) = grid.thumb(all, view, at, track)
-    v.row("side_bar", ui.Box { w: .Fixed(track), h: .Fixed(grid.BAR_W) }) { mut v => grid.horizontal_bar(mut v, "bar", start, len, theme.CANVAS) }
+    v.row("side_bar", ui.Box { w: .Fixed(track), h: .Fixed(grid.BAR_W) }) { mut v => grid.horizontal_bar(mut v, l.c, "bar", start, len, l.c.canvas) }
     let rows = st.rows
     v.on_input({ move e =>
         let hold: Option<f32> = match e.kind {
@@ -355,14 +355,14 @@ pub fn editor_side_bar(mut v: ui.View<app.Act>, tab: u64, st: editor.State, grab
 }
 
 /// The bar beside an editor `rows` lines tall that holds more; `tab` 0 is the cell's.
-pub fn editor_scrollbar(mut v: ui.View<app.Act>, tab: u64, st: editor.State, grab: Option<f32>, rows: u64) {
+pub fn editor_scrollbar(mut v: ui.View<app.Act>, l: app.Look, tab: u64, st: editor.State, grab: Option<f32>, rows: u64) {
     let lines = st.line_count()
     if lines <= rows { return }
     let place = app.Scroller { at: st.top.to_f32(), grab }
     let track = rows.to_f32() * st.line_h()
     let cols = st.cols
     let line_h = st.line_h()
-    v.col("hold", ui.Box { w: .Fixed(grid.BAR_W), h: .Fill }) { mut v => app.scroller_bar(mut v, "bar", place, lines, rows, track, theme.CANVAS) }
+    v.col("hold", ui.Box { w: .Fixed(grid.BAR_W), h: .Fill }) { mut v => app.scroller_bar(mut v, l, "bar", place, lines, rows, track, l.c.canvas) }
     v.on_input({ move e =>
         if e.kind is .Wheel { dx, dy, .. } { .Send(.Editor { tab, msg: editor.Msg { act: .Scroll { dy, dx }, rows, cols } }) }
         else if place.input(e, lines, rows, line_h, track) is .Some(to) { .Send(.EditorBar { tab, top: std.f32.round(to.at).to_u64(), grab: to.grab }) }

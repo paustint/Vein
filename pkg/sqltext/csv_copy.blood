@@ -10,8 +10,8 @@ pub struct CopyOptions {
     pub picks: Vec<u64>
     /// What the header has to say; empty when anything will do.
     pub names: Vec<str> = []
-    /// Bytes one record may have: it is held whole, and a quote that is never closed makes
-    /// one of all that follows it.
+    /// Bytes one record may have, without its line end: it is held whole, and a quote that is
+    /// never closed makes one of all that follows it.
     pub longest: u64 = RECORD_MAX
 }
 
@@ -75,8 +75,11 @@ pub fn CopyStream.feed(mut s: CopyStream, piece: [u8], mut out: std.bytes.Bytes)
     while i < piece.len() {
         let c = piece[i]
         i += 1
-        s.held += 1
-        if s.held > s.options.longest { fail CsvError { line: s.record_line, fault: .TooLong } }
+        // Whatever ends the record is not part of it, be it one byte or two.
+        if s.at == .Quoted || (c != '\n' && c != '\r') {
+            s.held += 1
+            if s.held > s.options.longest { fail CsvError { line: s.record_line, fault: .TooLong } }
+        }
         let after_return = s.returned
         s.returned = c == '\r'
         match s.at {

@@ -8,7 +8,8 @@ pub struct PartLine {
     pub title: str
     pub key: str
     pub icon: Option<theme.Icon> = .None
-    pub ink: u32 = theme.MUTED
+    /// Part of the primary key.
+    pub keyed: bool = false
     pub name: str = ""
     /// A type or a size, in a column of its own.
     pub kind: str = ""
@@ -17,6 +18,8 @@ pub struct PartLine {
     pub copy: str = ""
     /// A table it names, to be opened.
     pub open: Option<model.Relation> = .None
+    /// What it is, when it can be changed from here.
+    pub is: app.PartIs = .Other
     /// Text of several lines, shown whole.
     pub body: bool = false
 }
@@ -127,7 +130,7 @@ pub fn structure_lines(t: app.TableTab) -> Vec<app.PartLine> {
         if c.identity { rest.push(if c.always { "identity, always" } else { "identity" }) }
         if said.lookup(c.name) is .Some(text) { rest.push(text.clone()) }
         let words = std.text.join(rest, "  ·  ")
-        out.push(app.PartLine { title: "COLUMNS", key: "c$n", icon: if keyed { .Some(.KeyRound) } else { .None }, ink: theme.WARNING, name: c.name.clone(), kind: c.type_name.clone(), rest: words.clone(), copy: "${c.name} ${c.type_name}${if words.is_empty() { "" } else { "  $words" }}" })
+        out.push(app.PartLine { title: "COLUMNS", key: "c$n", icon: if keyed { .Some(.KeyRound) } else { .None }, keyed, is: .Column { attnum: c.attnum.clone(), not_null: c.not_null, given: c.generated || c.identity }, name: c.name.clone(), kind: c.type_name.clone(), rest: words.clone(), copy: "${c.name} ${c.type_name}${if words.is_empty() { "" } else { "  $words" }}" })
     }
     for n in 0..t.fks.len() {
         let fk = t.fks[n]
@@ -140,6 +143,8 @@ pub fn structure_lines(t: app.TableTab) -> Vec<app.PartLine> {
     let titles: Vec<str> = ["INDEXES", "CONSTRAINTS", "REFERENCED BY", "TRIGGERS"]
     let icons: Vec<theme.Icon> = [.ListOrdered, .CircleDot, .Link2, .Terminal]
     for g in 0..kinds.len() {
+        // The heading is there to add one to.
+        if g == 0 && t.parts.is_some() && (t.rel.kind == "r" || t.rel.kind == "p" || t.rel.kind == "m") && !parts.any({ p => p.kind == "index" }) { out.push(app.PartLine { title: titles[0].clone(), key: "noindex", rest: "none" }) }
         for n in 0..parts.len() {
             let p = parts[n]
             if p.kind != kinds[g] { continue }
@@ -147,7 +152,8 @@ pub fn structure_lines(t: app.TableTab) -> Vec<app.PartLine> {
             // stands before them.
             let whole = g == 0 || g == 3
             let rest = if p.note.is_empty() { p.definition.clone() } else { "(${p.note})  ${p.definition}" }
-            out.push(app.PartLine { title: titles[g].clone(), key: "p$n", icon: .Some(icons[g]), name: p.name.clone(), rest: move rest, copy: if whole { p.definition.clone() } else { "${p.name} ${p.definition}" } })
+            let is: app.PartIs = if g == 0 { .Index { oid: p.id.clone(), kept: parts.any({ o => o.kind == "constraint" && o.id == p.id }) } } else { .Other }
+            out.push(app.PartLine { title: titles[g].clone(), key: "p$n", is: move is, icon: .Some(icons[g]), name: p.name.clone(), rest: move rest, copy: if whole { p.definition.clone() } else { "${p.name} ${p.definition}" } })
         }
     }
     if t.storage is .Some(z) && !z.children.is_empty() {
@@ -187,14 +193,17 @@ pub fn structure_text(t: app.TableTab) -> str {
 /// Heights of a heading and of the space after the last line.
 priv const TITLE_ROW: f32 = 38.0
 
-priv fn part_title(mut v: ui.View<app.Act>, key: str, text: str, l: app.Look) {
-    v.row(key, ui.Box { h: .Fixed(TITLE_ROW), align: .End, pad: ui.Insets.xy(16.0, 8.0) }) { mut v => v.text("t", text, l.section) }
+priv fn part_title(mut v: ui.View<app.Act>, key: str, text: str, add: Option<(str, app.Act)>, l: app.Look) {
+    v.row(key, ui.Box { h: .Fixed(TITLE_ROW), gap: 6.0, align: .End, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+        v.text("t", text, l.section)
+        if add is .Some(a) { app.icon_button(mut v, "add", .Plus, a.0, l.c.muted, l.ghost, a.1.clone(), 18.0, 13.0) }
+    }
 }
 
 /// A line: a name, what it is, and the rest.
-priv fn part_row(mut v: ui.View<app.Act>, p: app.PartLine, lit: bool, l: app.Look) {
+priv fn part_row(mut v: ui.View<app.Act>, p: app.PartLine, lit: bool, change: bool, l: app.Look) {
     v.row(p.key, ui.Box { h: .Fixed(app.LINE_H), gap: 10.0, align: .Center, style: if lit { l.on } else { l.item }, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-        if p.icon is .Some(which) { theme.icon(mut v, "icon", which, p.ink, 13.0) } else { v.spacer("icon", .Fixed(13.0), .Fixed(13.0)) }
+        if p.icon is .Some(which) { theme.icon(mut v, "icon", which, if p.keyed { l.c.warning } else { l.c.muted }, 13.0) } else { v.spacer("icon", .Fixed(13.0), .Fixed(13.0)) }
         v.text_box("name", p.name, .Fixed(220.0), .Hug, l.text)
         // Code, a type or a definition, in the second column; what is said of it in the third.
         if !p.kind.is_empty() {
@@ -203,22 +212,34 @@ priv fn part_row(mut v: ui.View<app.Act>, p: app.PartLine, lit: bool, l: app.Loo
         } else {
             v.text_box("rest", grid.display_text(p.rest, 400), .Fill, .Fixed(app.TEXT_H), if p.title == "ABOUT" { l.soft } else { l.code })
         }
-        if p.open is .Some(rel) { app.icon_button(mut v, "open", .Table2, "Open ${rel.name}", theme.MUTED, l.reveal, .OpenRelation { rel: rel.clone() }, 21.0, 13.0) }
-        if !p.copy.is_empty() { app.icon_button(mut v, "copy", .Copy, "Copy ${if p.name.is_empty() { "this" } else { p.name.clone() }}", theme.MUTED, l.reveal, .CopyText { text: p.copy.clone() }, 21.0, 13.0) }
+        if p.open is .Some(rel) { app.icon_button(mut v, "open", .Table2, "Open ${rel.name}", l.c.muted, l.reveal, .OpenRelation { rel: rel.clone() }, 21.0, 13.0) }
+        if change {
+            // The row's menu, for whoever does not look for one under the right button.
+            let target: app.Target = .Part { name: p.name.clone(), text: p.copy.clone(), open: p.open.clone(), is: p.is.clone() }
+            app.icon_button(mut v, "change", .Pencil, "Change ${p.name}", l.c.muted, l.reveal, .ContextClose, 21.0, 13.0)
+            v.on_input_masked(ui.InputMask.of(.Down), { move e =>
+                if e.kind is .Down { button: .Left, .. } { .Send(.OpenContext { target: target.clone(), x: e.rect.x, y: e.rect.y + e.rect.h }) } else { .Pass }
+            })
+        }
+        if !p.copy.is_empty() { app.icon_button(mut v, "copy", .Copy, "Copy ${if p.name.is_empty() { "this" } else { p.name.clone() }}", l.c.muted, l.reveal, .CopyText { text: p.copy.clone() }, 21.0, 13.0) }
     }
 }
 
 pub fn structure(w: app.Win, t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
+    let tab: u64 = if w.active < w.tabs.len() { w.tabs[w.active].id } else { 0 }
     v.scroll("structure", ui.Box { h: .Fill }) { mut v =>
         let title = ""
         for p in app.structure_lines(t) {
             if p.title != title {
                 title = p.title.clone()
-                part_title(mut v, "h$title", title, l)
+                let add: Option<(str, app.Act)> = if title == "COLUMNS" && w.may_alter(t, true) { .Some(("Add a column", .AlterPart { tab, op: .AddColumn, id: "" })) }
+                    else if title == "INDEXES" && w.may_alter(t, false) { .Some(("Add an index", .AlterPart { tab, op: .CreateIndex, id: "" })) } else { .None }
+                part_title(mut v, "h$title", title, add, l)
             }
             let name = p.name.clone()
             let copy = p.copy.clone()
             let rel = p.open.clone()
+            let is = p.is.clone()
             if p.body {
                 v.col(p.key, ui.Box { h: .Hug }) { mut v =>
                     let k: u64 = 0
@@ -229,9 +250,9 @@ pub fn structure(w: app.Win, t: app.TableTab, l: app.Look, mut v: ui.View<app.Ac
                 }
             } else {
                 let lit = w.context is .Some(c) && c.target is .Part { text: open, name: of, .. } && open == copy && of == name
-                part_row(mut v, p, lit, l)
+                part_row(mut v, p, lit, w.may_alter(t, p.is is .Column { .. }) && !(p.is is .Other), l)
             }
-            if !copy.is_empty() { app.on_context(mut v, { => .Part { name: name.clone(), text: copy.clone(), open: rel.clone() } }) }
+            if !copy.is_empty() { app.on_context(mut v, { => .Part { name: name.clone(), text: copy.clone(), open: rel.clone(), is: is.clone() } }) }
         }
         v.spacer("end", .Fill, .Fixed(16.0))
     }

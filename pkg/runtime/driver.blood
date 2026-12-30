@@ -39,6 +39,8 @@ priv const UNGUARD: str = "rollback to savepoint dbx_read; release savepoint dbx
 priv const KEEP: str = "savepoint dbx_keep"
 priv const KEPT: str = "release savepoint dbx_keep"
 priv const UNKEEP: str = "rollback to savepoint dbx_keep; release savepoint dbx_keep"
+priv const OPEN: str = "begin"
+priv const UNOPEN: str = "rollback"
 priv const GUARD_WRITES: str = "savepoint dbx_read; set local transaction_read_only = on"
 
 priv struct Link {
@@ -257,6 +259,9 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
         } else if job.statement.keep_tx && tx is .InTransaction {
             job.pre = runtime.KEEP
             job.post = runtime.UNKEEP
+        } else if job.statement.opens && tx is .Idle {
+            job.pre = runtime.OPEN
+            job.post = runtime.UNOPEN
         }
         let guard = !job.pre.is_empty()
         if guard { job.phase = 1 }
@@ -370,6 +375,15 @@ priv fn Driver.close_link(mut d: runtime.Driver, key: dbcore.ConnKey) needs { pq
     }
 }
 
+/// Whether closing the connection now would lose what an open transaction holds: also when a
+/// statement in it has failed, as long as its savepoint is there to go back to.
+priv fn keeps_work(l: Link) -> bool needs { pq.Libpq } {
+    let tx = l.conn.tx_state()
+    if tx is .InTransaction { return true }
+    if !(tx is .Failed) { return false }
+    match l.current { .Some(job) => job.phase == 2 && (job.post == runtime.UNKEEP || job.post == runtime.UNGUARD), .None => false }
+}
+
 /// Moves every connection forward as far as it can without blocking.
 pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
     let dead: Vec<dbcore.ConnKey> = []
@@ -391,7 +405,7 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
                     // Sending on would be sending into its path: the connection goes instead.
                     if elapsed_ms(d.links[i].cancel_ns) >= d.cancel_timeout_ms {
                         // Not with a transaction open, which would be lost: that is for the user to say.
-                        if d.links[i].conn.tx_state() is .InTransaction {
+                        if keeps_work(d.links[i]) {
                             if !d.links[i].told { events.push(dbcore.Event.Unstopped { key: d.links[i].key, job: running_job(d.links[i]), why: "the request is still on its way, and nothing else can be sent before it arrives" }) }
                             d.links[i].told = true
                             break
@@ -614,6 +628,8 @@ priv fn advance(mut l: Link, mut job: Job, mut results: Vec<dbcore.ResultSet>) -
         job.phase = 2
         return true
     }
+    // The transaction it opened is the user's to commit.
+    if job.phase == 2 && job.pre == runtime.OPEN && dbcore.first_error(results).is_none() { return false }
     if job.phase == 2 && l.conn.is_ok() {
         if job.pre == runtime.KEEP && dbcore.first_error(results).is_none() { job.post = runtime.KEPT }
         job.kept = std.mem.replace(mut results, [])

@@ -377,7 +377,7 @@ pub fn completion_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         v.on_key(.Enter, ui.Mods {}, app.Act.CompleteAccept)
         v.on_key(.Escape, ui.Mods {}, app.Act.CompleteClose)
         v.spacer("space", .Fill, .Fixed(4.0))
-        app.long_list(mut v, "list", w.list_scroll, found.len(), COMPLETIONS_SHOWN, theme.RAISED) { mut v, first, end =>
+        app.long_list(mut v, l, "list", w.list_scroll, found.len(), COMPLETIONS_SHOWN, l.c.raised) { mut v, first, end =>
             for n in first..end {
                 let item = c.all[found[n]]
                 app.list_row(mut v, "c$n", kind_icon(item.kind), item.text, item.kind, n == c.cursor, l, .CompletePick { index: n })

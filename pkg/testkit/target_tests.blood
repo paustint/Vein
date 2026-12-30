@@ -17,7 +17,7 @@ priv fn ta_cells(t: testkit.Harness) -> (f32, f32) {
     (adv, ta_rect(t, ta_editor(t)).x + 6.0 * adv)
 }
 
-priv fn ta_ink(fill: ui.Color) -> bool { fill == theme.rgb(theme.STATEMENT) }
+priv fn ta_ink(fill: ui.Color) -> bool { fill == theme.rgb(theme.DARK.statement) }
 
 /// The text standing on the statement's ground, as somebody would read it off the screen.
 /// For ASCII without tabs, not scrolled sideways.
@@ -156,7 +156,7 @@ test "[SQL-12] a selection is what Run sends, and the statement under it stays l
         ta_press(mut t, 1, 0)
         for _ in 0..8 { t.key(.Right, ui.Mods { shift: true }) }
         let chosen: Vec<ui.Rect> = []
-        for p in t.w.slab.v.decl.paints { if p.mark.fill == theme.rgb(theme.ACCENT).with_alpha(editor.SELECTION_ALPHA) { chosen.push(p.mark.at) } }
+        for p in t.w.slab.v.decl.paints { if p.mark.fill == theme.rgb(theme.DARK.accent).with_alpha(editor.SELECTION_ALPHA) { chosen.push(p.mark.at) } }
         let (adv, _) = ta_cells(t)
         assert chosen.len() == 1 && std.f32.abs(chosen[0].w - 8.0 * adv) < 0.5
         assert ta_lit(t) == "select 2, 3;"

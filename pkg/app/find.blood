@@ -170,8 +170,8 @@ pub fn find_bar(tab: u64, q: app.QueryTab, l: app.Look, mut v: ui.View<app.Act>)
         let all = if n >= FIND_MOST { "${app.grouped(n)}+" } else { "$n" }
         let count = if f.text.is_empty() { "" } else if n == 0 { "None" } else if q.at_match() is .Some(k) { "${k + 1} of $all" } else { "$all found" }
         v.row("count", ui.Box { w: .Fixed(92.0), h: .Hug, justify: .Center }) { mut v => v.text("t", count, if n == 0 && !f.text.is_empty() { l.caution } else { l.note }) }
-        app.icon_button(mut v, "before", .ArrowUp, "Previous match", theme.SECONDARY, l.ghost, .FindStep { delta: -1 })
-        app.icon_button(mut v, "after", .ArrowDown, "Next match", theme.SECONDARY, l.ghost, .FindStep { delta: 1 })
+        app.icon_button(mut v, "before", .ArrowUp, "Previous match", l.c.secondary, l.ghost, .FindStep { delta: -1 })
+        app.icon_button(mut v, "after", .ArrowDown, "Next match", l.c.secondary, l.ghost, .FindStep { delta: 1 })
         app.button(mut v, "exact", "Aa", if f.exact { l.lit } else { l.ghost }, .FindExact)
         v.describe(if f.exact { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "Match case")
         app.rule_v(mut v, "rule", l, .Fixed(18.0))
@@ -182,7 +182,7 @@ pub fn find_bar(tab: u64, q: app.QueryTab, l: app.Look, mut v: ui.View<app.Act>)
         app.button(mut v, "all", "All", l.outline, .ReplaceAll)
         v.describe_label("Replace all")
         app.gap(mut v, "fill")
-        app.icon_button(mut v, "close", .X, "Close the find bar", theme.MUTED, l.ghost, .FindClose)
+        app.icon_button(mut v, "close", .X, "Close the find bar", l.c.muted, l.ghost, .FindClose)
     }
     app.rule_h(mut v, "find_rule", l)
 }

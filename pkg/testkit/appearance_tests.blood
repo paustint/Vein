@@ -1,0 +1,77 @@
+/// Dark and light (WIN-10).
+namespace testkit
+
+/// Every colour of a set.
+priv fn lm_all(c: theme.Colors) -> Vec<ui.Color> {
+    let hex: Vec<u32> = [c.window, c.canvas, c.field, c.sidebar, c.chrome, c.raised, c.hover, c.selection, c.statement, c.separator, c.grid_rule, c.header_rule, c.text, c.secondary, c.muted, c.disabled, c.accent, c.accent_hover, c.accent_pressed, c.accent_text, c.accent_surface, c.on_accent, c.danger_hover, c.warning, c.warning_surface, c.success, c.sql_keyword, c.sql_string, c.sql_number, c.sql_comment, c.row_edited, c.row_inserted, c.row_deleted, c.row_conflict, c.wash, c.shade, c.red, c.orange, c.yellow, c.green, c.teal, c.purple]
+    [theme.rgb(h) for h in hex]
+}
+
+/// Colours on screen, in styles and in marks, that the set `c` does not hold.
+priv fn lm_strange(t: testkit.Harness, c: theme.Colors) -> u64 {
+    let known = lm_all(c)
+    let used: Vec<ui.Color> = []
+    for p in t.w.slab.v.decl.paints {
+        used.push(p.mark.fill)
+        used.push(p.mark.border_color)
+    }
+    for s in t.w.slab.v.decl.styles {
+        for o in [s.bg, s.border, s.color, s.hover_bg, s.pressed_bg, s.hover_border, s.pressed_border, s.caret_ink] { if o is .Some(k) { used.push(k) } }
+    }
+    assert used.len() > 40
+    let n: u64 = 0
+    for u in used {
+        // How thinly it is laid does not make it another colour.
+        let full = u.with_alpha(1.0)
+        let found = false
+        for k in known { if k == full { found = true } }
+        if !found { n += 1 }
+    }
+    n
+}
+
+/// Ground cells painted with `color`.
+priv fn lm_ground(t: testkit.Harness, color: u32) -> u64 {
+    let n: u64 = 0
+    for p in t.w.slab.v.decl.paints { if p.mark.fill == theme.rgb(color) { n += 1 } }
+    n
+}
+
+test "[WIN-10] Settings turns the window light and dark, all of it, and it is remembered" {
+    provide { pq.Libpq, std.sys.Host } {
+        testkit.exec("postgres", "drop database if exists dbx_lm with (force)")
+        testkit.exec("postgres", "create database dbx_lm")
+        testkit.exec("dbx_lm", "create table item (id int primary key, name text); insert into item select g, 'name ' || g from generate_series(1, 40) g")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        t.connect("dbx_lm")
+        t.click_schema("public")
+        t.click_table("item")
+        t.edit_cell(1, 1, "changed")
+        assert lm_ground(t, theme.DARK.row_edited) == 1 && lm_ground(t, theme.LIGHT.row_edited) == 0
+        assert lm_strange(t, theme.DARK) == 0
+        t.cmd(',')
+        t.click(app.dialog_id().child("looks").child("light"))
+        t.click(app.dialog_id().child("actions").child("close"))
+        // What was staged is still there, in the light set's own colour.
+        assert lm_ground(t, theme.LIGHT.row_edited) == 1 && lm_ground(t, theme.DARK.row_edited) == 0
+        t.close()
+        let u = testkit.restart(root, [])
+        defer u.close()
+        assert lm_strange(u, theme.LIGHT) == 0
+        u.connect("dbx_lm")
+        u.click_schema("public")
+        u.click_table("item")
+        u.edit_cell(1, 1, "again")
+        assert lm_ground(u, theme.LIGHT.row_edited) == 1 && lm_strange(u, theme.LIGHT) == 0
+        u.cmd('t')
+        u.type_text("select 'a', 1 -- b")
+        assert lm_strange(u, theme.LIGHT) == 0
+        // The palette offers the other one.
+        u.run_command("Appearance: dark")
+        assert !u.s.app.ctx.prefs.light && lm_ground(u, theme.DARK.statement) > 0 && lm_ground(u, theme.LIGHT.statement) == 0
+        testkit.exec("postgres", "drop database if exists dbx_lm with (force)")
+    }
+}

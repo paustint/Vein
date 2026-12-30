@@ -115,7 +115,7 @@ test "[IO-07] D7 a record longer than one may be is refused at the line it begin
     let s = sqltext.copy_stream(CopyOptions { csv: CsvOptions {}, width: 1, picks: [0], longest: 10 })
     let out = std.bytes.Bytes.new()
     let failed = false
-    // Ten bytes with its line end still fit.
+    // Nine bytes fit, and ten would.
     s.feed(std.bytes.of_str("a\n123456789\n\"1\n2\n").view_of(), mut out) catch { CsvError { .. } => failed = true }
     assert !failed && s.rows == 1
     s.feed(std.bytes.of_str("345678").view_of(), mut out) catch { CsvError { line, fault } => {
@@ -123,4 +123,31 @@ test "[IO-07] D7 a record longer than one may be is refused at the line it begin
         assert line == 3 && fault == .TooLong && CsvError { line, fault }.words().contains("A quote may not be closed")
     } }
     assert failed
+}
+
+test "[IO-07] F5 how long a record may be does not depend on how its line ends" {
+    for end in ["\n", "\r\n", "\r", ""] {
+        for long in [false, true] {
+            // Also with each byte in a piece of its own.
+            for apart in [false, true] {
+                let s = sqltext.copy_stream(CopyOptions { csv: CsvOptions { header: true }, width: 1, picks: [0], longest: 10 })
+                let out = std.bytes.Bytes.new()
+                let failed = false
+                let brk = if end.is_empty() { "\n" } else { end.clone() }
+                let text = std.bytes.of_str("a${brk}b${brk}${if long { "12345678901" } else { "1234567890" }}$end")
+                let bytes = text.view_of()
+                let step = if apart { 1u64 } else { bytes.len() }
+                let at: u64 = 0
+                while at < bytes.len() && !failed {
+                    s.feed(bytes[at..at + step], mut out) catch { CsvError { fault, .. } => {
+                        assert fault == .TooLong
+                        failed = true
+                    } }
+                    at += step
+                }
+                if !failed { s.finish(mut out)? }
+                assert failed == long && (long || s.rows == 2)
+            }
+        }
+    }
 }

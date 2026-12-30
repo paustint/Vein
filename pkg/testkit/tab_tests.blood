@@ -1,0 +1,95 @@
+/// Tabs put in another order (WIN-09).
+namespace testkit
+
+priv fn td_tab(t: testkit.Harness, n: u64) -> ui.Id { testkit.root().child("cols").child("main").child("tabs").child("tab${hh_win(t).tabs[n].id}") }
+
+priv fn td_order(t: testkit.Harness) -> str { std.text.join([x.title.clone() for x in hh_win(t).tabs], " ") }
+
+/// The middle of a tab.
+priv fn td_at(t: testkit.Harness, n: u64) -> (f32, f32) {
+    let r = gp_rect(t, td_tab(t, n))
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "[WIN-09] a tab is dragged to another place, stays in front, and is there after a restart" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        dl_seed("dbx_td_drag", "create table one(id int primary key); create table two(id int primary key); create table three(id int primary key)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            hh_open(mut t, "dbx_td_drag", "one")
+            t.click_table("two")
+            t.click_table("three")
+            let was = td_order(t)
+            assert was.ends_with("two public.three") || was.ends_with("two three")
+            let first = hh_win(t).tabs[0].id
+            let (x, y) = td_at(t, 0)
+            let (to, _) = td_at(t, 2)
+            // A press is only a press, also when the hand is not quite still.
+            t.send(.Down { x, y })
+            assert hh_win(t).active == 0
+            t.send(.Move { x: x + 3.0, y })
+            t.send(.Up { x: x + 3.0, y })
+            assert td_order(t) == was
+            // Without the button, moving over them does nothing.
+            t.send(.Move { x: to, y })
+            assert td_order(t) == was
+            // It goes along as it is pulled, place by place, and back again.
+            t.send(.Down { x, y })
+            t.send(.Move { x: td_at(t, 1).0, y })
+            assert hh_win(t).tabs[1].id == first && hh_win(t).active == 1
+            t.send(.Move { x: to, y: y + 60.0 })
+            assert hh_win(t).tabs[2].id == first && hh_win(t).active == 2
+            t.send(.Move { x: 0.0, y })
+            assert td_order(t) == was
+            t.send(.Move { x: 5000.0, y })
+            t.send(.Up { x: 5000.0, y })
+            assert hh_win(t).tabs[2].id == first && hh_win(t).active == 2
+            t.send(.Move { x, y })
+            assert hh_win(t).tabs[2].id == first
+            // The keyboard's way.
+            t.run_command("move tab left")
+            assert hh_win(t).tabs[1].id == first && hh_win(t).active == 1
+            // The cross still closes, and the right button still opens the menu.
+            t.right_click(td_tab(t, 0))
+            assert hh_win(t).context.is_some() && hh_win(t).tab_grab is .None
+            t.key(.Escape)
+            t.click(td_tab(t, 0).child("close").child("x"))
+            assert hh_win(t).tabs.len() == 2 && hh_win(t).tabs[0].id == first
+        }
+        let keys: Map<str, str> = []
+        let t = testkit.restart(root, move keys)
+        defer t.close()
+        assert hh_win(t).tabs.len() == 2 && hh_win(t).tabs[0].title.contains("one") && hh_win(t).tabs[1].title.contains("three")
+        dl_drop("dbx_td_drag")
+    }
+}
+
+test "[WIN-09] with more tabs than fit, the row stands still under the pointer" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        dl_seed("dbx_td_many", "select 1")
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_td_many")
+        for _ in 0..14 { t.cmd('t') }
+        let shown: Vec<u64> = [n for n in 0u64..14 if t.w.rect_of(td_tab(t, n)).is_some()]
+        assert shown.len() > 3 && shown.len() < 14 && shown[shown.len() - 1] == 13
+        let id = hh_win(t).tabs[13].id
+        let (x, y) = td_at(t, 13)
+        let to = td_at(t, 12)
+        t.send(.Down { x, y })
+        t.send(.Move { x: to.0, y })
+        assert hh_win(t).tabs[12].id == id
+        // What was at the end is beside it now, where the pointer took it from.
+        assert gp_rect(t, td_tab(t, 12)).x < x && std.f32.abs(td_at(t, 13).0 - x) < 1.0
+        t.send(.Move { x: td_at(t, shown[0]).0, y })
+        t.send(.Up { x: to.0, y })
+        assert hh_win(t).tabs[shown[0]].id == id && t.w.rect_of(td_tab(t, 13)).is_some()
+        dl_drop("dbx_td_many")
+    }
+}

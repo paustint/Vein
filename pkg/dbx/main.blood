@@ -157,7 +157,7 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
         let more = r.next(mut s, { s, mut sh => {
             for w in s.windows {
                 let id = w.id
-                sh.window(id, app.window_title(w), w.width, w.height)
+                sh.window_with(id, app.window_title(w), ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: w.width, h: w.height } }, theme: if s.ctx.prefs.light { .Light } else { .Dark } })
                 sh.on_close(app.Msg { win: id, act: .CloseWindow })
                 sh.on_change({ info => app.Msg { win: id, act: .WindowResized { w: info.w, h: info.h, focused: info.focused } } })
             }
@@ -347,13 +347,14 @@ priv fn demo_menu(mut h: host.Host, mut s: app.App, of: str) needs { pq.Libpq, s
 /// For screenshots and manual testing: connect to `VEIN_URL`, then open `VEIN_TABLE`
 /// (`schema.table`) and a query tab running `VEIN_SQL`. `VEIN_PALETTE` leaves the
 /// command palette open with that text in it, and `VEIN_SHOW` one of the dialogs
-/// or menus. `VEIN_TEXT` is so many points of text more than usual.
+/// or menus. `VEIN_TEXT` is so many points of text more than usual, and `VEIN_LIGHT` draws it light.
 priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let form = app.form_of(profile)
     form.password = password.clone()
     s.windows[0].form = move form
     apply(mut s, .Connect)
     settle(mut h, mut s)
+    if setting("LIGHT").is_some() { apply(mut s, .Appearance { light: true }) }
     if setting("TEXT") is .Some(more) {
         let n: Option<u64> = try std.num.parse_u64(more)
         for _ in 0..n ?? 0 { apply(mut s, .TextSize { delta: 1 }) }

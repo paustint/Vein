@@ -220,7 +220,7 @@ priv fn copied(s: editor.Span) -> editor.Span { editor.Span { start: s.start, en
 
 /// One row of SQL in its colours. What is not ASCII gets a box of its own cells, so a
 /// character from another font moves nothing after it.
-priv fn code_row(mut v: ui.View<app.Act>, text: str, spans: [editor.Span], p: app.Piece, advance: f32) {
+priv fn code_row(mut v: ui.View<app.Act>, l: app.Look, text: str, spans: [editor.Span], p: app.Piece, advance: f32) {
     let font = theme.mono(12.0)
     let ix: u64 = 0
     let i = p.start
@@ -245,7 +245,7 @@ priv fn code_row(mut v: ui.View<app.Act>, text: str, spans: [editor.Span], p: ap
             to = std.num.min(std.text.next_grapheme(text, i), p.end)
             cells = std.text.grapheme_width(text[i..to])
         }
-        let style = v.style(ui.Style { font, color: .Some(editor.span_ink(kind)), skip_text_measure: true })
+        let style = v.style(ui.Style { font, color: .Some(editor.span_ink(kind, l.c)), skip_text_measure: true })
         let run: str = text[i..to].clone()
         v.text_box("s$ix", run, .Fixed(cells.to_f32() * advance), .Fixed(app.TEXT_H), style)
         ix += 1
@@ -260,8 +260,8 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
     let font = theme.mono(12.0)
     let measured = v.measure_text("0000000000", font) / 10.0
     let advance = if measured > 1.0 { measured } else { 7.8 }
-    let style = v.style(ui.Style { font, color: .Some(theme.rgb(theme.TEXT)), skip_text_measure: true })
-    let well = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), radius: theme.RADIUS, border_w: 1.0, border: .Some(theme.rgb(theme.SEPARATOR)), clip_children: true })
+    let style = v.style(ui.Style { font, color: .Some(theme.rgb(l.c.text)), skip_text_measure: true })
+    let well = v.style(ui.Style { bg: .Some(theme.rgb(l.c.canvas)), radius: theme.RADIUS, border_w: 1.0, border: .Some(theme.rgb(l.c.separator)), clip_children: true })
     // Only the display is changed. Copy and execution use the original bytes.
     let seen = if sql { app.shown_sql(text) } else { app.ShownSql { text: spread(text) } }
     let display = seen.text.clone()
@@ -302,7 +302,7 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
     v.row("info", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center }) { mut v =>
         v.text("summary", summary, l.note)
         app.gap(mut v, "fill")
-        app.labelled(mut v, "copy", .Copy, "Copy", theme.SECONDARY, l.ghost, .CopyDialog)
+        app.labelled(mut v, "copy", .Copy, "Copy", l.c.secondary, l.ghost, .CopyDialog)
     }
     let last = std.num.min(count, top + shown + 1)
     let cols = (v.vp().w / advance).to_u64() + 1
@@ -318,18 +318,18 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
                     if sql {
                         v.row(key, ui.Box { h: .Fixed(app.TEXT_H) }) { mut v =>
                             if p.part > 0 { v.spacer("in", .Fixed(WRAP_IN.to_f32() * advance), .Fixed(1.0)) }
-                            code_row(mut v, display, spans.view_of(), p, advance)
+                            code_row(mut v, l, display, spans.view_of(), p, advance)
                         }
                     } else {
                         v.text_box(key, visible_text(display[p.start..p.end], left, cols), .Fill, .Fixed(app.TEXT_H), style)
                     }
                 }
             }
-            app.scroller_bar(mut v, "bar", place, count, shown, tall, theme.CANVAS)
+            app.scroller_bar(mut v, l, "bar", place, count, shown, tall, l.c.canvas)
         }
         if wide {
             let (start, len) = grid.thumb(width.to_f32(), across.to_f32(), scroll.x, sheet - 40.0)
-            grid.horizontal_bar(mut v, "across", start, len)
+            grid.horizontal_bar(mut v, l.c, "across", start, len, l.c.canvas)
         }
     }
     let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel).with(.Key)

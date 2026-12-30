@@ -281,24 +281,24 @@ test "[EDIT-02] the selection, the cursor and what is staged are painted, not on
         ds_open(mut t, "dbx_ds_paint", "item")
         let (x, y) = t.cell(1, 1)
         t.click_at(x, y)
-        let one = ds_painted(t, theme.SELECTION)
-        assert one > 0 && ds_painted(t, theme.ACCENT) == 1 && ds_painted(t, theme.ROW_INSERTED) == 0
+        let one = ds_painted(t, theme.DARK.selection)
+        assert one > 0 && ds_painted(t, theme.DARK.accent) == 1 && ds_painted(t, theme.DARK.row_inserted) == 0
         t.key(.Down, ui.Mods { shift: true })
-        assert ds_painted(t, theme.SELECTION) == one * 2
+        assert ds_painted(t, theme.DARK.selection) == one * 2
         t.edit_cell(0, 1, "renamed")
-        assert ds_painted(t, theme.ROW_EDITED) > 0
+        assert ds_painted(t, theme.DARK.row_edited) > 0
         t.click(testkit.action("insert"))
         // Selected, a new row shows the selection, with a line in its own colour.
         t.key(.Space, ui.Mods { shift: true })
-        assert ds_painted(t, theme.ROW_INSERTED) == 0 && ds_painted(t, theme.SELECTION) >= one && ds_painted(t, theme.SUCCESS) > 1
+        assert ds_painted(t, theme.DARK.row_inserted) == 0 && ds_painted(t, theme.DARK.selection) >= one && ds_painted(t, theme.DARK.success) > 1
         t.click_at(x, y)
-        assert ds_painted(t, theme.ROW_INSERTED) > 1
+        assert ds_painted(t, theme.DARK.row_inserted) > 1
         let (gx, gy) = t.cell(2, 0)
         t.click_at(gx - 40.0, gy)
         t.more("delete")
-        assert ds_painted(t, theme.SELECTION) >= one && ds_painted(t, theme.ROW_DELETED) == 0
+        assert ds_painted(t, theme.DARK.selection) >= one && ds_painted(t, theme.DARK.row_deleted) == 0
         t.click_at(x, y)
-        assert ds_painted(t, theme.ROW_DELETED) > 1
+        assert ds_painted(t, theme.DARK.row_deleted) > 1
         ds_drop("dbx_ds_paint")
     }
 }

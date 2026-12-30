@@ -28,12 +28,18 @@ pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Orig
         opens_inside = controls.any({ c => c.kind == .Begin })
         let open = x.expects_tx(w)
         opens = app.tx_effect(controls)
+        if statement.opens {
+            // Either way it runs in one, and nothing is saved before that is committed.
+            open = true
+            opens = .Some(true)
+            opens_inside = true
+        }
         if app.last_save(controls, open) is .Some(last) {
             saves = .Some(last.0)
             commit = last.1
         }
         // Reads change nothing wherever they run, and these two are how one starts over.
-        statement.in_tx = !(origin is .Data) && !app.leaves_tx_alone(controls) && open
+        statement.in_tx = !(origin is .Data) && !app.leaves_tx_alone(controls) && open && !statement.opens
         statement.no_cancel = sqltext.tx_only(controls)
     }
     let settings = !key.meta && (origin is .User | .System) && touches_settings(statement.sql)

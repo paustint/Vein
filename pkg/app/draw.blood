@@ -119,7 +119,7 @@ priv const BANNER_H: f32 = 36.0
 
 priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
-    let l = app.looks(mut v)
+    let l = app.looks(mut v, theme.colors(s.ctx.prefs.light))
     // Whatever lies on top takes the shortcuts: a sheet hides the ones below it.
     let sheeted = !(w.dialog is .Closed) && app.beside_column(w).is_none()
     let modal = w.menu != .Closed || sheeted || w.context.is_some()
@@ -137,8 +137,8 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
             app.rule_h(mut v, "rule", l)
             if in_workspace(w) {
                 // Production is marked by a line under the title, not a painted window.
-                if w.conn is .Connected && app.env_mark(w.profile.env) is .Some(mark) {
-                    let line = v.style(ui.Style { bg: .Some(theme.rgb(if w.profile.production() { theme.ACCENT } else { mark.1 })) })
+                if w.conn is .Connected && app.env_mark(l.c, w.profile.env) is .Some(mark) {
+                    let line = v.style(ui.Style { bg: .Some(theme.rgb(if w.profile.production() { l.c.accent } else { mark.1 })) })
                     v.rect("env_rule", ui.Box { h: .Fixed(2.0), style: line })
                 }
                 if !(w.conn is .Connected) { lost_banner(w, l, mut v) }
@@ -149,8 +149,8 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
                 app.connect_screen(s, i, l, mut v)
             }
         }
-        if in_workspace(w) && !w.side_hidden { app.side_handle(w, bars_end(w), mut v) }
-        if in_workspace(w) && w.show_record { app.record_handle(w, bars_end(w), mut v) }
+        if in_workspace(w) && !w.side_hidden { app.side_handle(w, bars_end(w), l, mut v) }
+        if in_workspace(w) && w.show_record { app.record_handle(w, bars_end(w), l, mut v) }
         if in_workspace(w) && w.active < w.tabs.len() && w.tabs[w.active].kind is .Query && app.shown_suggestion(w, w.tabs[w.active]) {
             app.suggestion_list(w, app.side_width(w) + if w.side_hidden { 0.0 } else { 1.0 }, editor_top(w), l, mut v)
         }
@@ -175,7 +175,7 @@ priv fn title_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         v.row("title", ui.Box { h: .Fixed(theme.TITLE_H), align: .Center, style: l.chrome, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             v.spacer("left", .Fixed(120.0), .Fixed(1.0))
             v.row("middle", ui.Box { h: .Hug, justify: .Center }) { mut v =>
-                v.text("name", "Vein", v.style(ui.Style { color: .Some(theme.rgb(theme.TEXT)), font: theme.font(13.0, 2) }))
+                v.text("name", "Vein", v.style(ui.Style { color: .Some(theme.rgb(l.c.text)), font: theme.font(13.0, 2) }))
             }
             v.row("right", ui.Box { w: .Fixed(120.0), h: .Hug, justify: .End }) { mut v =>
                 if !w.tabs.is_empty() { app.button(mut v, "back", "Back to tabs", l.outline, .EditConnection { open: false }) }
@@ -184,32 +184,32 @@ priv fn title_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         return
     }
     v.row("title", ui.Box { h: .Fixed(theme.TITLE_H), gap: 8.0, align: .Center, style: l.chrome, pad: ui.Insets { left: theme.TRAFFIC_W, top: 0.0, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
-        let colour = if w.conn is .Connected { theme.swatch(w.profile.colour) ?? theme.SUCCESS } else { theme.DISABLED }
+        let colour = if w.conn is .Connected { l.c.swatch(w.profile.colour) ?? l.c.success } else { l.c.disabled }
         let plain = w.profile.name.is_empty() || w.profile.name == "${w.profile.dbname} @ ${w.profile.host}"
         let name = if plain { w.profile.host.clone() } else { w.profile.name.clone() }
-        let strong = v.style(ui.Style { color: .Some(theme.rgb(theme.TEXT)), font: theme.font(13.0, 1) })
+        let strong = v.style(ui.Style { color: .Some(theme.rgb(l.c.text)), font: theme.font(13.0, 1) })
         v.row("connection", ui.Box { w: .Hug, h: .Fixed(theme.CONTROL_H), gap: 7.0, align: .Center, style: if w.menu == .Connection { l.lit } else { l.ghost } }) { mut v =>
             app.dot(mut v, "dot", colour)
             v.text("name", name, strong)
             v.text("slash", "/", l.note)
             v.text("db", w.profile.dbname, l.soft)
-            theme.icon(mut v, "chevron", .ChevronDown, theme.MUTED, 13.0)
+            theme.icon(mut v, "chevron", .ChevronDown, l.c.muted, 13.0)
         }
         v.on_click(.Menu { menu: .Connection })
         v.describe_label("Connection ${w.profile.user}@${w.profile.host}:${w.profile.port}/${w.profile.dbname}")
-        if app.env_mark(w.profile.env) is .Some(mark) { app.badge(mut v, "env", mark.0, mark.1) }
-        if w.profile.read_only { app.badge(mut v, "locked", "READ-ONLY", theme.MUTED) }
+        if app.env_mark(l.c, w.profile.env) is .Some(mark) { app.badge(mut v, "env", mark.0, mark.1) }
+        if w.profile.read_only { app.badge(mut v, "locked", "READ-ONLY", l.c.muted) }
         app.gap(mut v, "fill")
-        let find = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: theme.RADIUS, border_w: 1.0, bg: .Some(theme.rgb(theme.FIELD)), hover_bg: .Some(theme.rgb(theme.RAISED)), border: .Some(theme.rgb(theme.SEPARATOR)), hover_border: .Some(theme.rgb(theme.HEADER_RULE)), pressed_border: .Some(theme.rgb(theme.ACCENT)) })
+        let find = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: theme.RADIUS, border_w: 1.0, bg: .Some(theme.rgb(l.c.field)), hover_bg: .Some(theme.rgb(l.c.raised)), border: .Some(theme.rgb(l.c.separator)), hover_border: .Some(theme.rgb(l.c.header_rule)), pressed_border: .Some(theme.rgb(l.c.accent)) })
         v.row("find", ui.Box { w: .Fixed(270.0), h: .Fixed(26.0), gap: 7.0, align: .Center, style: find }) { mut v =>
-            theme.icon(mut v, "icon", .Search, theme.MUTED, 13.0)
+            theme.icon(mut v, "icon", .Search, l.c.muted, 13.0)
             v.text("text", "Go to a table or command", l.note)
             app.gap(mut v, "fill")
             v.text("key", "⌘P", l.note)
         }
         v.on_click(.OpenPalette)
         v.describe_label("Go to a table or command")
-        app.labelled(mut v, "new", .Plus, "Query", theme.SECONDARY, l.ghost, .NewQueryTab)
+        app.labelled(mut v, "new", .Plus, "Query", l.c.secondary, l.ghost, .NewQueryTab)
     }
 }
 
@@ -217,7 +217,7 @@ priv fn title_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
 priv fn lost_banner(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let busy = w.conn is .Connecting
     v.row("banner", ui.Box { h: .Fixed(BANNER_H), gap: 8.0, align: .Center, style: if busy { l.chrome } else { l.alarm }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        theme.icon(mut v, "icon", if busy { .RefreshCw } else { .Unplug }, if busy { theme.MUTED } else { theme.ACCENT_TEXT }, 15.0)
+        theme.icon(mut v, "icon", if busy { .RefreshCw } else { .Unplug }, if busy { l.c.muted } else { l.c.accent_text }, 15.0)
         let text = match w.conn {
             .Connecting => "Connecting to ${w.profile.host}…"
             .Failed => "Failed: ${w.conn_error}"
@@ -236,7 +236,7 @@ priv fn lost_banner(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
 /// Over a workspace whose connection is held by a statement that does not stop.
 priv fn unstopped_banner(u: app.Unstopped, l: app.Look, mut v: ui.View<app.Act>) {
     v.row("banner", ui.Box { h: .Fixed(BANNER_H), gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        theme.icon(mut v, "icon", .CircleAlert, theme.ACCENT_TEXT, 15.0)
+        theme.icon(mut v, "icon", .CircleAlert, l.c.accent_text, 15.0)
         v.row("text", ui.Box { h: .Hug }) { mut v => v.text("t", u.text, l.text) }
         if !u.commit { app.button(mut v, "again", "Stop again", l.outline, .StopAgain { job: u.job }) }
         app.button(mut v, "leave", "Disconnect", l.danger, .Disconnect)
@@ -246,7 +246,7 @@ priv fn unstopped_banner(u: app.Unstopped, l: app.Look, mut v: ui.View<app.Act>)
 /// Over a workspace whose statement waits for somebody else, and all behind it.
 priv fn blocked_banner(b: app.Blocked, l: app.Look, mut v: ui.View<app.Act>) {
     v.row("banner", ui.Box { h: .Fixed(BANNER_H), gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        theme.icon(mut v, "icon", .Lock, theme.ACCENT_TEXT, 15.0)
+        theme.icon(mut v, "icon", .Lock, l.c.accent_text, 15.0)
         v.row("text", ui.Box { h: .Hug }) { mut v => v.text("t", b.text, l.text) }
         app.button(mut v, "stop", "Stop waiting", l.outline, .StopAgain { job: b.job })
     }
@@ -254,7 +254,7 @@ priv fn blocked_banner(b: app.Blocked, l: app.Look, mut v: ui.View<app.Act>) {
 
 /// How far down the bars over the page reach: the title, and the line or banner under it.
 priv fn bars_end(w: app.Win) -> f32 {
-    let line: f32 = if w.conn is .Connected && app.env_mark(w.profile.env).is_some() { 2.0 } else { 0.0 }
+    let line: f32 = if w.conn is .Connected && app.env_mark(theme.DARK, w.profile.env).is_some() { 2.0 } else { 0.0 }
     theme.TITLE_H + 1.0 + if !(w.conn is .Connected) { BANNER_H } else if w.unstopped.is_some() || w.blocked.is_some() { line + BANNER_H } else { line }
 }
 
@@ -333,7 +333,7 @@ priv fn sheet(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0, 0, 0, if hangs { 0.0 } else { 0.55 })) })
     let panel = if hangs { l.popup } else { v.style(ui.Style {
         overlay: true, blocks_input: true, radius: 10.0, border_w: 1.0
-        bg: .Some(theme.rgb(theme.CHROME)), border: .Some(theme.rgb(theme.HEADER_RULE))
+        bg: .Some(theme.rgb(l.c.chrome)), border: .Some(theme.rgb(l.c.header_rule))
         shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, clip_children: true
     }) }
     v.stack("sheet", ui.Box { h: .Fill, style: shade }) { mut v =>
@@ -376,7 +376,7 @@ pub fn list_field(mut v: ui.View<app.Act>, key: str, hint: str, value: str, l: a
 /// A row of a floating list: icon, name, and what it is at the right.
 pub fn list_row(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, name: str, hint: str, on: bool, l: app.Look, move act: app.Act) {
     v.row(key, ui.Box { h: .Fixed(app.LINE_H), gap: 8.0, align: .Center, style: if on { l.on } else { l.item } }) { mut v =>
-        theme.icon(mut v, "icon", icon, if on { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
+        theme.icon(mut v, "icon", icon, if on { l.c.accent_text } else { l.c.muted }, 14.0)
         v.row("name", ui.Box { h: .Hug }) { mut v =>
             v.text("t", name, if on { l.text } else { l.soft })
             v.decorative()
@@ -420,7 +420,7 @@ priv fn palette(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     list_row(mut v, "p$n", icon, items[n].label, chord(hint), n == p.selected, l, .PalettePick { index: n })
                 }
             }
-            app.scroller_bar(mut v, "bar", p.scroll, items.len(), PALETTE_ROWS, tall, theme.RAISED)
+            app.scroller_bar(mut v, l, "bar", p.scroll, items.len(), PALETTE_ROWS, tall, l.c.raised)
         }
         let place = p.scroll
         let count = items.len()
@@ -450,7 +450,7 @@ priv const CONNECTIONS_LISTED: u64 = 4
 priv fn with_window(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, name: str, move act: app.Act, l: app.Look, move open: app.Act) {
     v.row(key, ui.Box { h: .Fixed(app.LINE_H), align: .Center }) { mut v =>
         v.row("here", ui.Box { h: .Fixed(app.LINE_H) }) { mut v => list_row(mut v, "go", icon, name, "", false, l, move act) }
-        app.icon_button(mut v, "open", .Plus, "Open $name in a new window", theme.MUTED, l.ghost, move open)
+        app.icon_button(mut v, "open", .Plus, "Open $name in a new window", l.c.muted, l.ghost, move open)
     }
 }
 
@@ -584,7 +584,7 @@ priv fn workspace(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
 priv fn nothing_open(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("inner", ui.Box { w: .Fixed(340.0), h: .Hug, gap: 4.0 }) { mut v =>
-            v.row("mark", ui.Box { h: .Fixed(44.0), justify: .Center }) { mut v => theme.icon(mut v, "icon", .Database, theme.HEADER_RULE, 36.0) }
+            v.row("mark", ui.Box { h: .Fixed(44.0), justify: .Center }) { mut v => theme.icon(mut v, "icon", .Database, l.c.header_rule, 36.0) }
             v.row("head", ui.Box { h: .Hug, justify: .Center }) { mut v => v.text("t", if w.conn is .Connected { "Connected to ${w.profile.dbname}" } else { w.profile.dbname.clone() }, l.title) }
             v.row("sub", ui.Box { h: .Fixed(30.0), justify: .Center }) { mut v => v.text("t", "Open a table from the sidebar, or start here.", l.note) }
             list_row(mut v, "find", .Search, "Go to a table or command", "⌘P", false, l, .OpenPalette)
@@ -597,27 +597,84 @@ priv fn nothing_open(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
 
 priv const TAB_MIN_W: f32 = 110.0
 priv const TAB_MAX_W: f32 = 210.0
+priv const TAB_GAP: f32 = 4.0
+/// The end of a tab that is its cross: a press there closes it.
+priv const TAB_CROSS: f32 = 30.0
+/// How far a tab is pulled before it is more than a press.
+priv const TAB_PULL: f32 = 5.0
+
+priv fn tab_input(e: ui.InputEvent, tab: u64, held: bool, n: u64, first: u64, count: u64, step: f32) -> ui.Reply<app.Act> {
+    let x = e.rect.x + e.x
+    let row = app.TabRow { left: e.rect.x - (n - first).to_f64().to_f32() * step, step, first, count }
+    match e.kind {
+        // A node has one handler for the pointer, so the menu is opened from here as well.
+        .Down { button, .. } => if button == .Right || (button == .Left && e.mods.ctrl) { .Send(.OpenContext { target: .Tab { tab }, x, y: e.rect.y + e.y }) }
+            else if button == .Left && e.x < e.rect.w - TAB_CROSS { .Send(.TabDrag { tab, phase: .Down, x, row }) } else { .Pass }
+        .Move => if held { .Send(.TabDrag { tab, phase: .Move, x, row }) } else { .Pass }
+        .Up { .. } | .Cancel => if held { .Send(.TabDrag { tab, phase: .Up, x, row }) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// Puts tab `from` in place `to`; the tab in front stays in front.
+pub fn move_tab(mut w: app.Win, from: u64, to: u64) {
+    if from >= w.tabs.len() || to >= w.tabs.len() || from == to { return }
+    let front = if w.active < w.tabs.len() { w.tabs[w.active].id } else { 0 }
+    let .Ok(taken) = try w.tabs.remove(from) else { return }
+    let after: Vec<app.Tab> = []
+    while w.tabs.len() > to {
+        let .Ok(next) = try w.tabs.remove(to) else { break }
+        after.push(move next)
+    }
+    w.tabs.push(move taken)
+    for next in move after { w.tabs.push(move next) }
+    if w.find_tab(front) is .Some(i) { w.active = i }
+}
+
+/// A tab in the pointer's hand: it takes the place the pointer is over, at once.
+pub fn drag_tab(mut w: app.Win, tab: u64, phase: grid.Phase, x: f32, row: app.TabRow) {
+    match phase {
+        .Down => {
+            w.tab_grab = .Some(app.TabGrab { tab, from: x })
+            w.tab_first = row.first
+        }
+        .Move => {
+            let .Some(g) = w.tab_grab else { return }
+            let .Some(i) = w.find_tab(tab) else { return }
+            if g.tab != tab || (!g.moved && std.f32.abs(x - g.from) < TAB_PULL) { return }
+            w.tab_grab = .Some(app.TabGrab { tab, from: g.from, moved: true })
+            let over = std.f32.max((x - row.left) / row.step, 0.0).to_u64()
+            move_tab(mut w, i, std.num.min(row.first + std.num.min(over, row.count - 1), w.tabs.len() - 1))
+        }
+        _ => w.tab_grab = .None
+    }
+}
 
 /// How many tabs fit the row, and the first of them shown.
 priv fn tabs_shown(w: app.Win, room: f32) -> (u64, u64, f32) {
     let n = w.tabs.len()
-    let fit = std.num.max((room / (TAB_MIN_W + 4.0)).to_u64(), 1)
+    let fit = std.num.max((room / (TAB_MIN_W + TAB_GAP)).to_u64(), 1)
     let count = std.num.min(n, fit)
-    let first = if w.active >= count { w.active + 1 - count } else { 0 }
-    let each = std.f32.min(room / count.to_f64().to_f32() - 4.0, TAB_MAX_W)
+    // It moves no further than the tab in front needs, so that nothing slides away from under
+    // the pointer.
+    let last = n - count
+    let first = std.num.min(w.tab_first, last)
+    if w.active < first { first = w.active }
+    if w.active >= first + count { first = std.num.min(w.active + 1 - count, last) }
+    let each = std.f32.min(room / count.to_f64().to_f32() - TAB_GAP, TAB_MAX_W)
     (first, count, std.f32.max(each, TAB_MIN_W))
 }
 
 priv fn tab_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let side = app.side_width(w) + if w.show_record { app.record_width(w) } else { 0.0 }
     let (first, count, each) = tabs_shown(w, std.f32.max(v.vp().w - side - 90.0, TAB_MIN_W))
-    v.row("tabs", ui.Box { h: .Fixed(theme.TABS_H), gap: 4.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+    v.row("tabs", ui.Box { h: .Fixed(theme.TABS_H), gap: TAB_GAP, align: .Center, style: l.chrome, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         for n in first..first + count {
             let t = w.tabs[n]
             let on = n == w.active
             let style = if on { l.on } else { l.item }
             v.row("tab${t.id}", ui.Box { w: .Fixed(each), h: .Fixed(theme.CONTROL_H), gap: 7.0, align: .Center, style }) { mut v =>
-                theme.icon(mut v, "icon", if t.kind is .Table { .Table2 } else { .FileCode }, if on { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
+                theme.icon(mut v, "icon", if t.kind is .Table { .Table2 } else { .FileCode }, if on { l.c.accent_text } else { l.c.muted }, 14.0)
                 v.row("title", ui.Box { h: .Hug }) { mut v => v.text("t", t.title, if on { l.text } else { l.soft }) }
                 let alert = t.kind is .Query && (t.query.conflicted || t.query.unsaved)
                 let staged = t.kind is .Table && !t.table.staged.is_empty()
@@ -628,22 +685,24 @@ priv fn tab_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                     if marked {
                         let rests = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true })
                         v.row("mark", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: rests }) { mut v =>
-                            if alert { app.dot(mut v, "alert", theme.ACCENT, 7.0) }
-                            else if running { theme.icon(mut v, "running", if t.query.waiting { .History } else { .RefreshCw }, theme.WARNING, 12.0) }
-                            else { app.dot(mut v, "staged", theme.WARNING, 7.0) }
+                            if alert { app.dot(mut v, "alert", l.c.accent, 7.0) }
+                            else if running { theme.icon(mut v, "running", if t.query.waiting { .History } else { .RefreshCw }, l.c.warning, 12.0) }
+                            else { app.dot(mut v, "staged", l.c.warning, 7.0) }
                         }
                     }
-                    app.icon_button(mut v, "x", .X, "Close ${t.title}", theme.MUTED, if on && !marked { l.ghost } else { l.reveal }, .CloseTab { tab: t.id }, 20.0, 13.0)
+                    app.icon_button(mut v, "x", .X, "Close ${t.title}", l.c.muted, if on && !marked { l.ghost } else { l.reveal }, .CloseTab { tab: t.id }, 20.0, 13.0)
                 }
             }
             v.on_click(.SelectTab { index: n })
-            app.on_context(mut v, { => .Tab { tab: t.id } })
+            let id = t.id
+            let held = w.tab_grab is .Some(g) && g.tab == t.id
+            v.on_input({ move e => tab_input(e, id, held, n, first, count, each + TAB_GAP) })
             v.describe_label(t.title)
             v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "")
         }
-        app.icon_button(mut v, "new", .Plus, "New query", theme.SECONDARY, l.ghost, .NewQueryTab)
+        app.icon_button(mut v, "new", .Plus, "New query", l.c.secondary, l.ghost, .NewQueryTab)
         app.gap(mut v, "fill")
-        if w.tabs.len() > count { app.labelled(mut v, "all", .ChevronDown, "${w.tabs.len()}", theme.SECONDARY, l.ghost, .Menu { menu: .Tabs }) }
+        if w.tabs.len() > count { app.labelled(mut v, "all", .ChevronDown, "${w.tabs.len()}", l.c.secondary, l.ghost, .Menu { menu: .Tabs }) }
     }
     app.rule_h(mut v, "tabs_rule", l)
 }
@@ -659,7 +718,7 @@ priv fn pending_bar(w: app.Win, t: app.TableTab, l: app.Look, mut v: ui.View<app
     let changes = if n == 1 { "1 change" } else { "$n changes" }
     app.rule_h(mut v, "pending_rule", l)
     v.row("pending", ui.Box { h: .Fixed(theme.PENDING_H), gap: 8.0, align: .Center, style: l.notice, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        app.dot(mut v, "dot", theme.WARNING)
+        app.dot(mut v, "dot", l.c.warning)
         v.text("what", if t.applying { app.apply_progress(w, changes) } else { changes }, l.text)
         v.text("kinds", std.text.join(parts, ", "), l.caution)
         app.gap(mut v, "fill")
@@ -685,7 +744,7 @@ priv fn log_panel(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                 app.button(mut v, "o_$name", name, if chosen == origin { l.on } else { l.dim }, .LogFilter { origin: origin.clone() })
             }
             app.gap(mut v, "fill")
-            app.icon_button(mut v, "close", .X, "Close the log", theme.MUTED, l.ghost, .ToggleLog)
+            app.icon_button(mut v, "close", .X, "Close the log", l.c.muted, l.ghost, .ToggleLog)
         }
         let shown: Vec<u64> = []
         for k in 0..s.log.len() { if chosen.is_empty() || s.log[k].origin == chosen { shown.push(k) } }
@@ -699,7 +758,7 @@ priv fn log_panel(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                 for n in first..std.num.min(shown.len(), first + rows) { log_row(mut v, "e${shown[n]}", s.log[shown[n]], l) }
                 if shown.is_empty() { v.row("none", ui.Box { h: .Fixed(app.TEXT_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", "Nothing yet", l.note) } }
             }
-            app.scroller_bar(mut v, "bar", place, shown.len(), rows, tall, theme.SIDEBAR)
+            app.scroller_bar(mut v, l, "bar", place, shown.len(), rows, tall, l.c.sidebar)
         }
         let count = shown.len()
         v.on_input({ move e => if place.input(e, count, rows, app.TEXT_H, tall) is .Some(to) { .Send(.LogScroll { back: most - to.at, grab: to.grab }) } else { .Pass } })
@@ -711,7 +770,7 @@ priv fn log_row(mut v: ui.View<app.Act>, key: str, e: dbcore.LogEntry, l: app.Lo
     let failed = !e.error.is_empty()
     let outcome = if failed { "failed" } else { app.rows_of(e.rows) }
     let said = "${e.origin}  ${app.took(e.ms)}  $outcome"
-    let right = v.style(ui.Style { color: .Some(theme.rgb(if failed { theme.ACCENT_TEXT } else { theme.MUTED })), font: theme.font(12.0), text_align: .Some(.Right), clip_children: true })
+    let right = v.style(ui.Style { color: .Some(theme.rgb(if failed { l.c.accent_text } else { l.c.muted })), font: theme.font(12.0), text_align: .Some(.Right), clip_children: true })
     v.row(key, ui.Box { h: .Fixed(app.TEXT_H), gap: 10.0, align: .Center, style: l.item }) { mut v =>
         v.text_box("origin", e.origin, .Fixed(54.0), .Hug, l.note)
         v.text_box("ms", app.took(e.ms), .Fixed(58.0), .Hug, right)

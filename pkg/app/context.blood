@@ -27,7 +27,16 @@ pub enum Target {
     File { name: str }
     Folder { name: str }
     /// A line of the structure view: what it says, and the table it names.
-    Part { name: str, text: str, open: Option<model.Relation> }
+    Part { name: str, text: str, open: Option<model.Relation>, is: app.PartIs = .Other }
+}
+
+/// What of a table a line of its structure is, so that it can be changed.
+pub enum PartIs {
+    Other
+    /// By its number in the table.
+    Column { attnum: str, not_null: bool, given: bool }
+    /// By its oid; `kept` when a constraint is what it is there for.
+    Index { oid: str, kept: bool }
 }
 
 /// An open menu: at what, where, and which entry of it and of its submenu is lit.
@@ -478,7 +487,7 @@ pub fn context_entries(s: app.App, i: u64) -> Vec<app.Entry> {
             entry_of("rename", .Pencil, "Rename…", .RenameScratch { file: name.clone() })
             danger(entry_of("delete", .Trash2, "Delete…", .DeleteScratch { file: name.clone() }))
         ]
-        .Part { name, text, open } => {
+        .Part { name, text, open, is } => {
             let list: Vec<app.Entry> = []
             if open is .Some(rel) {
                 list.push(app.Entry { off: !(w.conn is .Connected), ..entry_of("open", .Table2, "Open ${rel.name}", .OpenRelation { rel: rel.clone() }) })
@@ -487,6 +496,7 @@ pub fn context_entries(s: app.App, i: u64) -> Vec<app.Entry> {
             list.push(entry_of("copy", .Copy, "Copy", .CopyText { text: text.clone() }))
             if !name.is_empty() && name != text { list.push(entry_of("copy_name", .Copy, "Copy name", .CopyText { text: name.clone() })) }
             list.push(entry_of("copy_all", .Copy, "Copy the whole structure", .CopyStructure))
+            part_changes(w, is, mut list)
             move list
         }
         .Folder { name } => [
@@ -734,14 +744,14 @@ priv fn panel(mut v: ui.View<app.Act>, level: u64, list: Vec<app.Entry>, lit: Op
 }
 
 priv fn menu_row(mut v: ui.View<app.Act>, e: app.Entry, lit: bool, l: app.Look) {
-    let ink = if e.off { theme.DISABLED } else if e.danger { theme.ACCENT_TEXT } else if lit { theme.TEXT } else { theme.SECONDARY }
+    let ink = if e.off { l.c.disabled } else if e.danger { l.c.accent_text } else if lit { l.c.text } else { l.c.secondary }
     let words = v.style(ui.Style { color: .Some(theme.rgb(ink)), font: theme.font(), clip_children: true })
-    let ground = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(8.0, 0.0), clip_children: true, bg: .Some(if !lit { ui.Color.clear() } else { theme.rgb(if e.danger { theme.ACCENT_SURFACE } else { theme.SELECTION }) }) })
+    let ground = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(8.0, 0.0), clip_children: true, bg: .Some(if !lit { ui.Color.clear() } else { theme.rgb(if e.danger { l.c.accent_surface } else { l.c.selection }) }) })
     v.row(e.key, ui.Box { h: .Fixed(app.LINE_H), gap: 9.0, align: .Center, style: ground }) { mut v =>
-        theme.icon(mut v, "icon", e.icon, if e.off { theme.HEADER_RULE } else if e.danger || lit { ink } else { theme.MUTED }, 14.0)
+        theme.icon(mut v, "icon", e.icon, if e.off { l.c.header_rule } else if e.danger || lit { ink } else { l.c.muted }, 14.0)
         v.row("name", ui.Box { h: .Hug }) { mut v => v.text("t", e.label, words) }
         if !e.hint.is_empty() { v.text("hint", e.hint, l.note) }
-        if !e.kids.is_empty() { theme.icon(mut v, "more", .ChevronRight, theme.MUTED, 13.0) }
+        if !e.kids.is_empty() { theme.icon(mut v, "more", .ChevronRight, l.c.muted, 13.0) }
     }
     v.describe_label(if e.off { "${e.label} (unavailable)" } else { e.label.clone() })
     if lit { v.describe(ui.SELECTED | ui.SELECTABLE, "") }
@@ -774,6 +784,32 @@ pub fn context_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         v.key(.Left, ui.Mods {}, .ContextKey { key: .Left })
         v.key(.Right, ui.Mods {}, .ContextKey { key: .Right })
         v.key(.Enter, ui.Mods {}, .ContextKey { key: .Enter })
+    }
+}
+
+/// What can be done to a column or an index where it is listed (DDL-04).
+priv fn part_changes(w: app.Win, is: app.PartIs, mut out: Vec<app.Entry>) {
+    if w.active >= w.tabs.len() || is is .Other { return }
+    let t = w.tabs[w.active].table
+    if !w.may_alter(t, is is .Column { .. }) { return }
+    let tab = w.tabs[w.active].id
+    let off = !w.live(t)
+    line(mut out)
+    match is {
+        .Column { attnum, not_null, given } => {
+            out.push(app.Entry { off, ..entry_of("rename", .Pencil, "Rename…", .AlterPart { tab, op: .RenameColumn, id: attnum.clone() }) })
+            out.push(app.Entry { off, ..entry_of("type", .Pencil, "Change type…", .AlterPart { tab, op: .ColumnType, id: attnum.clone() }) })
+            // What a generated or an identity column gets is not a default.
+            if !given { out.push(app.Entry { off, ..entry_of("default", .Pencil, "Change default…", .AlterPart { tab, op: .ColumnDefault, id: attnum.clone() }) }) }
+            out.push(app.Entry { off, ..entry_of("null", .CircleDot, if not_null { "Allow NULL…" } else { "Set NOT NULL…" }, .AlterPart { tab, op: .ColumnNull, id: attnum.clone() }) })
+            line(mut out)
+            out.push(danger(app.Entry { off, ..entry_of("drop", .Trash2, "Drop column…", .AlterPart { tab, op: .DropColumn, id: attnum.clone() }) }))
+        }
+        .Index { oid, kept } => {
+            if kept { out.push(app.Entry { off: true, ..entry_of("drop", .Trash2, "Belongs to a constraint", .AlterPart { tab, op: .DropIndex, id: oid.clone() }) }) }
+            else { out.push(danger(app.Entry { off, ..entry_of("drop", .Trash2, "Drop index…", .AlterPart { tab, op: .DropIndex, id: oid.clone() }) })) }
+        }
+        .Other => {}
     }
 }
 

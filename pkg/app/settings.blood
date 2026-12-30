@@ -1,4 +1,4 @@
-/// Settings (WIN-08): the size of the text, rows on a page, and where saved queries live.
+/// Settings (WIN-08, WIN-10): dark or light, the size of the text, rows on a page, and where saved queries live.
 namespace app
 
 pub const TEXT_LEAST: u64 = 9
@@ -128,6 +128,14 @@ pub fn folder_ready(mut s: app.App, i: u64, path: str, standard: bool, error: st
 pub fn settings_dialog(s: app.App, folder: str, error: str, note: str, l: app.Look, mut v: ui.View<app.Act>) {
     app.dialog_head(mut v, "Settings", "", l)
     let size = app.text_size(s.ctx.prefs)
+    v.row("looks", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed(150.0), h: .Hug }) { mut v => v.text("t", "Appearance", l.text) }
+        for light in [false, true] {
+            let on = light == s.ctx.prefs.light
+            app.button(mut v, if light { "light" } else { "dark" }, if light { "Light" } else { "Dark" }, if on { l.primary } else { l.outline }, .Appearance { light })
+            v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "")
+        }
+    }
     v.row("text", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center }) { mut v =>
         v.row("name", ui.Box { w: .Fixed(150.0), h: .Hug }) { mut v => v.text("t", "Text size", l.text) }
         app.button(mut v, "smaller", "−", l.outline, .TextSize { delta: -1 })

@@ -110,7 +110,7 @@ pub fn conflict_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
         }
     }
     v.row("conflict", ui.Box { h: .Hug, min_h: 40.0, gap: 10.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-        theme.icon(mut v, "icon", .CircleAlert, theme.ACCENT_TEXT, 14.0)
+        theme.icon(mut v, "icon", .CircleAlert, l.c.accent_text, 14.0)
         v.col("words", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
             v.text("head", head, l.text)
             if !lines.is_empty() {

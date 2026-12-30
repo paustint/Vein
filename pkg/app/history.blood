@@ -77,7 +77,7 @@ pub fn query_log_dialog(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     v.on_key(.Enter, ui.Mods {}, app.Act.QueryLogAccept)
     v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
     let found = app.found_queries(h)
-    app.long_list(mut v, "list", w.list_scroll, found.len(), HISTORY_SHOWN, theme.CHROME) { mut v, first, end => for n in first..end {
+    app.long_list(mut v, l, "list", w.list_scroll, found.len(), HISTORY_SHOWN, l.c.chrome) { mut v, first, end => for n in first..end {
         let e = h.entries[found[n]]
         let failed = if e.error.is_empty() { "" } else { "(failed) " }
         app.list_row(mut v, "q$n", if e.error.is_empty() { .FileCode } else { .CircleAlert }, "$failed${grid.display_text(e.sql, 70)}", about(w.now, e), n == h.cursor, l, .UseQuery { index: n })

@@ -1,0 +1,31 @@
+namespace theme
+
+/// One channel of a colour as light, from how it is written down.
+priv fn channel(c: u32, shift: u32) -> f64 {
+    let v = ((c >> shift) & 255).to_f64() / 255.0
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+/// Relative luminance, as WCAG defines it.
+priv fn light_of(c: u32) -> f64 { channel(c, 16) * 0.2126 + channel(c, 8) * 0.7152 + channel(c, 0) * 0.0722 }
+
+priv fn contrast(a: u32, b: u32) -> f64 {
+    let x = light_of(a)
+    let y = light_of(b)
+    (std.f64.max(x, y) + 0.05) / (std.f64.min(x, y) + 0.05)
+}
+
+test "[WIN-10] in both sets, what is read stands out from every ground it is read on" {
+    for c in [theme.DARK, theme.LIGHT] {
+        for ground in [c.window, c.canvas, c.field, c.sidebar, c.chrome, c.raised, c.hover, c.selection, c.statement, c.row_edited, c.row_inserted, c.row_deleted, c.row_conflict] {
+            assert contrast(c.text, ground) >= 7.0
+            assert contrast(c.secondary, ground) >= 4.5
+        }
+        for ground in [c.window, c.canvas, c.field, c.sidebar, c.chrome, c.raised] {
+            for ink in [c.muted, c.accent_text, c.warning, c.success] { assert contrast(ink, ground) >= 4.5 }
+        }
+        for ink in [c.sql_keyword, c.sql_string, c.sql_number, c.sql_comment] { assert contrast(ink, c.canvas) >= 4.5 && contrast(ink, c.statement) >= 4.5 }
+        assert contrast(c.on_accent, c.accent) >= 4.5 && contrast(c.warning, c.warning_surface) >= 4.5 && contrast(c.accent_text, c.accent_surface) >= 4.5
+        for dot in [c.red, c.orange, c.yellow, c.green, c.teal, c.purple] { assert contrast(dot, c.chrome) >= 3.0 }
+    }
+}

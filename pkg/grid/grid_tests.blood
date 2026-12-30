@@ -18,7 +18,7 @@ priv fn app_draw(s: App, mut v: ui.View<Out>) {
     v.col("root", ui.Box { h: .Fill }) { mut v =>
         v.text("title", "public.orders", ui.StyleId.none())
         v.col("body", ui.Box { h: .Fill }) { mut v =>
-            v.scope("orders", { move m: grid.Msg => Out.G(m) }, { mut v => grid.draw(s.grid, s.data, mut v) })
+            v.scope("orders", { move m: grid.Msg => Out.G(m) }, { mut v => grid.draw(s.grid, s.data, theme.DARK, mut v) })
         }
         v.text("footer", "the footer", ui.StyleId.none())
     }

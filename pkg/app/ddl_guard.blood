@@ -32,6 +32,9 @@ pub fn DdlOp.needs_identity(op: app.DdlOp) -> bool {
     op.on_column() || op is .RenameSchema | .DropSchema | .RenameTable | .DropTable | .Truncate | .DropRoutine | .RenameRoutine | .RefreshView
 }
 
+/// Whether this very statement must: also for an index made or dropped where it is seen.
+pub fn Ddl.needs_identity(d: app.Ddl) -> bool { d.op.needs_identity() || (d.fixed && d.op is .CreateIndex | .DropIndex) }
+
 /// The tables below one, all the way down, with their oids and the names of the first few.
 pub const TREE_SQL: str = "with recursive t(oid) as (select inhrelid from pg_catalog.pg_inherits where inhparent = $1::oid union select i.inhrelid from pg_catalog.pg_inherits i join t on i.inhparent = t.oid) select pg_catalog.count(*)::text, coalesce(pg_catalog.string_agg(t.oid::text, ',' order by t.oid), ''), coalesce((select pg_catalog.string_agg(s.name, E'\\n' order by s.name) from (select pg_catalog.format('%I.%I', n.nspname, c.relname) as name from t join pg_catalog.pg_class c on c.oid = t.oid join pg_catalog.pg_namespace n on n.oid = c.relnamespace order by 1 limit 6) s), '') from t"
 
@@ -46,6 +49,8 @@ pub struct Tree {
 pub const SNAPSHOT: str = "Nothing was done: this needs a READ COMMITTED transaction, since an older view of the database may not show what changed. Commit or roll back first. If yours all begin that way, run set default_transaction_isolation = 'read committed' in a query tab"
 
 priv fn fails(text: str) -> str { "raise exception using message = ${dollar(text)};" }
+
+pub const MOVED_SERVER: str = "Nothing was done: this is another server or database than the one this was opened on. Refresh and look again"
 
 pub const TREE_CHANGED: str = "Nothing was done: the tables below this one changed since this was opened. Open it again"
 
@@ -63,6 +68,8 @@ pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
     let means = "if pg_catalog.$look(${dollar(name)})::pg_catalog.oid is distinct from $it then $moved end if;"
     let lines: Vec<str> = []
     if d.op.needs_fresh() { lines.push("if pg_catalog.current_setting('transaction_isolation') not in ('read committed', 'read uncommitted') then ${fails(app.SNAPSHOT)} end if;") }
+    // Behind one address there may be several servers, and an oid means nothing on another.
+    if !d.server.is_empty() && !d.server.starts_with("?") { lines.push("if ($IDENTITY_SQL) is distinct from ${dollar(d.server)} then ${fails(app.MOVED_SERVER)} end if;") }
     // First hold it, so that nobody renames, moves or drops it from here to the end.
     if d.op is .DropSchema {
         // No lock is to be had on a schema or a routine. A change to its catalog row that
@@ -75,9 +82,10 @@ pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
         lines.push("select case when prosecdef then 'DEFINER' else 'INVOKER' end into who from pg_catalog.pg_proc where oid = $it;")
         lines.push("if not found then $moved end if;")
         lines.push("execute pg_catalog.format(${dollar("ALTER $what %s SECURITY %s")}, ${dollar(name)}, who);")
-    } else if d.op is .RenameSchema | .RenameRoutine | .RefreshView {
+    } else if d.op is .RenameSchema | .RenameRoutine | .RefreshView | .CreateIndex | .DropIndex {
         // Those changes would outlive a rename, and a lock taken for a refresh would keep
-        // readers out. The statement holds what it takes; which one that was is seen after.
+        // readers out. The statement holds what it takes, as those on an index do; which one
+        // that was is seen after.
     } else if d.kind == "v" || d.kind == "m" || d.kind == "f" {
         // LOCK TABLE takes no such thing, or the tables under it too. Giving it to its owner
         // does. Were it given to another in between, its row would not be the same any more.
@@ -107,9 +115,9 @@ pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
         let (list, column, inside) = if d.op is .RenameSchema { ("pg_namespace", "nspname", "") } else if d.op is .RenameTable { ("pg_class", "relname", "relnamespace") } else { ("pg_proc", "proname", "pronamespace") }
         let there = if inside.is_empty() { "" } else { " and $inside = pg_catalog.to_regnamespace(${dollar(sqltext.quote_ident(d.schema) ?? "")})::pg_catalog.oid" }
         lines.push("if not exists (select from pg_catalog.$list where oid = $it and $column = ${dollar(d.value.trim())}::pg_catalog.name$there) then $moved end if;")
-    } else if d.op is .DropTable | .DropSchema | .DropRoutine {
+    } else if d.op is .DropTable | .DropSchema | .DropRoutine | .DropIndex {
         // An oid without an object is written as the number it is.
-        let type_: str = if d.op is .DropTable { "regclass" } else if d.op is .DropSchema { "regnamespace" } else { "regprocedure" }
+        let type_: str = if d.op is .DropTable | .DropIndex { "regclass" } else if d.op is .DropSchema { "regnamespace" } else { "regprocedure" }
         lines.push("if $it::pg_catalog.$type_::text <> '${d.oid}' then $moved end if;")
     } else { lines.push(move means) }
     let body = std.text.join(lines, "\n  ")

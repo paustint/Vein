@@ -42,9 +42,9 @@ test "[SQL-13] in a query tab: comments from the keyboard and the palette, brack
         t.connect("dbx_dl_editor")
         t.cmd('t')
         t.type_text("select (1)")
-        assert dl_paints(t, theme.DISABLED) == 2
+        assert dl_paints(t, theme.DARK.disabled) == 2
         t.key(.Home)
-        assert dl_paints(t, theme.DISABLED) == 0
+        assert dl_paints(t, theme.DARK.disabled) == 0
         t.cmd('/')
         assert dl_text(t) == "-- select (1)"
         t.run_command("comment or uncomment")

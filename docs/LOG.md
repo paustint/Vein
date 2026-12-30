@@ -161,3 +161,10 @@ rendered headless and looked at. Tests in `testkit/route_tests`, `values_tests`,
 All seven findings of `reviews/2026-12-30-codex-batch-three-review.md` were real; its Outcome lists each, with four more found while looking the import over. The worst: a
 stopped import could still be sent whole when the cancel failed, and a table that took over the name since the preview got the rows. Tests D1..D7, E1 and E2 in
 `testkit/review17_tests.blood` and `sqltext/csv_copy_tests.blood`; the fixes were taken out one by one to see them fail.
+
+## 2026-12-30 structure, tabs and light
+All five findings of `reviews/2026-12-30-codex-import-fixes-review.md` were real; its Outcome lists each (tests F1 to F5, seen failing without the fixes). Then three from
+the gaps list: editing in Structure (DDL-04), dragging tabs (WIN-09) and a light set of colours (WIN-10). Found on the way: a structure change in an open transaction left
+the catalog's connection waiting for our own lock, so the view is read again when the transaction ends. Every colour now comes from `theme.Colors`; one test checks that a
+light window paints nothing from outside the set, another the contrast of both sets. Rendered headless, light and dark, and looked at. Tests in
+`testkit/review18_tests`, `structure_edit_tests`, `tab_tests`, `appearance_tests` and `theme/theme_tests`.

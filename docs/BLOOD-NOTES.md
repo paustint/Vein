@@ -131,3 +131,7 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - Postgres: several statements in one simple message may include `LOCK TABLE` and a `COPY … FROM STDIN`; they are one transaction, and a failure of the last undoes the COPY.
 - Postgres: `pg_identify_object_as_address` reads a column's present name even under an old snapshot; `pg_attribute` does not.
 - Replacing a file by rename, or any change of its attributes, moves the ctime of the old inode, which an open descriptor sees.
+- A node has one pointer handler: a second `on_input` or `on_context` on it is shadowed without a word. Handle both buttons in one.
+- A press that a parent's `on_input` answers with `.Send` does not reach a child's `on_click`. Let it `.Pass` over the child's place (see `tab_input`).
+- The ink of a text field whose style has no `color` comes from the toolkit's theme: a light window needs `theme: .Light` in its `WindowSpec` too. `ui` cannot tell what the system's appearance is.
+- Tuples of literals in a `for` list are untyped; a small function per element is simpler.

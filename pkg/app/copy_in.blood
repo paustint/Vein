@@ -22,6 +22,8 @@ pub fn file_size(n: u64) -> str {
 /// each of its columns is.
 pub struct Aim {
     pub server: str = ""
+    /// The connection its rows were read on (`Win.session_no`); 0 when none were on this one.
+    pub session: u64 = 0
     pub oid: str = ""
     pub columns: Vec<app.AimColumn> = []
 }
@@ -32,10 +34,18 @@ pub struct AimColumn {
     pub type_id: str
 }
 
+/// Whether what a table's tab shows was read on the connection the window has now, and from
+/// the server it reaches. Nothing is changed on the strength of anything older: the same
+/// address may lead to another server today, with another table of that name and number.
+pub fn Win.live(w: app.Win, t: app.TableTab) -> bool {
+    w.conn is .Connected && w.session_no != 0 && t.loaded_in == w.session_no && t.meta_in == w.session_no && !w.server.is_empty() && t.loaded_on == w.server
+}
+
 pub fn aim_at(w: app.Win, i: u64) -> app.Aim {
     let t = w.tabs[i].table
     let .Some(m) = t.meta else { return app.Aim {} }
-    app.Aim { server: w.server.clone(), oid: t.rel.oid.clone(), columns: [app.AimColumn { name: c.name.clone(), attnum: c.attnum.clone(), type_id: c.type_id.clone() } for c in m.columns] }
+    if !w.live(t) { return app.Aim {} }
+    app.Aim { server: t.loaded_on.clone(), session: t.loaded_in, oid: t.rel.oid.clone(), columns: [app.AimColumn { name: c.name.clone(), attnum: c.attnum.clone(), type_id: c.type_id.clone() } for c in m.columns] }
 }
 
 /// SQLSTATE of an import that found another table, or other columns, than were previewed.
@@ -51,22 +61,30 @@ priv fn refuses(text: str) -> str { "raise exception using errcode = '${app.ELSE
 priv fn checks(rel: model.Relation, p: app.ImportPlan) -> (str, str) {
     let name = model.relation_name(rel)
     let lines: Vec<str> = []
+    let types: Vec<str> = []
     let moved = refuses("${rel.name} was renamed, dropped or replaced since the file was previewed. Preview it again")
     lines.push("if pg_catalog.to_regclass(${dollar(name)})::pg_catalog.oid is distinct from ${p.aim.oid}::pg_catalog.oid then $moved end if;")
     for c in p.aim.columns {
         if !p.mapping.contains(c.name) { continue }
         let changed = refuses("column ${c.name} of ${rel.name} was renamed, dropped or changed since the file was previewed. Preview it again")
-        // The name as it is now, whatever the transaction's snapshot can see. The type can
-        // only be read through that, so an old snapshot is not asked about it.
+        // The name as it is now, whatever the transaction's snapshot can see.
         lines.push("if (pg_catalog.pg_identify_object_as_address('pg_catalog.pg_class'::pg_catalog.regclass, ${p.aim.oid}::pg_catalog.oid, ${c.attnum})).object_names[3] is distinct from ${dollar(c.name)} then $changed end if;")
+        if !c.type_id.is_empty() { types.push("(${dollar(c.name)}, '${c.type_id}')") }
         if !c.type_id.is_empty() { lines.push("if pg_catalog.current_setting('transaction_isolation') in ('read committed', 'read uncommitted') and not exists (select from pg_catalog.pg_attribute where attrelid = ${p.aim.oid}::pg_catalog.oid and attnum = ${c.attnum} and atttypid::text || '/' || atttypmod::text = '${c.type_id}') then $changed end if;") }
+    }
+    // An old snapshot shows the types as they were. A table made now like this one has them
+    // as they are, and what a transaction made itself it always sees. It is undone at once.
+    if !types.is_empty() {
+        let changed = refuses("a column of ${rel.name} was changed since the file was previewed. Preview it again")
+        let hidden = refuses("the columns of ${rel.name} cannot be checked inside this REPEATABLE READ or SERIALIZABLE transaction. Commit it or roll it back, then preview the file again")
+        lines.push("if pg_catalog.current_setting('transaction_isolation') in ('repeatable read', 'serializable') then\n    begin\n      execute ${dollar("CREATE TEMPORARY TABLE \"vein import columns\" (LIKE $name)")};\n      select count(*) into alike from (values ${std.text.join(types, ", ")}) as was(name, type) join pg_catalog.pg_attribute a on a.attrelid = 'pg_temp.\"vein import columns\"'::pg_catalog.regclass and a.attname = was.name and a.atttypid::text || '/' || a.atttypmod::text = was.type;\n      raise exception using errcode = 'VN002';\n    exception when sqlstate 'VN002' then null; when others then alike := -1;\n    end;\n    if alike = -1 then $hidden end if;\n    if alike <> ${types.len()} then $changed end if;\n  end if;")
     }
     let same = std.text.join(lines, "\n  ")
     // Whoever may insert only into some columns may not lock, but may copy.
     let hold = "begin\n    execute ${dollar("LOCK TABLE ONLY $name IN ROW EXCLUSIVE MODE")};\n  exception when insufficient_privilege or undefined_table or invalid_schema_name or wrong_object_type then null;\n  end;"
     // Behind a pooler each transaction may reach a different server.
     let here = if p.aim.server.is_empty() || p.aim.server.starts_with("?") { "" } else { "if ($IDENTITY_SQL) is distinct from ${dollar(p.aim.server)} then ${refuses("this is another server or database than the file was previewed for. Preview it again")} end if;" }
-    ("DO ${dollar("\nbegin\n  $here\n  $hold\n  $same\nend\n")}", "DO ${dollar("\nbegin\n  $same\nend\n")}")
+    ("DO ${dollar("\ndeclare alike bigint;\nbegin\n  $here\n  $hold\n  $same\nend\n")}", "DO ${dollar("\ndeclare alike bigint;\nbegin\n  $same\nend\n")}")
 }
 
 /// The statement and what it is fed with.
@@ -107,7 +125,8 @@ pub fn start_copy(mut x: app.Ctx, mut w: app.Win) {
         else if w.locked() { "This connection is read-only" }
         else if w.apply.is_some() { "Wait for the changes being applied" }
         else if !w.tabs[t].table.staged.is_empty() { "Apply or discard the staged changes of the table first" }
-        else if !app.is_oid(p.aim.oid) || p.aim.server != w.server { "The table was still being read when the file was previewed. Preview it again" }
+        else if !w.live(w.tabs[t].table) { "What the table shows was not read on this connection. Reload it, then preview the file again" }
+        else if !app.is_oid(p.aim.oid) || p.aim.session != w.session_no || p.aim.server != w.server { "The table had not been read on this connection when the file was previewed. Preview it again" }
         else { app.import_refusal(w.tabs[t].table, p) ?? "" }
     if p.run.is_some() {}
     else if !refusal.is_empty() { p.note = move refusal }
@@ -116,7 +135,8 @@ pub fn start_copy(mut x: app.Ctx, mut w: app.Win) {
         p.note = "This writes to ${w.tabs[t].table.rel.name} on the PRODUCTION database ${w.profile.dbname}. Press Import again to do it."
     } else {
         let statement = copy_statement(w.tabs[t].table.rel, p)
-        app.begin_if_manual(mut x, mut w, statement.sql)
+        // The file is looked at before anything is sent, so that a refusal leaves nothing open.
+        statement.opens = w.manual
         let job = app.send(mut x, w, w.session_key(), .Edit, move statement, .CopyIn { tab: p.tab })
         p.run = .Some(app.CopyRun { job, total: p.size })
         p.note = ""

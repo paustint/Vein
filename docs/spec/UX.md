@@ -63,3 +63,9 @@ hides. The filter takes words (any may match), `*` globs and `-word` exclusions.
 
 Platform limits that shape the design (see ../BLOOD-NOTES.md): the native menu bar
 cannot be extended, so commands live in the palette, shortcuts and in-window menus.
+
+A tab follows the pointer's place in the row once it has been pulled a few points; less is a click. The others make room at once,
+and letting go is all there is to it. The ✕ and the right button still do what they say.
+
+In Structure a line that can be changed shows a pencil while the pointer is on it. It opens the menu that a right-click opens.
+"+" stands beside the headings COLUMNS and INDEXES. Every entry leads to the dialog with the exact SQL.

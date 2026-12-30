@@ -74,6 +74,6 @@ priv fn file_part(path: str) -> str {
 
 /// Opens the panel, at the left of a dialog's buttons.
 pub fn browse_button(mut v: ui.View<app.Act>, l: app.Look) {
-    app.labelled(mut v, "browse", .FolderOpen, "Browse…", theme.SECONDARY, l.ghost, .Browse)
+    app.labelled(mut v, "browse", .FolderOpen, "Browse…", l.c.secondary, l.ghost, .Browse)
     app.gap(mut v, "fill")
 }

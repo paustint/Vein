@@ -454,6 +454,34 @@ test "[CONN-07] an answer held back by an undelivered cancel does not cost the o
     }
 }
 
+test "[IO-07] F2 a failed statement that can be taken back keeps the open transaction, however late its cancel is" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver { cancel_delay_ms: 2000 }
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "create temp table w(n int); begin"), mut events)
+        d.execute(run(1, 2, "insert into w values (1)"), mut events)
+        d.run_until_idle(mut events)
+        d.cancel_timeout_ms = 400
+        d.execute(keeping(3, "select 1 / (n - n) from w, pg_sleep(0.3)"), mut events)
+        // The savepoint is taken, and the statement itself runs.
+        for _ in 0..100 {
+            d.tick(mut events)
+            std.time.sleep(std.time.millis(1))
+        }
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        d.run_until_idle(mut events)
+        let told = false
+        for e in events {
+            if e is .Unstopped { .. } { told = true }
+            assert !(e is .Lost { .. })
+        }
+        assert told && outcome(events, 3).0 == "22012" && outcome(events, 3).1 is .InTransaction
+        assert scalar(mut d, 4, "select count(*) from w") == "1"
+        d.shutdown()
+    }
+}
+
 /// Ticks only when a watched socket is readable or a timer was asked for, as the
 /// app's loop does. True when everything finished.
 priv fn event_loop(mut d: runtime.Driver, mut events: Vec<dbcore.Event>, ms: u64) -> bool needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {

@@ -165,12 +165,12 @@ pub fn keep_record(mut x: app.Ctx, w: app.Win) {
 }
 
 /// The edge of the record sidebar, as `side_handle`.
-pub fn record_handle(w: app.Win, top: f32, mut v: ui.View<app.Act>) {
+pub fn record_handle(w: app.Win, top: f32, l: app.Look, mut v: ui.View<app.Act>) {
     let held = w.record_grab.is_some()
     let shape = w.pointer
     let clear = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
     v.row("record_edge", ui.Box { w: .Hug, h: .Fill, style: clear, pad: ui.Insets { left: v.vp().w - app.record_width(w) - 4.0, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-        let grip = v.style(ui.Style { bg: .Some(if held { theme.rgb(theme.MUTED) } else { ui.Color.clear() }) })
+        let grip = v.style(ui.Style { bg: .Some(if held { theme.rgb(l.c.muted) } else { ui.Color.clear() }) })
         v.rect("grip", ui.Box { w: .Fixed(6.0), h: .Fill, style: grip })
         v.on_input({ move e => edge_input(e, held, shape, true) })
         v.decorative()
@@ -187,12 +187,12 @@ pub fn keep_side(mut x: app.Ctx, w: app.Win) {
 
 /// The edge of the sidebar, wider than the line drawn there: drag it, or press it twice
 /// to put it back.
-pub fn side_handle(w: app.Win, top: f32, mut v: ui.View<app.Act>) {
+pub fn side_handle(w: app.Win, top: f32, l: app.Look, mut v: ui.View<app.Act>) {
     let held = w.side_grab.is_some()
     let shape = w.pointer
     let clear = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
     v.row("side_edge", ui.Box { w: .Hug, h: .Fill, style: clear, pad: ui.Insets { left: app.side_width(w) - 2.0, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-        let grip = v.style(ui.Style { bg: .Some(if held { theme.rgb(theme.MUTED) } else { ui.Color.clear() }) })
+        let grip = v.style(ui.Style { bg: .Some(if held { theme.rgb(l.c.muted) } else { ui.Color.clear() }) })
         v.rect("grip", ui.Box { w: .Fixed(6.0), h: .Fill, style: grip })
         v.on_input({ move e => edge_input(e, held, shape, false) })
         v.decorative()
@@ -287,8 +287,8 @@ pub fn drag_sidebar(mut s: app.App, i: u64, phase: grid.Phase, y: f32, view_h: f
 }
 
 /// The arrow at the left of a row that opens.
-priv fn arrow(mut v: ui.View<app.Act>, open: bool) {
-    theme.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, theme.DISABLED, 13.0)
+priv fn arrow(mut v: ui.View<app.Act>, l: app.Look, open: bool) {
+    theme.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, l.c.disabled, 13.0)
 }
 
 /// Where a row's content starts. A leaf leaves the arrow's room empty.
@@ -315,12 +315,12 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
         .Note { text, depth } => v.row("n$n", ui.Box { h: .Fixed(app.LINE_H), align: .Center, pad: inset(depth, true) }) { mut v => v.text("t", text, l.note) }
         .Schema { oid, name: schema, open, pinned, hidden, selected } => {
             v.row("sr$oid", row_box(0, false, if selected || (w.context is .Some(c) && c.target is .Schema { oid: o, .. } && o == oid) { l.on } else { l.item })) { mut v =>
-                arrow(mut v, open)
-                theme.icon(mut v, "icon", .Layers, if open { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
+                arrow(mut v, l, open)
+                theme.icon(mut v, "icon", .Layers, if open { l.c.accent_text } else { l.c.muted }, 14.0)
                 name(mut v, "s$oid", schema, if hidden { l.note } else { l.soft })
                 if hidden { v.text("hidden", "hidden", l.note) }
-                app.icon_button(mut v, "hide", if hidden { .Eye } else { .EyeOff }, if hidden { "Show $schema again" } else { "Hide $schema" }, theme.MUTED, l.reveal, .HideSchema { name: schema.clone() }, 21.0, 13.0)
-                app.icon_button(mut v, "pin", .Pin, if pinned { "Unpin $schema" } else { "Pin $schema" }, if pinned { theme.ACCENT_TEXT } else { theme.MUTED }, if pinned { l.ghost } else { l.reveal }, .PinSchema { name: schema.clone() }, 21.0, 13.0)
+                app.icon_button(mut v, "hide", if hidden { .Eye } else { .EyeOff }, if hidden { "Show $schema again" } else { "Hide $schema" }, l.c.muted, l.reveal, .HideSchema { name: schema.clone() }, 21.0, 13.0)
+                app.icon_button(mut v, "pin", .Pin, if pinned { "Unpin $schema" } else { "Pin $schema" }, if pinned { l.c.accent_text } else { l.c.muted }, if pinned { l.ghost } else { l.reveal }, .PinSchema { name: schema.clone() }, 21.0, 13.0)
             }
             v.on_click(.ToggleSchema { oid: oid.clone() })
             app.on_context(mut v, { => .Schema { oid: oid.clone(), name: schema.clone() } })
@@ -331,7 +331,7 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
             let active = w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && w.tabs[w.active].table.rel.oid == rel.oid
             let mark = kind_mark(rel.kind)
             v.row("r${rel.oid}", row_box(depth, depth > 0, if active || selected || (w.context is .Some(c) && c.target is .Relation { rel: r } && r.oid == rel.oid) { l.on } else { l.item })) { mut v =>
-                theme.icon(mut v, "icon", if rel.kind == "v" || rel.kind == "m" { .Eye } else { .Table2 }, if active { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
+                theme.icon(mut v, "icon", if rel.kind == "v" || rel.kind == "m" { .Eye } else { .Table2 }, if active { l.c.accent_text } else { l.c.muted }, 14.0)
                 name(mut v, "name", label, if active { l.text } else { l.soft })
                 if !mark.is_empty() { v.text("kind", mark, l.note) }
             }
@@ -341,8 +341,8 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
         }
         .Group { schema, kind, open, depth } => {
             v.row("g$schema-$kind", row_box(depth, false, l.dim)) { mut v =>
-                arrow(mut v, open)
-                theme.icon(mut v, "icon", group_icon(kind), theme.DISABLED, 14.0)
+                arrow(mut v, l, open)
+                theme.icon(mut v, "icon", group_icon(kind), l.c.disabled, 14.0)
                 name(mut v, "name", kind, l.note)
             }
             v.on_click(.ToggleObjects { schema: schema.clone(), kind: kind.clone() })
@@ -358,12 +358,12 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
         }
         .Folder { name: folder, label, open, depth } => {
             v.row("dr$folder", row_box(depth, false, l.item)) { mut v =>
-                arrow(mut v, open)
-                theme.icon(mut v, "icon", if open { .FolderOpen } else { .Folder }, theme.WARNING, 14.0)
+                arrow(mut v, l, open)
+                theme.icon(mut v, "icon", if open { .FolderOpen } else { .Folder }, l.c.warning, 14.0)
                 name(mut v, "d$folder", label, l.soft)
-                app.icon_button(mut v, "new", .Plus, "New query in $label", theme.MUTED, l.reveal, .NewQueryIn { folder: folder.clone() }, 21.0, 13.0)
-                app.icon_button(mut v, "rename", .Pencil, "Rename $label", theme.MUTED, l.reveal, .RenameFolderDialog { name: folder.clone() }, 21.0, 12.0)
-                app.icon_button(mut v, "delete", .Trash2, "Delete $label", theme.MUTED, l.reveal, .DeleteFolder { name: folder.clone() }, 21.0, 12.0)
+                app.icon_button(mut v, "new", .Plus, "New query in $label", l.c.muted, l.reveal, .NewQueryIn { folder: folder.clone() }, 21.0, 13.0)
+                app.icon_button(mut v, "rename", .Pencil, "Rename $label", l.c.muted, l.reveal, .RenameFolderDialog { name: folder.clone() }, 21.0, 12.0)
+                app.icon_button(mut v, "delete", .Trash2, "Delete $label", l.c.muted, l.reveal, .DeleteFolder { name: folder.clone() }, 21.0, 12.0)
             }
             v.on_click(.ToggleFolder { name: folder.clone() })
             app.on_context(mut v, { => .Folder { name: folder.clone() } })
@@ -372,10 +372,10 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
         .File { name: file, label, depth } => {
             let active = w.active < w.tabs.len() && w.tabs[w.active].kind is .Query && w.tabs[w.active].query.file == file
             v.row("fr$file", row_box(depth, true, if active { l.on } else { l.item })) { mut v =>
-                theme.icon(mut v, "icon", .FileCode, if active { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
+                theme.icon(mut v, "icon", .FileCode, if active { l.c.accent_text } else { l.c.muted }, 14.0)
                 name(mut v, "f$file", label, if active { l.text } else { l.soft })
-                app.icon_button(mut v, "rename", .Pencil, "Rename $label", theme.MUTED, l.reveal, .RenameScratch { file: file.clone() }, 21.0, 12.0)
-                app.icon_button(mut v, "delete", .Trash2, "Delete $label", theme.MUTED, l.reveal, .DeleteScratch { file: file.clone() }, 21.0, 12.0)
+                app.icon_button(mut v, "rename", .Pencil, "Rename $label", l.c.muted, l.reveal, .RenameScratch { file: file.clone() }, 21.0, 12.0)
+                app.icon_button(mut v, "delete", .Trash2, "Delete $label", l.c.muted, l.reveal, .DeleteScratch { file: file.clone() }, 21.0, 12.0)
             }
             v.on_click(.OpenScratch { file: file.clone() })
             app.on_context(mut v, { => .File { name: file.clone() } })
@@ -390,18 +390,18 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     v.col("side", ui.Box { w: .Fixed(app.side_width(w)), h: .Fill, style: l.side }) { mut v =>
 
         v.col("switch", ui.Box { h: .Fixed(theme.TABS_H), pad: ui.Insets.xy(10.0, 4.0), style: l.chrome }) { mut v =>
-            app.segments(mut v, "mode", .Fill) { mut v =>
-                segment(mut v, "database", "Database", !queries, .SidebarMode { queries: false })
-                segment(mut v, "queries", "Queries", queries, .SidebarMode { queries: true })
+            app.segments(mut v, l, "mode", .Fill) { mut v =>
+                segment(mut v, l, "database", "Database", !queries, .SidebarMode { queries: false })
+                segment(mut v, l, "queries", "Queries", queries, .SidebarMode { queries: true })
             }
         }
         app.rule_h(mut v, "switch_rule", l)
         if queries {
             v.row("library", ui.Box { h: .Fixed(FIND_H), gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                app.labelled(mut v, "title", .Plus, "New query", theme.SECONDARY, l.ghost, .NewQueryTab)
+                app.labelled(mut v, "title", .Plus, "New query", l.c.secondary, l.ghost, .NewQueryTab)
                 app.gap(mut v, "fill")
-                app.icon_button(mut v, "open", .FolderOpen, "Open a .sql file", theme.MUTED, l.ghost, .OpenFileDialog)
-                app.icon_button(mut v, "folder", .FolderPlus, "New folder", theme.MUTED, l.ghost, .NewFolderDialog)
+                app.icon_button(mut v, "open", .FolderOpen, "Open a .sql file", l.c.muted, l.ghost, .OpenFileDialog)
+                app.icon_button(mut v, "folder", .FolderPlus, "New folder", l.c.muted, l.ghost, .NewFolderDialog)
             }
         } else {
             v.col("find", ui.Box { h: .Fixed(FIND_H), pad: ui.Insets { left: 10.0, top: 9.0, right: 10.0, bottom: 5.0, specified: true } }) { mut v =>
@@ -415,7 +415,7 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
             v.row("schemas", ui.Box { h: .Fixed(SCHEMAS_H), gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
                 v.text("title", if w.sidebar.stale { "CACHED" } else { "SCHEMAS" }, l.section)
-                let slim = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 5.0, border_w: 1.0, border: .Some(theme.rgb(theme.SEPARATOR)), hover_border: .Some(theme.rgb(theme.HEADER_RULE)), pressed_border: .Some(theme.rgb(theme.ACCENT)), bg: .Some(theme.rgb(theme.FIELD)), hover_bg: .Some(theme.rgb(theme.FIELD)), pressed_bg: .Some(theme.rgb(theme.FIELD)), caret_ink: .Some(theme.rgb(theme.ACCENT_TEXT)), font: theme.font(12.0), clip_children: true })
+                let slim = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 5.0, border_w: 1.0, border: .Some(theme.rgb(l.c.separator)), hover_border: .Some(theme.rgb(l.c.header_rule)), pressed_border: .Some(theme.rgb(l.c.accent)), bg: .Some(theme.rgb(l.c.field)), hover_bg: .Some(theme.rgb(l.c.field)), pressed_bg: .Some(theme.rgb(l.c.field)), caret_ink: .Some(theme.rgb(l.c.accent_text)), font: theme.font(12.0), clip_children: true })
                 v.field("filter", "Filter schemas", w.sidebar.filter, ui.FieldSpec { h: .Fixed(24.0), style: slim }, { move t => app.Act.FilterSchemas { text: t } })
                 v.on_key(.Up, ui.Mods {}, app.Act.SchemaCursor { delta: -1 })
                 v.on_key(.Down, ui.Mods {}, app.Act.SchemaCursor { delta: 1 })
@@ -425,7 +425,7 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                 v.on_key(.Escape, ui.Mods {}, app.Act.FilterSchemas { text: "" })
                 v.on_key(.PageUp, ui.Mods {}, app.Act.PageSidebar { pages: -1 })
                 v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
-                app.icon_button(mut v, "menu", .Ellipsis, "Schema options", if w.sidebar.show_hidden || w.sidebar.pinned_only { theme.ACCENT_TEXT } else { theme.MUTED }, l.ghost, .Menu { menu: .Schemas }, 24.0, 15.0)
+                app.icon_button(mut v, "menu", .Ellipsis, "Schema options", if w.sidebar.show_hidden || w.sidebar.pinned_only { l.c.accent_text } else { l.c.muted }, l.ghost, .Menu { menu: .Schemas }, 24.0, 15.0)
             }
         }
         let found = sidebar_items(s, i)
@@ -443,7 +443,7 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
             if count > whole_rows(view_h) {
                 let (start, len) = grid.thumb(count.to_f64().to_f32(), whole_rows(view_h).to_f64().to_f32(), top.to_f64().to_f32(), view_h)
-                grid.vertical_bar(mut v, "bar", 0.0, start, len, theme.SIDEBAR)
+                grid.vertical_bar(mut v, l.c, "bar", 0.0, start, len, l.c.sidebar)
             }
         }
         v.on_input({ move e => side_input(e, drag, queries) })
@@ -456,9 +456,9 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
 priv fn foot(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     v.row("foot", ui.Box { h: .Fixed(theme.STATUS_H), gap: 8.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         let (text, color) = match w.conn {
-            .Connected => ("Connected as ${w.profile.user}", theme.SUCCESS)
-            .Connecting => ("Connecting…", theme.WARNING)
-            _ => ("Not connected", theme.ACCENT)
+            .Connected => ("Connected as ${w.profile.user}", l.c.success)
+            .Connecting => ("Connecting…", l.c.warning)
+            _ => ("Not connected", l.c.accent)
         }
         app.dot(mut v, "dot", color, 7.0)
         name(mut v, "state", text, l.note)
@@ -466,19 +466,19 @@ priv fn foot(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
 }
 
 /// The track of a two-way switch.
-pub fn segments(mut v: ui.View<app.Act>, key: str, w: ui.Sizing = .Hug, body: |mut ui.View<app.Act>| -> ()) {
-    let track = v.style(ui.Style { bg: .Some(theme.rgb(theme.FIELD)), radius: 7.0, pad: ui.Insets.all(2.0) })
+pub fn segments(mut v: ui.View<app.Act>, l: app.Look, key: str, w: ui.Sizing = .Hug, body: |mut ui.View<app.Act>| -> ()) {
+    let track = v.style(ui.Style { bg: .Some(theme.rgb(l.c.field)), radius: 7.0, pad: ui.Insets.all(2.0) })
     v.row(key, ui.Box { w, h: .Fixed(28.0), gap: 2.0, style: track }, body)
 }
 
 /// One half of a two-way switch.
-pub fn segment(mut v: ui.View<app.Act>, key: str, label: str, on: bool, move act: app.Act, w: ui.Sizing = .Fill) {
+pub fn segment(mut v: ui.View<app.Act>, l: app.Look, key: str, label: str, on: bool, move act: app.Act, w: ui.Sizing = .Fill) {
     let style = v.style(ui.Style {
-        radius: 5.0, border_w: 1.5, border: .Some(ui.Color.clear()), pressed_border: .Some(theme.rgb(theme.ACCENT))
-        bg: .Some(if on { theme.rgb(theme.SELECTION) } else { ui.Color.clear() })
-        hover_bg: .Some(theme.rgb(if on { theme.SELECTION } else { theme.HOVER }))
-        pressed_bg: .Some(theme.rgb(theme.SELECTION))
-        color: .Some(theme.rgb(if on { theme.TEXT } else { theme.MUTED })), hover_color: .Some(theme.rgb(theme.TEXT))
+        radius: 5.0, border_w: 1.5, border: .Some(ui.Color.clear()), pressed_border: .Some(theme.rgb(l.c.accent))
+        bg: .Some(if on { theme.rgb(l.c.selection) } else { ui.Color.clear() })
+        hover_bg: .Some(theme.rgb(if on { l.c.selection } else { l.c.hover }))
+        pressed_bg: .Some(theme.rgb(l.c.selection))
+        color: .Some(theme.rgb(if on { l.c.text } else { l.c.muted })), hover_color: .Some(theme.rgb(l.c.text))
         font: theme.font(12.0, 1), text_align: .Some(.Center), text_trim: .Cap, pad: ui.Insets.xy(10.0, 0.0)
     })
     v.button_box(key, label, w, .Fill, style, move act)
@@ -487,7 +487,7 @@ pub fn segment(mut v: ui.View<app.Act>, key: str, label: str, on: bool, move act
 
 priv fn no_queries(l: app.Look, mut v: ui.View<app.Act>) {
     v.col("none", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
-        theme.icon(mut v, "icon", .FileCode, theme.DISABLED, 24.0)
+        theme.icon(mut v, "icon", .FileCode, l.c.disabled, 24.0)
         v.text("a", "No saved queries yet", l.soft)
         v.text("b", "New query (⌘T) starts one. It is kept as a .sql file you can open anywhere.", l.note)
     }

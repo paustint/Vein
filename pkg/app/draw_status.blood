@@ -20,7 +20,7 @@ pub fn status_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         // The message gives way first; what follows it is never cut off.
         v.row("message", ui.Box { h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", w.status, l.note) }
         if w.conn is .Connected { transaction_controls(w, l, mut v) }
-        app.icon_button(mut v, "logbtn", .ScrollText, "Statement log", if w.show_log { theme.ACCENT_TEXT } else { theme.MUTED }, l.ghost, .ToggleLog, 24.0, 14.0)
+        app.icon_button(mut v, "logbtn", .ScrollText, "Statement log", if w.show_log { l.c.accent_text } else { l.c.muted }, l.ghost, .ToggleLog, 24.0, 14.0)
     }
 }
 
@@ -37,9 +37,9 @@ priv fn paging(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     // The last page knows how many there are.
     let of = if t.has_more { "" } else { " of ${app.grouped(from + t.base.len())}" }
     let range = if t.lock_wait is .Some(_) { "Waiting…" } else if t.loading { "Loading…" } else if t.base.is_empty() { "No rows" } else { "Rows ${app.grouped(from + 1)}–${app.grouped(from + t.base.len())}$of" }
-    app.icon_button(mut v, "prev", .ChevronLeft, "Previous page", if here.page > 0 { theme.TEXT } else { theme.HEADER_RULE }, l.ghost, .PrevPage, 24.0, 15.0)
+    app.icon_button(mut v, "prev", .ChevronLeft, "Previous page", if here.page > 0 { l.c.text } else { l.c.header_rule }, l.ghost, .PrevPage, 24.0, 15.0)
     v.text("range", range, l.soft)
-    app.icon_button(mut v, "next", .ChevronRight, "Next page", if t.has_more { theme.TEXT } else { theme.HEADER_RULE }, l.ghost, .NextPage, 24.0, 15.0)
+    app.icon_button(mut v, "next", .ChevronRight, "Next page", if t.has_more { l.c.text } else { l.c.header_rule }, l.ghost, .NextPage, 24.0, 15.0)
     if t.count.is_empty() { v.button_box("count", if t.count_job != 0 { "Counting…" } else { "Count" }, .Hug, .Fixed(22.0), l.dim, .CountRows) }
     else { v.button_box("count", t.count, .Hug, .Fixed(22.0), l.dim, .CountRows) }
 }
@@ -48,12 +48,12 @@ priv fn transaction_controls(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let age = w.tx_age()
     match w.tx {
         .InTransaction => {
-            app.badge(mut v, "tx", "IN TRANSACTION $age", theme.WARNING)
+            app.badge(mut v, "tx", "IN TRANSACTION $age", l.c.warning)
             v.button_box("rollback", "Roll back", .Hug, .Fixed(22.0), l.outline, .Rollback)
             v.button_box("commit", "Commit", .Hug, .Fixed(22.0), l.primary, .Commit)
         }
         .Failed => {
-            app.badge(mut v, "tx", "TRANSACTION FAILED $age", theme.ACCENT_TEXT)
+            app.badge(mut v, "tx", "TRANSACTION FAILED $age", l.c.accent_text)
             v.button_box("rollback", "Roll back", .Hug, .Fixed(22.0), l.primary, .Rollback)
         }
         .Idle => {
@@ -68,7 +68,7 @@ priv fn transaction_controls(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     v.row("manual", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 4.0, align: .Center, style: l.ghost }) { mut v =>
         v.text("text", label, if w.manual { l.text } else { l.soft })
         v.decorative()
-        theme.icon(mut v, "flip", .ChevronsUpDown, theme.MUTED, 12.0)
+        theme.icon(mut v, "flip", .ChevronsUpDown, l.c.muted, 12.0)
     }
     v.on_click(.ToggleManual)
     v.describe_label(label)

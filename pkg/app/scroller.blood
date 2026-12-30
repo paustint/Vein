@@ -50,21 +50,21 @@ pub fn Scroller.input(s: app.Scroller, e: ui.InputEvent, count: u64, view: u64, 
 }
 
 /// The bar of a list, when there is more of it than fits.
-pub fn scroller_bar(mut v: ui.View<app.Act>, key: str, s: app.Scroller, count: u64, view: u64, track: f32, ground: u32) {
+pub fn scroller_bar(mut v: ui.View<app.Act>, l: app.Look, key: str, s: app.Scroller, count: u64, view: u64, track: f32, ground: u32) {
     if count <= view { return }
     let (start, len) = grid.thumb(count.to_f32(), view.to_f32(), s.at, track)
-    grid.vertical_bar(mut v, key, 0.0, start, len, ground)
+    grid.vertical_bar(mut v, l.c, key, 0.0, start, len, ground)
 }
 
 /// The rows of a list, `view` of them, with the wheel and the bar for the rest. Only one
 /// such list is open at a time, so its place is the window's `list_scroll`. `rows` draws
 /// from the first row it is given up to the second.
-pub fn long_list(mut v: ui.View<app.Act>, key: str, s: app.Scroller, count: u64, view: u64, ground: u32, rows: |mut ui.View<app.Act>, u64, u64| -> ()) {
+pub fn long_list(mut v: ui.View<app.Act>, l: app.Look, key: str, s: app.Scroller, count: u64, view: u64, ground: u32, rows: |mut ui.View<app.Act>, u64, u64| -> ()) {
     let first = s.first(count, view)
     let tall = std.num.min(count, view).to_f32() * (app.LINE_H + 1.0)
     v.row(key, ui.Box { h: .Fixed(tall), gap: 4.0 }) { mut v =>
         v.col("rows", ui.Box { h: .Fill, gap: 1.0 }) { mut v => rows(mut v, first, std.num.min(count, first + view)) }
-        app.scroller_bar(mut v, "bar", s, count, view, tall, ground)
+        app.scroller_bar(mut v, l, "bar", s, count, view, tall, ground)
     }
     v.on_input({ move e => if s.input(e, count, view, app.LINE_H + 1.0, tall) is .Some(to) { .Send(.ListScroll { to }) } else { .Pass } })
 }

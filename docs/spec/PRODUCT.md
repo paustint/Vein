@@ -38,6 +38,8 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | WIN-06 | P1 | Right-click (ctrl-click) menus at the pointer for rows, headers, schemas, tables, routines, tabs and query files: inside the window, submenus, keyboard, only what applies |
 | WIN-07 | P1 | cmd-1 to cmd-8 go to that tab, cmd-9 to the last |
 | WIN-08 | P1 | Settings (cmd-,): text size of grid and editor (cmd-plus, cmd-minus, cmd-0), rows on a page, folder of saved queries; remembered |
+| WIN-09 | P1 | Drag a tab to another place in the row; by keyboard from the palette; the order is restored |
+| WIN-10 | P1 | Dark or light, a setting, remembered; every colour from one palette, readable in both |
 
 ## Catalog browsing (CAT)
 | ID | P | Requirement |
@@ -142,6 +144,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | DDL-01 | P2 | Create/alter/drop schema, table, column, index with SQL preview |
 | DDL-02 | P1 | Rename, drop and truncate from an object's menu: exact SQL, asked first, CASCADE only when ticked, only on the very object that was picked, a column by its number (checked in the statement's own transaction), inheriting tables and partitions named and agreed to, earlier work in an open transaction kept when it fails or is stopped, nothing on read-only connections or sessions |
 | DDL-03 | P1 | Analyze, vacuum, reindex, refresh materialized view: a refresh only of the view that was picked; stoppable, never inside a transaction that would refuse them |
+| DDL-04 | P1 | Edit in Structure: rename a column, change its type, NOT NULL and default, add and drop columns and indexes. Exact SQL first, in a transaction, CASCADE only when ticked, only from a view loaded on this connection and server, with DDL-02's guards |
 
 ## Performance budgets (PERF)
 Measured on the 300-schema / 6000-table fixture, release build, local server.

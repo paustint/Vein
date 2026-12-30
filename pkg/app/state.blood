@@ -134,6 +134,11 @@ pub struct TableTab {
     /// The server the rows on screen came from, and the one the staged changes were
     /// made against (see `Win.server`).
     pub loaded_on: str = ""
+    /// The connections the rows and the columns were read on (`Win.session_no`).
+    pub loaded_in: u64 = 0
+    /// The open transaction changed the table's shape: all of it is read again once that ends.
+    pub reshaped: bool = false
+    pub meta_in: u64 = 0
     pub staged_on: str = ""
     /// The connection is read-only, whatever the table allows (SAFE-01).
     pub locked: bool = false
@@ -395,6 +400,24 @@ pub struct Apply {
     pub rows: Vec<model.StepRow> = []
 }
 
+/// Where the row of tabs stood when it was drawn: where it begins, how far one tab is from the
+/// next, and which are shown.
+@derive(Copy)
+pub struct TabRow {
+    pub left: f32
+    pub step: f32
+    pub first: u64
+    pub count: u64
+}
+
+@derive(Copy)
+pub struct TabGrab {
+    pub tab: u64
+    pub from: f32
+    /// Far enough from where it was pressed to be meant.
+    pub moved: bool = false
+}
+
 pub struct Win {
     /// Counts the connections the form has shown, so that each has fields of its own.
     pub form_no: u64 = 0
@@ -419,6 +442,8 @@ pub struct Win {
     /// empty until it has answered. One that will not say is `?` and a number that
     /// holds for this connection only, so it never matches the next one's.
     pub server: str = ""
+    /// Counts this window's connections, so that what one read is told from what the next did.
+    pub session_no: u64 = 0
     /// The metadata connection was lost: whether it was retried, and given up.
     pub meta_retried: bool = false
     pub meta_down: bool = false
@@ -495,6 +520,9 @@ pub struct Win {
     /// What the sidebar was dragged to, and where its edge is held.
     pub side_w: f32 = theme.SIDE_W
     pub side_grab: Option<f32> = .None
+    /// A tab held by the pointer, and the first tab the row shows when not all fit.
+    pub tab_grab: Option<app.TabGrab> = .None
+    pub tab_first: u64 = 0
     /// Manual commit: statements run inside a transaction until Commit (SAFE-02).
     pub manual: bool = false
     /// When the open transaction was first seen, and the latest time heard, in ms.
@@ -783,6 +811,8 @@ pub enum Act {
     OpenRoutine { oid: str, name: str }
     NewObject { kind: app.NewKind, schema: str }
     AskDdl { op: app.DdlOp, on: app.DdlOn }
+    /// A change to a column, by its number, or an index, by its oid, of the structure view.
+    AlterPart { tab: u64, op: app.DdlOp, id: str }
     CopyText { text: str }
     /// Everything the structure view lists.
     CopyStructure
@@ -932,6 +962,10 @@ pub enum Act {
     SplitBy { delta: f32 }
     /// `page` is the load the row was drawn from.
     RecordField { row: u64, id: str, col: u64, page: u64, text: str }
+    /// A tab pressed, dragged along the row, and let go.
+    TabDrag { tab: u64, phase: grid.Phase, x: f32, row: app.TabRow }
+    /// The same from the keyboard: the tab in front goes one place on, or back.
+    TabBy { back: bool }
     CopyDdl
     CopyPlan
     SideDrag { phase: grid.Phase, x: f32 }
@@ -1131,6 +1165,7 @@ pub enum Act {
     ScratchReady { path: str, standard: bool, error: str }
     OpenSettings
     TextSize { delta: i64 }
+    Appearance { light: bool }
     PageRows { rows: u64 }
     SettingsFolder { text: str }
     UseFolder

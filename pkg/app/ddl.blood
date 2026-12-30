@@ -33,6 +33,10 @@ pub struct Ddl {
     pub oid: str = ""
     pub kind: str = ""
     pub signature: str = ""
+    /// For a change to what a table's tab shows: the connection and the server it was read
+    /// from (see `Win.live`). Nothing is changed over any other. 0 for all else.
+    pub session: u64 = 0
+    pub server: str = ""
     /// Opened on one object from its menu, so there are no names to fill in.
     pub fixed: bool = false
     /// Filled in, but which object that is could not be told: its table is still being looked
@@ -106,7 +110,21 @@ pub fn Ddl.title(d: app.Ddl) -> str {
         .RenameTable => "Rename ${app.relation_word(d.kind)}"
         .DropRoutine => "Drop ${app.routine_word(d.kind)}"
         .RenameRoutine => "Rename ${app.routine_word(d.kind)}"
+        .ColumnNull => if !d.fixed { app.ddl_title(d.op) } else if d.flag { "Set NOT NULL" } else { "Allow NULL" }
+        .ColumnDefault => if d.fixed { "Change default" } else { app.ddl_title(d.op) }
         op => app.ddl_title(op)
+    }
+}
+
+/// What it is done to, in words.
+priv fn Ddl.subject(d: app.Ddl) -> str {
+    let table = "${d.schema}.${d.table}"
+    match d.op {
+        .AddColumn => "to $table"
+        .CreateIndex => "on $table"
+        .RenameColumn | .ColumnType | .ColumnDefault | .ColumnNull | .DropColumn => "${d.name} of $table"
+        .DropIndex => if d.table.is_empty() { "${d.schema}.${d.name}" } else { "${d.name} of $table" }
+        _ => if d.schema.is_empty() { d.name.clone() } else { "${d.schema}.${d.name}" }
     }
 }
 
@@ -132,7 +150,7 @@ pub fn Ddl.labels(d: app.Ddl) -> (str, str, str, str, str) {
         .RenameColumn => ("Schema", "Table", "Column", "New name", "")
         .ColumnType => ("Schema", "Table", "Column", "New type (add USING ... if needed)", "")
         .ColumnDefault => ("Schema", "Table", "Column", "Default expression; empty drops the default", "")
-        .ColumnNull => ("Schema", "Table", "Column", "", "NOT NULL")
+        .ColumnNull => ("Schema", "Table", "Column", "", if d.fixed { "" } else { "NOT NULL" })
         .DropColumn => ("Schema", "Table", "Column", "", "Drop what depends on it too (CASCADE)")
         .CreateIndex => ("Schema", "Table", "Index name (empty: the server picks one)", "Columns or expressions, comma separated", "Unique")
         .RenameIndex => ("Schema", "", "Index", "New name", "")
@@ -244,7 +262,7 @@ pub fn Ddl.touches(d: app.Ddl, rel: model.Relation) -> bool {
     match d.op {
         .RenameSchema | .DropSchema => rel.schema == d.name
         .RenameTable | .DropTable | .Truncate | .RefreshView => if d.oid.is_empty() || rel.oid.is_empty() { rel.schema == d.schema && rel.name == d.name } else { rel.oid == d.oid }
-        .AddColumn | .RenameColumn | .ColumnType | .ColumnDefault | .ColumnNull | .DropColumn | .CreateIndex => rel.schema == d.schema && rel.name == d.table
+        .AddColumn | .RenameColumn | .ColumnType | .ColumnDefault | .ColumnNull | .DropColumn | .CreateIndex | .DropIndex => rel.schema == d.schema && rel.name == d.table
         _ => false
     }
 }
@@ -261,6 +279,11 @@ pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
             d.oid = t.table.rel.oid.clone()
             d.kind = t.table.rel.kind.clone()
             d.unknown = d.oid.is_empty()
+        }
+        // As with what is picked in Structure: only over the connection the table was read on.
+        if op.on_column() {
+            d.session = t.table.loaded_in
+            d.server = t.table.loaded_on.clone()
         }
         if op is .RenameSchema | .DropSchema { d.home_of = t.table.rel.oid.clone() }
         // As the rows on screen have them, which is what is being looked at.
@@ -284,6 +307,49 @@ pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
     if op is .RenameTable || op is .DropTable { d.name = d.table.clone() }
     ask_tree(mut s.ctx, s.windows[i], mut d)
     s.windows[i].dialog = .Ddl { ddl: move d }
+}
+
+/// Whether the structure of what a tab shows can be changed from there: `columns` or indexes.
+pub fn Win.may_alter(w: app.Win, t: app.TableTab, columns: bool) -> bool {
+    let kind = t.rel.kind
+    w.may_write() && app.is_oid(t.rel.oid) && !app.system_schema(t.rel.schema) && (kind == "r" || kind == "p" || kind == if columns { "f" } else { "m" })
+}
+
+pub const STALE: str = "This was not read on the connection open now: refresh (cmd-R), then change it"
+
+/// The dialog for a column or an index of the structure view. `id` is the column's number or
+/// the index's oid, and empty for a new one. Answers whether it opened.
+pub fn alter_part(mut w: app.Win, tab: u64, op: app.DdlOp, id: str) -> bool {
+    let .Some(i) = w.find_tab(tab) else { return false }
+    let t = w.tabs[i].table
+    if !w.may_alter(t, op.on_column()) { return false }
+    let .Some(meta) = t.meta else { return false }
+    if !w.live(t) || t.parts is .None {
+        w.status = app.STALE
+        return false
+    }
+    let d = app.Ddl { op, fixed: true, oid: t.rel.oid.clone(), kind: t.rel.kind.clone(), schema: t.rel.schema.clone(), table: t.rel.name.clone(), session: t.loaded_in, server: t.loaded_on.clone() }
+    if op.on_column() { d.columns = [app.DdlColumn { name: c.name.clone(), attnum: c.attnum.clone() } for c in meta.columns] }
+    let found = id.is_empty()
+    if op is .DropIndex {
+        for p in t.parts ?? [] {
+            if p.kind != "index" || p.id != id { continue }
+            found = true
+            d.oid = id.clone()
+            d.name = p.name.clone()
+        }
+    } else if !id.is_empty() {
+        for c in meta.columns {
+            if c.attnum != id { continue }
+            found = true
+            d.name = c.name.clone()
+            d.value = if op is .ColumnType { c.type_name.clone() } else if op is .ColumnDefault { c.default.clone() } else if op is .RenameColumn { c.name.clone() } else { "" }
+            if op is .ColumnNull { d.flag = !c.not_null }
+        }
+    }
+    if !found { return false }
+    w.dialog = .Ddl { ddl: move d }
+    true
 }
 
 /// Reads what is below the table, if that has to be known. On the session, which may have
@@ -341,6 +407,8 @@ priv fn Ddl.refusal(d: app.Ddl, x: app.Ctx, w: app.Win) -> str {
     if !made.1.is_empty() { return made.1.clone() }
     if !(w.conn is .Connected) { return "Not connected" }
     if w.locked() { return "This connection is read-only" }
+    if d.session != 0 && (d.session != w.session_no || d.server != w.server) { return app.STALE }
+    if d.op.on_column() && app.is_oid(d.oid) && d.session == 0 { return app.STALE }
     if d.unknown && d.op is .RenameSchema | .DropSchema { return "Which schema this is could not be told: none of this name is listed. Refresh the schemas and pick the one you mean from its own menu" }
     if d.unknown || (d.fixed && !app.is_oid(d.oid)) { return "Which object this is was not known yet when this was opened: close it and open it again" }
     if d.picks_column() && d.attnum().is_empty() {
@@ -362,7 +430,7 @@ pub fn Ddl.reference(d: app.Ddl) -> (str, str) {
     match d.op {
         .RenameSchema | .DropSchema => ("to_regnamespace", q(d.name))
         .DropRoutine | .RenameRoutine => ("to_regprocedure", d.signature.clone())
-        op => ("to_regclass", "${q(d.schema)}.${q(if op.on_column() { d.table } else { d.name })}")
+        op => ("to_regclass", "${q(d.schema)}.${q(if op.on_column() || op is .CreateIndex { d.table } else { d.name })}")
     }
 }
 
@@ -401,7 +469,7 @@ priv fn send_ddl(mut x: app.Ctx, mut w: app.Win, mut d: app.Ddl) {
     let made = d.sql()
     if !d.stands_alone(made.0) { app.begin_if_manual(mut x, mut w, made.0) }
     // Parameters or not, this protocol takes one statement and no more.
-    let guard = d.op.needs_identity() && app.is_oid(d.oid)
+    let guard = d.needs_identity() && app.is_oid(d.oid)
     let statement = dbcore.Statement { sql: if guard { d.guarded(made.0) } else { made.0.clone() }, params: .Some([]), keep_tx: !d.stands_alone(made.0) }
     let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone(), kind: d.kind.clone(), oid: d.oid.clone() }
     d.job = app.send(mut x, w, w.session_key(), .User, move statement, move purpose)
@@ -422,7 +490,7 @@ priv fn Ddl.mistaken(d: app.Ddl, row: Vec<Option<str>>) -> str {
         return if !found.is_empty() && more.is_empty() { app.SNAPSHOT.clone() } else { "" }
     }
     if d.op.needs_fresh() && !app.shows_now(isolation) { return app.SNAPSHOT.clone() }
-    if found != d.oid { return "Nothing was done: ${d.name} was renamed, dropped or replaced since this was opened. Refresh and look again" }
+    if found != d.oid { return "Nothing was done: ${if d.op is .CreateIndex { d.table } else { d.name }} was renamed, dropped or replaced since this was opened. Refresh and look again" }
     if !d.home_of.is_empty() && more != d.oid { return "Nothing was done: the open table is no longer in the schema ${d.name}. Refresh the schemas and pick the one you mean from its own menu" }
     ""
 }
@@ -492,6 +560,10 @@ pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message
             } else if gone {
                 app.close_tab(mut w, t)
                 continue
+            } else if !(w.tx is .Idle) {
+                // The catalog's connection sees none of it yet, and would only wait for it.
+                w.tabs[t].table.reshaped = true
+                w.tabs[t].table.notice = "$what: not committed yet. What is shown here is from before it"
             } else {
                 app.reload_table(mut x, mut w, t)
             }
@@ -514,6 +586,11 @@ pub fn Ddl.run_label(d: app.Ddl) -> str {
         .Vacuum => "Vacuum"
         .Reindex => "Reindex"
         .RefreshView => "Refresh"
+        .RenameColumn => "Rename"
+        .DropColumn | .DropIndex => "Drop"
+        .AddColumn => "Add"
+        .CreateIndex => "Create"
+        .ColumnType | .ColumnDefault | .ColumnNull => "Change"
         _ => "Run"
     }
 }
@@ -528,6 +605,14 @@ priv fn Ddl.consequence(d: app.Ddl) -> str {
         .Vacuum => "Frees the room of deleted rows. It can take long on a large table."
         .Reindex => "Builds its indexes anew. Without CONCURRENTLY, writing to it waits until that is done."
         .RefreshView => "Runs its query again. Without CONCURRENTLY, reading it waits until that is done."
+        .AddColumn => "Rows that are there get its default, or NULL without one."
+        .RenameColumn => "Views, indexes and constraints follow. Queries and functions that spell out the old name do not."
+        .ColumnType => "Every value is converted, and nobody else can use the table meanwhile. Add USING … when the server does not know how."
+        .ColumnDefault => "Counts for rows added from now on. Leave it empty to have none."
+        .ColumnNull => if d.flag { "Every row is looked at first: a single NULL, and nothing changes." } else { "Rows may leave it empty from now on." }
+        .DropColumn => "Its values are removed, and its indexes with them. Anything else that needs it stops this, unless CASCADE is ticked."
+        .CreateIndex => "Writing to the table waits until it is built."
+        .DropIndex => "No row is touched. What the index made fast may get slow."
         _ => "The statement below is what runs."
     }
 }
@@ -535,13 +620,15 @@ priv fn Ddl.consequence(d: app.Ddl) -> str {
 pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
     let labels = d.labels()
     let spec = ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }
-    let full = if d.schema.is_empty() { d.name.clone() } else { "${d.schema}.${d.name}" }
-    if d.fixed { app.dialog_head(mut v, "${d.title()} $full${if d.drops() { "?" } else { "" }}", d.consequence(), l) }
+    if d.fixed { app.dialog_head(mut v, "${d.title()} ${d.subject()}${if d.drops() { "?" } else { "" }}", d.consequence(), l) }
     else { app.dialog_head(mut v, d.title(), "The statement below is what runs.", l) }
     if !d.fixed {
         if !labels.0.is_empty() { v.field("schema", labels.0, d.schema, spec, { move x => app.Act.DdlSchema { text: x } }) }
         if !labels.1.is_empty() { v.field("table", labels.1, d.table, spec, { move x => app.Act.DdlTable { text: x } }) }
         v.field("name", labels.2, d.name, spec, { move x => app.Act.DdlName { text: x } })
+    } else if d.op is .AddColumn | .CreateIndex {
+        v.field("name", labels.2, d.name, spec, { move x => app.Act.DdlName { text: x } })
+        v.on_key(.Enter, ui.Mods {}, app.Act.DdlRun)
     }
     if !labels.3.is_empty() {
         v.field("value", labels.3, d.value, spec, { move x => app.Act.DdlValue { text: x } })

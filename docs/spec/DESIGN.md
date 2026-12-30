@@ -20,13 +20,20 @@ Where the `ui` toolkit cannot do something here, note it and do the closest hone
 - Production: an outlined PRODUCTION badge and a thin crimson/amber rule, not a painted-over screen.
 
 ## Colour tokens
+Two sets with the same names, `theme.DARK` and `theme.LIGHT`. Dark:
 window `#0C0C0C` · canvas `#101012` · sidebar `#161618` · chrome `#1A1A1D` · raised `#212125` ·
 field `#111113` · hover `#29292E` · selection `#33333B` · separator `#303034` · gridRule `#242428` ·
 headerRule `#45454C` · text `#F4EEEE` · secondary `#C3BFC4` · muted `#A4A1A8` · disabled `#77747C` ·
 accent `#E01E3C` · accentHover `#EC2947` · accentPressed `#BD1631` · accentText `#FF788B` ·
 accentSurface `#30171D` · warning `#E4B878` · success `#91C8AC`.
 Syntax: keywords `#EFA2AF`, strings `#B5C9AF`, numbers `#DCC39F`, comments `#96939D`. No blue anywhere.
-All colours and sizes live in ONE theme module used by app, grid and editor.
+
+Light, warm paper with the same crimson:
+window `#E9E5E3` · canvas `#FDFCFB` · sidebar `#F3F0EE` · chrome `#EFEBE9` · raised `#F6F3F1` · field `#FFFFFF` · hover `#E7E1DF` · selection `#DBD3D1` · separator `#D8D1CE` · gridRule `#EBE6E3` · headerRule `#B8AFAC` · text `#1F1A1B` · secondary `#4A4345` · muted `#645B5E` · disabled `#7A7074` · accent `#C8183A` · accentHover `#D92345` · accentPressed `#A51230` · accentText `#B01530` · accentSurface `#FBE6E9` · warning `#80520A` · success `#1F6843`.
+Syntax: keywords `#A61C3C`, strings `#3A6631`, numbers `#84500F`, comments `#6D6564`.
+In both, text has a contrast of 7 on every ground, secondary 4.5, and muted, accent, warning and success 4.5 on the plain ones (tested).
+
+All colours and sizes live in ONE theme module used by app, grid and editor. What draws takes a `theme.Colors` and names no colour of its own.
 
 ## Type
 Inter for chrome (13 px; headings 22; section labels 11 semibold), JetBrains Mono for grid (13) and
@@ -76,7 +83,7 @@ the grid and following the macOS setting, a draggable scrollbar.
 ## Query view
 Run (selection or statement; menu has Run all), Stop with elapsed time while running, Format,
 Explain. Editor fills the tab until there are results, then a draggable split. Export sits on the
-results header. The statement Run would send stands on `STATEMENT` (`#2B2B35`), a selection on the accent at 42 %.
+results header. The statement Run would send stands on `statement` (`#2B2B35`, light `#F4EAEA`), a selection on the accent at 42 %.
 
 ## Connect screen
 Saved connections grouped on the left; on the right a form with a permanent label above every field,

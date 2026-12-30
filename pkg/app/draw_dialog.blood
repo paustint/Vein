@@ -177,12 +177,12 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
             let found = app.found_columns(w.tabs[t], find)
             let names = w.tabs[t].data_columns()
-            app.long_list(mut v, "list", w.list_scroll, found.len(), LIST_ROWS, theme.RAISED) { mut v, first, end =>
+            app.long_list(mut v, l, "list", w.list_scroll, found.len(), LIST_ROWS, l.c.raised) { mut v, first, end =>
                 for n in first..end {
                     let c = found[n]
                     let hidden = w.tabs[t].column_hidden(c)
                     v.row("col$c", ui.Box { h: .Fixed(app.LINE_H), gap: 9.0, align: .Center, style: if n == cursor { l.on } else { l.item } }) { mut v =>
-                        app.tick(mut v, "mark", !hidden)
+                        app.tick(mut v, l.c, "mark", !hidden)
                         v.row("name", ui.Box { h: .Hug }) { mut v => v.text("t", names[c], if hidden { l.note } else { l.text }) }
                     }
                     v.on_click(.ColumnsToggle { col: c })
@@ -202,7 +202,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             let .Some(t) = w.find_tab(tab) else { return }
             dialog_head(mut v, "Earlier filters", "WHERE clauses used on ${w.tabs[t].title}.", l)
             let history = s.ctx.prefs.history(w.profile.account(), w.tabs[t].title)
-            app.long_list(mut v, "list", w.list_scroll, history.len(), LIST_ROWS, theme.CHROME) { mut v, first, end =>
+            app.long_list(mut v, l, "list", w.list_scroll, history.len(), LIST_ROWS, l.c.chrome) { mut v, first, end =>
                 for n in first..end { app.wide(mut v, "h$n", history[n], if n == cursor { l.on } else { l.item }, .UseHistory { index: n }) }
             }
             if history.is_empty() { app.text_line(mut v, "none", "Nothing yet", l.note) }

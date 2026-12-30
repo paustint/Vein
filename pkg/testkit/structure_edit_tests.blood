@@ -1,0 +1,244 @@
+/// Changing a table where its structure is listed (DDL-04).
+namespace testkit
+
+priv const SE_SQL: str = "create table item(id int primary key, name text not null, price numeric(10,2) default 1, twice int generated always as (id * 2) stored, note text); insert into item(id, name) values (1, 'a'), (2, 'b'); create index by_name on item(name); alter table item add constraint one_note unique (note)"
+
+priv fn se_start(root: str, db: str, sql: str = SE_SQL, table: str = "item") -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, ui.WindowHost } {
+    dl_seed(db, sql)
+    let t = testkit.start(root)
+    hh_open(mut t, db, table)
+    t.click(testkit.action("structure"))
+    move t
+}
+
+/// Picks `entry` from the menu of a line.
+priv fn se_ask(mut t: testkit.Harness, title: str, name: str, entry: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, ui.WindowHost } {
+    t.right_click(st_line(t, title, name))
+    t.click(testkit.context(entry))
+}
+
+priv fn se_sql(t: testkit.Harness) -> str { if hh_win(t).dialog is .Ddl { ddl } { ddl.sql().0.clone() } else { "" } }
+
+priv fn se_note(t: testkit.Harness) -> str { if hh_win(t).dialog is .Ddl { ddl } { ddl.message.clone() } else { "" } }
+
+priv fn se_run(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } { t.click(testkit.sheet().child("actions").child("run")) }
+
+priv fn se_columns(db: str) -> str needs { pq.Libpq } {
+    ci_one(db, "select string_agg(attname || ' ' || format_type(atttypid, atttypmod) || case when attnotnull then ' !' else '' end || coalesce(' = ' || pg_get_expr(adbin, adrelid), ''), ', ' order by attnum) from pg_attribute left join pg_attrdef on adrelid = attrelid and adnum = attnum where attrelid = 'item'::regclass and attnum > 0 and not attisdropped and attgenerated = ''")
+}
+
+test "[DDL-04] a column is renamed, retyped, given a default, made to take NULL and dropped from its line" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = se_start(dir.join(".")?, "dbx_se_col")
+        defer t.close()
+        se_ask(mut t, "COLUMNS", "name", "rename")
+        assert t.shows("Rename column name of public.item")
+        t.fill(testkit.sheet().child("value"), "label")
+        // What runs is on screen before it does.
+        assert t.shows("ALTER TABLE \"public\".\"item\" RENAME COLUMN \"name\" TO \"label\"")
+        assert se_columns("dbx_se_col").starts_with("id integer !, name text !")
+        t.key(.Enter)
+        assert hh_win(t).dialog is .Closed && se_columns("dbx_se_col").starts_with("id integer !, label text !")
+        // The view shows it at once.
+        assert t.shows("label") && st_table(t).show_structure
+        se_ask(mut t, "COLUMNS", "price", "type")
+        assert se_sql(t) == "ALTER TABLE \"public\".\"item\" ALTER COLUMN \"price\" TYPE numeric(10,2)"
+        t.fill(testkit.sheet().child("value"), "integer USING (price * 2)::int")
+        se_run(mut t)
+        assert ci_one("dbx_se_col", "select sum(price) from item") == "4"
+        se_ask(mut t, "COLUMNS", "price", "default")
+        t.fill(testkit.sheet().child("value"), "7")
+        assert t.shows("ALTER TABLE \"public\".\"item\" ALTER COLUMN \"price\" SET DEFAULT 7")
+        se_run(mut t)
+        se_ask(mut t, "COLUMNS", "price", "default")
+        assert hh_win(t).dialog is .Ddl { ddl } && ddl.value == "7"
+        t.fill(testkit.sheet().child("value"), "")
+        assert t.shows("DROP DEFAULT")
+        se_run(mut t)
+        se_ask(mut t, "COLUMNS", "price", "null")
+        assert t.shows("ALTER TABLE \"public\".\"item\" ALTER COLUMN \"price\" SET NOT NULL")
+        se_run(mut t)
+        assert se_columns("dbx_se_col") == "id integer !, label text !, price integer !, note text"
+        se_ask(mut t, "COLUMNS", "price", "null")
+        assert t.shows("DROP NOT NULL")
+        se_run(mut t)
+        assert se_columns("dbx_se_col").contains("price integer, note")
+        // What a generated column gets is not a default.
+        t.right_click(st_line(t, "COLUMNS", "twice"))
+        assert hh_names(t).contains("Rename…") && !hh_names(t).contains("Change default…")
+        t.key(.Escape)
+        // The button that shows under the pointer opens the same menu.
+        t.click(st_line(t, "COLUMNS", "price").child("change"))
+        t.click(testkit.context("drop"))
+        assert t.shows("Drop column price of public.item?") && t.shows("ALTER TABLE \"public\".\"item\" DROP COLUMN \"price\"")
+        se_run(mut t)
+        assert se_columns("dbx_se_col") == "id integer !, label text !, note text"
+        dl_drop("dbx_se_col")
+    }
+}
+
+test "[DDL-04] what depends on a column stops its drop until CASCADE is ticked, and a failure leaves all as it was" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = se_start(dir.join(".")?, "dbx_se_casc", "$SE_SQL; create view dear as select price from item")
+        defer t.close()
+        se_ask(mut t, "COLUMNS", "price", "drop")
+        assert !se_sql(t).contains("CASCADE")
+        se_run(mut t)
+        assert t.shows("other objects depend on it") && se_columns("dbx_se_casc").contains("price")
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("DROP COLUMN \"price\" CASCADE")
+        se_run(mut t)
+        assert !se_columns("dbx_se_casc").contains("price") && ci_one("dbx_se_casc", "select count(*) from pg_views where viewname = 'dear'") == "0"
+        se_ask(mut t, "COLUMNS", "note", "null")
+        se_run(mut t)
+        assert t.shows("contains null values") && se_columns("dbx_se_casc").ends_with("note text")
+        dl_drop("dbx_se_casc")
+    }
+}
+
+test "[DDL-04] a column and an index are added at their headings, and an index is dropped unless a constraint needs it" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = se_start(dir.join(".")?, "dbx_se_index")
+        defer t.close()
+        t.click(testkit.in_body("structure").child("hCOLUMNS").child("add"))
+        t.fill(testkit.sheet().child("name"), "size")
+        t.fill(testkit.sheet().child("value"), "int not null default 3")
+        assert t.shows("ALTER TABLE \"public\".\"item\" ADD COLUMN \"size\" int not null default 3")
+        se_run(mut t)
+        assert ci_one("dbx_se_index", "select sum(size) from item") == "6"
+        t.click(testkit.in_body("structure").child("hINDEXES").child("add"))
+        t.fill(testkit.sheet().child("name"), "by_size")
+        t.fill(testkit.sheet().child("value"), "size, lower(name)")
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("CREATE UNIQUE INDEX \"by_size\" ON \"public\".\"item\" (size, lower(name))")
+        se_run(mut t)
+        assert ci_one("dbx_se_index", "select count(*) from pg_indexes where indexname = 'by_size' and indexdef like 'CREATE UNIQUE%'") == "1"
+        // Listed at once, and gone at once.
+        se_ask(mut t, "INDEXES", "by_size", "drop")
+        assert t.shows("Drop index by_size of public.item?") && t.shows("DROP INDEX \"public\".\"by_size\"")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && ci_one("dbx_se_index", "select count(*) from pg_indexes where indexname = 'by_size'") == "0"
+        for p in app.structure_lines(st_table(t)) { assert p.name != "by_size" }
+        for name in ["item_pkey", "one_note"] {
+            t.right_click(st_line(t, "INDEXES", name))
+            assert hh_names(t).contains("Belongs to a constraint") && !hh_names(t).contains("Drop index…")
+            t.key(.Escape)
+        }
+        // A table without one still has the place to add it.
+        se_ask(mut t, "INDEXES", "by_name", "drop")
+        se_run(mut t)
+        testkit.exec("dbx_se_index", "alter table item drop constraint item_pkey, drop constraint one_note")
+        t.cmd('r')
+        assert t.shows("INDEXES")
+        t.click(testkit.in_body("structure").child("hINDEXES").child("add"))
+        t.fill(testkit.sheet().child("value"), "name")
+        t.key(.Enter)
+        assert ci_one("dbx_se_index", "select count(*) from pg_indexes where tablename = 'item'") == "1"
+        dl_drop("dbx_se_index")
+    }
+}
+
+test "[DDL-04] what took the name of a picked column, index or table since is left alone" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = se_start(dir.join(".")?, "dbx_se_race")
+        defer t.close()
+        se_ask(mut t, "COLUMNS", "note", "drop")
+        testkit.exec("dbx_se_race", "alter table item rename note to remark; alter table item add note text")
+        se_run(mut t)
+        assert se_note(t).contains("column note of") && se_columns("dbx_se_race").contains("remark text, note text")
+        t.key(.Escape)
+        t.cmd('r')
+        // After the check has said yes, and before the statement leaves.
+        se_ask(mut t, "INDEXES", "by_name", "drop")
+        mr_race(mut t, "dbx_se_race", "alter index by_name rename to by_old; create index by_name on item(price)")
+        assert se_note(t).contains("was renamed, dropped or replaced") && ci_one("dbx_se_race", "select count(*) from pg_indexes where indexname in ('by_name', 'by_old')") == "2"
+        t.key(.Escape)
+        t.click(testkit.in_body("structure").child("hINDEXES").child("add"))
+        t.fill(testkit.sheet().child("name"), "stray")
+        t.fill(testkit.sheet().child("value"), "id")
+        mr_race(mut t, "dbx_se_race", "alter table item rename to item_old; create table item(id int)")
+        assert se_note(t).contains("was renamed, dropped or replaced") && ci_one("dbx_se_race", "select count(*) from pg_indexes where indexname = 'stray'") == "0"
+        dl_drop("dbx_se_race")
+    }
+}
+
+test "[DDL-04] nothing is changed over a view read on another connection or from another server" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = se_start(dir.join(".")?, "dbx_se_other", "$SE_SQL; create table gate(n int); insert into gate values (1)")
+        defer t.close()
+        r4_act(mut t, .WhereText { text: "1 / (select count(*) from gate) > 0" })
+        r4_act(mut t, .ApplyWhere)
+        t.pump()
+        se_ask(mut t, "COLUMNS", "note", "drop")
+        testkit.exec("dbx_se_other", "delete from gate")
+        rs_again(mut t, "dbx_se_other")
+        // What was about to be run went with the connection, and the rows are of the old one.
+        assert hh_win(t).dialog is .Closed && !st_table(t).error.is_empty()
+        t.right_click(st_line(t, "COLUMNS", "note"))
+        t.click(testkit.context("drop"))
+        assert !(hh_win(t).dialog is .Ddl { .. })
+        t.key(.Escape)
+        t.click(testkit.in_body("structure").child("hCOLUMNS").child("add"))
+        assert hh_win(t).dialog is .Closed && hh_win(t).status == app.STALE
+        t.run_command("drop column")
+        se_run(mut t)
+        assert se_note(t) == app.STALE
+        t.key(.Escape)
+        testkit.exec("dbx_se_other", "insert into gate values (1)")
+        t.cmd('r')
+        // Behind a pooler the statement itself may reach another one.
+        t.s.app.windows[0].server = "9/9"
+        t.s.app.windows[0].tabs[0].table.loaded_on = "9/9"
+        se_ask(mut t, "COLUMNS", "note", "drop")
+        se_run(mut t)
+        assert se_note(t).contains("another server or database") && se_columns("dbx_se_other").contains("note")
+        dl_drop("dbx_se_other")
+    }
+}
+
+test "[DDL-04] production asks once more, and a read-only connection offers no change" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = se_start(dir.join(".")?, "dbx_se_prod")
+        defer t.close()
+        t.s.app.windows[0].profile.env = "prod"
+        assert hh_win(t).profile.production()
+        se_ask(mut t, "INDEXES", "by_name", "drop")
+        se_run(mut t)
+        assert t.shows("on the PRODUCTION database") && ci_one("dbx_se_prod", "select count(*) from pg_indexes where indexname = 'by_name'") == "1"
+        se_run(mut t)
+        assert ci_one("dbx_se_prod", "select count(*) from pg_indexes where indexname = 'by_name'") == "0"
+        // In manual commit it waits for the commit like everything else.
+        t.run_command("manual commit")
+        se_ask(mut t, "COLUMNS", "note", "drop")
+        se_run(mut t)
+        se_run(mut t)
+        assert hh_win(t).tx is .InTransaction && ci_one("dbx_se_prod", "select count(*) from pg_attribute where attrelid = 'item'::regclass and attname = 'note'") == "1"
+        assert t.shows("not committed yet") && t.shows("COLUMNS")
+        t.run_command("rollback")
+        assert se_columns("dbx_se_prod").contains("note") && !t.shows("not committed yet")
+        se_ask(mut t, "COLUMNS", "note", "drop")
+        se_run(mut t)
+        se_run(mut t)
+        t.run_command("commit")
+        assert !se_columns("dbx_se_prod").contains("note") && !t.shows("not committed yet")
+        for p in app.structure_lines(st_table(t)) { assert p.name != "note" }
+        t.s.app.windows[0].profile.read_only = true
+        t.paint()
+        assert t.w.rect_of(testkit.in_body("structure").child("hCOLUMNS").child("add")) is .None
+        t.right_click(st_line(t, "COLUMNS", "name"))
+        assert !hh_names(t).contains("Rename…") && hh_names(t).contains("Copy name")
+        dl_drop("dbx_se_prod")
+    }
+}

@@ -45,6 +45,8 @@ pub struct Prefs {
     /// Of the grid's text in points, and rows on a page; 0 until chosen.
     pub text_size: u64 = 0
     pub page_rows: u64 = 0
+    /// Dark ink on light ground.
+    pub light: bool = false
     /// Where saved queries are kept; empty for the usual place.
     pub scratch_dir: str = ""
     pub connections: Vec<model.ConnPrefs> = []

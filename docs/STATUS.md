@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 646 tests, trace ok)
+## Works (`scripts/check.sh`: 661 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -23,7 +23,9 @@ The eight of the review of the Postico batch are fixed too (`reviews/2026-12-30-
 Both reviews of the batch after that, 18 findings, are fixed (`reviews/2026-12-30-codex-batch-two-review.md`, `reviews/2026-12-30-antigravity-daily-hunt.md`, tests in `testkit/review15_tests.blood`).
 The six of the review of those fixes are fixed too (`reviews/2026-12-30-codex-fixes-review.md`, tests in `testkit/review16_tests.blood`).
 The seven of the review of the COPY import and the lock waits are fixed too, with four more found beside them (`reviews/2026-12-30-codex-batch-three-review.md`, tests in `testkit/review17_tests.blood`).
-Newest: SSH port and key file in the form, value lists for boolean, enum and date cells (`pkg/app/values.blood`), waiting for locks out loud (`pkg/app/locks.blood`)
+The five of the review of those are fixed as well (`reviews/2026-12-30-codex-import-fixes-review.md`, tests F1 to F5, most in `testkit/review18_tests.blood`).
+Newest: columns and indexes changed from Structure (`pkg/app/structure.blood`, `ddl.blood`), tabs that can be dragged, and a light set of colours beside the dark one (`theme.Colors`; `VEIN_LIGHT=1` for screenshots).
+Before that: SSH port and key file in the form, value lists for boolean, enum and date cells (`pkg/app/values.blood`), waiting for locks out loud (`pkg/app/locks.blood`)
 and CSV files of any size straight into a table with COPY (`pkg/app/copy_in.blood`, `pkg/runtime/import.blood`, `pkg/sqltext/csv_copy.blood`).
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
@@ -34,6 +36,7 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - The Browse… panels for the SSH key, the certificate and the saved-query folder; a key with a passphrase through the macOS agent.
 - That macOS or a sync service (iCloud, Dropbox) does not touch a file's attributes while it is imported: that would end the import with nothing saved.
 - After sleep, or on another network: that a dead session is noticed (within about 70 seconds), and that `ssh` ends a dead tunnel (within about 45).
+- Light: the native title bar, and how the colours look on a real display. Dragging tabs with a trackpad.
 - Trackpad scrolling in the lists of columns, history and names.
 - The right-click menus on a real Mac: two-finger and ctrl-click are tested as the events macOS is documented to send.
 - `pkg/dbx/main.blood`: only delivery, launch and quitting have tests; Keychain and clipboard do not.
@@ -57,6 +60,8 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - The SSH port and key of the form are for the last host, not for the jump hosts on the way. A key with a passphrase must be in the agent.
 - A COPY import needs PL/pgSQL for its checks, which the log does not show. A record of the file may have 64 MB. Changing the file's attributes after the preview, not only its text, asks for a new one.
 - A COPY import does not say which row broke a constraint that is checked at the end. JSON files are always staged, up to 64 MB.
+- Appearance is Dark or Light: the toolkit cannot read the system's setting (DECISIONS 119).
+- Structure changes one thing at a time, and only from a view read on the present connection. In an open transaction it shows the old structure until that ends (DECISIONS 118).
 - Text size covers the grid and the editor, not the sidebar, menus or the value viewer.
 - `cmd-P` does not find tables in system schemas.
 - `cmd-S` in a query tab whose save failed or conflicts says nothing: the bar over the editor has the buttons.
@@ -82,7 +87,7 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - Large cells and wide sparse JSON files have no memory limit. See the Outcome of the bug hunt for the hardening left open.
 
 ## Next
-1. The rest of the gaps list (ROADMAP M8).
+1. One table in two tabs, the last of the gaps list (ROADMAP M8).
 2. Whatever daily use turns up.
 
 ## Waiting on the user

@@ -26,10 +26,10 @@ priv fn host_draw(h: Host, mut v: ui.View<Pane>) {
         v.key(.Enter, ui.Mods { cmd: true }, .Run)
         v.row("root", ui.Box { h: .Fill }) { mut v =>
             v.col("a", ui.Box { h: .Fill }) { mut v =>
-                v.scope("left", |move m: editor.Msg| -> Pane { .Left(move m) }) { mut c => editor.draw(h.left, h.spans.view_of(), mut c) }
+                v.scope("left", |move m: editor.Msg| -> Pane { .Left(move m) }) { mut c => editor.draw(h.left, h.spans.view_of(), theme.DARK, mut c) }
             }
             v.col("b", ui.Box { h: .Fill }) { mut v =>
-                v.scope("right", |move m: editor.Msg| -> Pane { .Right(move m) }) { mut c => editor.draw(h.right, [], mut c) }
+                v.scope("right", |move m: editor.Msg| -> Pane { .Right(move m) }) { mut c => editor.draw(h.right, [], theme.DARK, mut c) }
             }
         }
     }
