@@ -12,3 +12,9 @@ Second feature pass closed most remaining spec IDs. Fixed: a failed restore left
 no way to enter a password. Nothing run on macOS; nothing committed.
 Later the same day: remaining spec IDs tested on Linux (TLS, real sshd, pg_restore, completion
 while typing, keyboard access), second review's 11 findings fixed, 243 tests. Opus review started.
+
+## 2026-12-29 redesign
+New look per `spec/DESIGN.md`: `pkg/theme`, connect screen, title bar, tabs, toolbar with overflow menu, filter
+row and chips, pending bar, status bar, dialogs as sheets, empty states. Test connection (CONN-08) and
+Cancel. Renamed to Vein with migration. Merged with the wrong-row safety work. Found on the way: the
+grid's selection, cursor and staged colours had never been painted; they are now.

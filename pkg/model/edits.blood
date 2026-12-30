@@ -108,6 +108,13 @@ pub fn Staged.is_empty(s: model.Staged) -> bool { s.rows.is_empty() && s.inserts
 
 pub fn Staged.count(s: model.Staged) -> u64 { s.rows.len() + s.inserts.len() }
 
+/// How many rows are edited, new and deleted.
+pub fn Staged.kinds(s: model.Staged) -> (u64, u64, u64) {
+    let removed: u64 = 0
+    for r in s.rows { if r.delete { removed += 1 } }
+    (s.rows.len() - removed, s.inserts.len(), removed)
+}
+
 pub fn Staged.find(s: model.Staged, key: Vec<str>) -> Option<u64> {
     for i in 0..s.rows.len() { if same(s.rows[i].row.key, key) { return .Some(i) } }
     .None

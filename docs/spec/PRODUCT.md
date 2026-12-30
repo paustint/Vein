@@ -23,6 +23,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CONN-05 | P1 | SSH tunnel using system `ssh` (respects ~/.ssh/config, agent, jump hosts) |
 | CONN-06 | P1 | Startup SQL per connection |
 | CONN-07 | P0 | Connect and disconnect never freeze the UI; lost connection is shown and can be reconnected |
+| CONN-08 | P1 | Test connection: tries the form's settings on a connection of its own, says what came of it, and can be stopped |
 
 ## Windows and navigation (WIN)
 | ID | P | Requirement |

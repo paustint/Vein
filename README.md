@@ -38,7 +38,7 @@ Measured against a test database with 300 schemas and 6,000 tables (release buil
     blood check
     blood build dbx.main --release -o vein
 
-Setup for macOS is in [docs/MAC.md](docs/MAC.md). The package is still named `dbx` while the rename lands.
+Setup for macOS is in [docs/MAC.md](docs/MAC.md). The package inside is called `dbx`, from before it had a pulse.
 
 ## Under the skin
 

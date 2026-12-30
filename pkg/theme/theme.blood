@@ -1,0 +1,94 @@
+/// The one place colours, type sizes and row heights are decided
+/// (docs/spec/DESIGN.md). Crimson over warm neutrals; nothing here is blue.
+namespace theme
+
+// Surfaces, darkest first.
+pub const WINDOW: u32 = 0x0c0c0c
+pub const CANVAS: u32 = 0x101012
+pub const FIELD: u32 = 0x111113
+pub const SIDEBAR: u32 = 0x161618
+pub const CHROME: u32 = 0x1a1a1d
+pub const RAISED: u32 = 0x212125
+pub const HOVER: u32 = 0x29292e
+pub const SELECTION: u32 = 0x33333b
+// Lines.
+pub const SEPARATOR: u32 = 0x303034
+pub const GRID_RULE: u32 = 0x242428
+pub const HEADER_RULE: u32 = 0x45454c
+// Ink.
+pub const TEXT: u32 = 0xf4eeee
+pub const SECONDARY: u32 = 0xc3bfc4
+pub const MUTED: u32 = 0xa4a1a8
+pub const DISABLED: u32 = 0x77747c
+// The accent, and what goes with it.
+pub const ACCENT: u32 = 0xe01e3c
+pub const ACCENT_HOVER: u32 = 0xec2947
+pub const ACCENT_PRESSED: u32 = 0xbd1631
+pub const ACCENT_TEXT: u32 = 0xff788b
+pub const ACCENT_SURFACE: u32 = 0x30171d
+pub const WARNING: u32 = 0xe4b878
+pub const WARNING_SURFACE: u32 = 0x2c2418
+pub const SUCCESS: u32 = 0x91c8ac
+// SQL.
+pub const SQL_KEYWORD: u32 = 0xefa2af
+pub const SQL_STRING: u32 = 0xb5c9af
+pub const SQL_NUMBER: u32 = 0xdcc39f
+pub const SQL_COMMENT: u32 = 0x96939d
+// Rows of the grid that hold changes not yet applied.
+pub const ROW_EDITED: u32 = 0x3a2f1a
+pub const ROW_INSERTED: u32 = 0x1d3327
+pub const ROW_DELETED: u32 = 0x3d1a20
+pub const ROW_CONFLICT: u32 = 0x5a1f2c
+
+// Sizes, in points.
+pub const TITLE_H: f32 = 38.0
+pub const TABS_H: f32 = 36.0
+pub const TOOLBAR_H: f32 = 40.0
+pub const PENDING_H: f32 = 44.0
+pub const STATUS_H: f32 = 30.0
+pub const CONTROL_H: f32 = 28.0
+pub const FIELD_H: f32 = 30.0
+pub const SIDE_ROW_H: f32 = 26.0
+pub const SIDE_W: f32 = 252.0
+pub const RADIUS: f32 = 6.0
+/// Left of the title row, where macOS puts the window's own buttons.
+pub const TRAFFIC_W: f32 = 80.0
+
+pub fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// Interface text at `pt` points: weight 0 regular, 1 medium, 2 semibold.
+pub fn font(pt: f32 = 13.0, weight: u8 = 0) -> ui.Font { ui.Font.sized(pt, weight) }
+
+pub fn mono(pt: f32 = 13.0) -> ui.Font { ui.Font.sized(pt, ui.FACE_MONO) }
+
+/// The colour picked for a connection, or `.None` for a name that is not one.
+pub fn swatch(name: str) -> Option<u32> {
+    if name == "red" { return .Some(0xd9534f) }
+    if name == "orange" { return .Some(0xe8862e) }
+    if name == "yellow" { return .Some(0xd9c32e) }
+    if name == "green" { return .Some(0x5fae7b) }
+    // Connections saved before teal took its place still say blue.
+    if name == "teal" || name == "blue" { return .Some(0x6fa8a0) }
+    if name == "purple" { return .Some(0xa9749f) }
+    .None
+}
+
+/// Draws an icon `size` points square in `ink`. Decorative: the control it sits
+/// in carries the name.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, which: theme.Icon, ink: u32, size: f32 = 16.0) {
+    let (n, end) = outline(which)
+    let k = size / 2400.0
+    // Lucide's stroke is 2 of 24; a little lighter reads better at 16 points.
+    let st = ui.canvas.StrokeStyle { width: std.f32.max(size / 24.0 * 1.9, 1.15), ink: theme.rgb(ink) }
+    v.canvas_static(key, ui.Size.new(size, size)) { mut c =>
+        while n < end {
+            let a = ui.canvas.Pt.new(OUTLINES[n].to_f32() * k, OUTLINES[n + 1].to_f32() * k)
+            let m = ui.canvas.Pt.new(OUTLINES[n + 2].to_f32() * k, OUTLINES[n + 3].to_f32() * k)
+            let b = ui.canvas.Pt.new(OUTLINES[n + 4].to_f32() * k, OUTLINES[n + 5].to_f32() * k)
+            if OUTLINES[n] + OUTLINES[n + 4] == OUTLINES[n + 2] * 2 && OUTLINES[n + 1] + OUTLINES[n + 5] == OUTLINES[n + 3] * 2 { c.line(a, b, st) }
+            else { c.quad_bezier(a, m, b, st) }
+            n += 6
+        }
+    }
+    v.decorative()
+}

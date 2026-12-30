@@ -42,7 +42,7 @@ test "[CAT-05] filter the schema list, pin and hide schemas, and keep that per c
         t.connect("dbx_br_schema")
         t.cmd('l')
         t.type_text("tenant_00")
-        assert br_listed(t).len() == 9 && !t.shows("> billing") && t.shows("> tenant_009")
+        assert br_listed(t).len() == 9 && !t.lists("billing") && t.lists("tenant_009")
         // Keyboard: down twice, pin, then expand.
         t.key(.Down)
         t.key(.Down)
@@ -52,11 +52,15 @@ test "[CAT-05] filter the schema list, pin and hide schemas, and keep that per c
         t.click(t.schema_row("billing", "pin"))
         assert br_listed(t)[0] == "billing" && br_listed(t)[1] == "tenant_003"
         t.click(t.schema_row("public", "hide"))
-        assert !br_listed(t).contains("public") && t.shows("Hidden (1)")
+        assert !br_listed(t).contains("public")
+        t.click(testkit.root().child("cols").child("side").child("schemas").child("menu"))
+        assert t.shows("Show hidden (1)")
+        t.key(.Escape)
+        assert !t.shows("Show hidden (1)")
         // Narrow, then hide everything that matched at once.
         t.fill(testkit.filter_field(), "tenant_*9")
         assert br_listed(t).len() == 3
-        t.click(testkit.root().child("cols").child("side").child("options").child("hide_all"))
+        t.schema_menu("hide_all")
         assert !br_listed(t).contains("tenant_019") && br_listed(t).contains("tenant_018")
         t.close()
 
@@ -65,9 +69,9 @@ test "[CAT-05] filter the schema list, pin and hide schemas, and keep that per c
         defer u.close()
         u.connect("dbx_br_schema")
         assert br_listed(u)[0] == "billing" && br_listed(u)[1] == "tenant_003" && !br_listed(u).contains("public") && !br_listed(u).contains("tenant_029")
-        u.click(testkit.root().child("cols").child("side").child("options").child("hidden"))
+        u.schema_menu("hidden")
         assert br_listed(u).contains("public") && u.shows("public (hidden)")
-        u.click(testkit.status("disconnect"))
+        u.connection_menu("disconnect")
         u.connect("postgres")
         assert br_listed(u).contains("public")
         br_drop("dbx_br_schema")
@@ -95,7 +99,7 @@ test "[WIN-03] cmd-P finds tables on the server, schemas, scratch files and comm
         t.run_command("monthly")
         assert t.shows("select 42 as answer")
         t.run_command("billin")
-        assert t.shows("v billing") && t.shows("invoice")
+        assert t.expanded("billing") && t.shows("invoice")
         t.cmd('p')
         t.type_text("statement log")
         t.key(.Down)
@@ -136,10 +140,10 @@ test "[WIN-04] a session without the mouse: tabs, transactions, copy special, re
         t.run_command("begin transaction")
         assert t.shows("IN TRANSACTION")
         t.run_command("rollback")
-        assert t.shows("TX: idle")
+        assert t.shows("Idle")
         t.cmd('w')
         t.run_command("record sidebar")
-        assert t.shows("Row 2 (cmd-I closes)")
+        assert t.shows("Row 2")
         t.run_command("disconnect")
         assert t.s.app.windows[0].conn is .Disconnected
         br_drop("dbx_br_keys")
@@ -158,13 +162,13 @@ test "[DATA-06] find a column, hide and show it" {
         t.type_text("pri")
         t.key(.Backspace, ui.Mods { cmd: true })
         let tab = t.s.app.windows[0].tabs[0]
-        assert tab.column_hidden(2) && t.shows("[ ] price")
+        assert tab.column_hidden(2) && t.shows("price")
         t.key(.Escape)
-        assert t.shows("1 columns hidden")
+        assert t.shows("1 column hidden")
         t.click(testkit.action("columns"))
-        t.click(testkit.in_body("dialog").child("col2"))
+        t.click(testkit.sheet().child("list").child("col2"))
         assert !t.s.app.windows[0].tabs[0].column_hidden(2)
-        t.click(testkit.in_body("dialog").child("col3"))
+        t.click(testkit.sheet().child("list").child("col3"))
         t.fill(app.columns_field_id(), "note")
         t.key(.Enter)
         let after = t.s.app.windows[0].tabs[0]
@@ -218,6 +222,7 @@ test "[DATA-05] WHERE runs, is remembered per table, and comes back with the arr
         t.type_text("id <= 3")
         t.key(.Enter)
         assert br_rows(t) == 3
+        t.cmd('e')
         t.fill(app.where_field_id(), "id <= 5")
         t.key(.Enter)
         assert br_rows(t) == 5
@@ -228,7 +233,7 @@ test "[DATA-05] WHERE runs, is remembered per table, and comes back with the arr
         t.key(.Enter)
         assert br_rows(t) == 3
         t.click(testkit.in_body("filter").child("history"))
-        assert t.shows("Earlier WHERE clauses for shop.item")
+        assert t.shows("WHERE clauses used on shop.item")
         t.key(.Down)
         t.key(.Enter)
         assert br_rows(t) == 5
@@ -280,14 +285,14 @@ test "[WIN-04] saved connections and dialog buttons are reached with Tab and Ent
         defer t.close()
         t.fill(testkit.form("name"), "local")
         t.click(testkit.form("actions").child("save"))
-        let row = testkit.root().child("connect").child("saved").index(0)
+        let row = app.saved_id(0).child("tools")
         assert br_tab_to(mut t, row.child("duplicate"))
         t.key(.Enter)
         assert t.s.app.profiles.len() == 2
         assert br_tab_to(mut t, row.child("forget"))
         t.key(.Enter)
-        assert t.shows("Delete the saved connection")
-        assert br_tab_to(mut t, testkit.in_body("dialog").child("actions").child("confirm")) || br_tab_to(mut t, testkit.root().child("body").child("dialog").child("actions").child("confirm"))
+        assert t.shows("The saved connection and its password")
+        assert br_tab_to(mut t, testkit.sheet().child("actions").child("confirm")) || br_tab_to(mut t, testkit.sheet().child("actions").child("confirm"))
         t.key(.Enter)
         assert t.s.app.profiles.len() == 1
     }

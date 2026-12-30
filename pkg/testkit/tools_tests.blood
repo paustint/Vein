@@ -30,9 +30,9 @@ priv fn tl_open(mut t: testkit.Harness, db: str, name: str) needs { pq.Libpq, st
     t.click_table(name)
 }
 
-priv fn dialog_button(name: str) -> ui.Id { testkit.in_body("dialog").child("actions").child(name) }
+priv fn dialog_button(name: str) -> ui.Id { testkit.sheet().child("actions").child(name) }
 
-priv fn saved(p: u64, name: str) -> ui.Id { testkit.root().child("connect").child("saved").index(p).child(name) }
+priv fn saved(p: u64, name: str) -> ui.Id { (if name == "use" { app.saved_id(p) } else { app.saved_id(p).child("tools").child(name) }) }
 
 priv fn tl_read(path: str) -> str needs { std.sys.Fs } {
     let text: Option<str> = try std.sys.Fs.read_text(path)
@@ -54,7 +54,7 @@ test "[SQL-02] rename, delete and open .sql files, inside and outside the scratc
         defer t.close()
         t.connect("dbx_tl_files")
         t.show_queries()
-        t.click(testkit.side("frold.sql").child("fold.sql"))
+        t.click(testkit.side("frold.sql"))
         t.click(testkit.side("frold.sql").child("rename"))
         t.fill(app.name_field_id(), "monthly")
         t.key(.Enter)
@@ -150,10 +150,10 @@ test "[CONN-01] edit, duplicate, search and delete saved connections, with their
         t.fill(testkit.form("name"), "shop")
         t.fill(testkit.form("folder"), "work")
         t.fill(testkit.form("password"), "hunter2")
-        t.click(testkit.form("env"))
+        t.choose("env", "staging")
         t.click(testkit.form("actions").child("save"))
-        assert t.shows("[staging] shop") && t.shows("work")
-        t.click(saved(0, "edit"))
+        assert t.shows("STAGING") && t.shows("work")
+        t.click(saved(0, "use"))
         t.fill(testkit.form("name"), "store")
         t.click(testkit.form("actions").child("save"))
         assert t.s.app.profiles.len() == 1 && t.s.app.profiles[0].name == "store" && t.s.app.profiles[0].env == "staging"
@@ -162,8 +162,8 @@ test "[CONN-01] edit, duplicate, search and delete saved connections, with their
         t.fill(testkit.root().child("connect").child("saved").child("search"), "copy")
         assert t.shows("store copy") && !t.shows("[staging] store[") && app.listed_profiles(t.s.app, 0).len() == 1
         t.click(saved(1, "forget"))
-        assert t.shows("Delete the saved connection store copy?")
-        t.click(testkit.root().child("body").child("dialog").child("actions").child("confirm"))
+        assert t.shows("Delete store copy?")
+        t.click(testkit.sheet().child("actions").child("confirm"))
         assert t.s.app.profiles.len() == 1
         // The original still uses the same password, so it stays.
         assert t.keychain.len() == 1
@@ -195,7 +195,8 @@ test "[CONN-04] the root certificate and SSL mode reach libpq, and its error sho
         t.fill(testkit.form("port"), "54329")
         t.fill(testkit.form("host"), testkit.HOST)
         t.fill(testkit.form("password"), testkit.PASSWORD)
-        t.fill(testkit.form("sslmode"), "require")
+        t.choose("sslmode", "require")
+        t.show_advanced()
         t.fill(testkit.form("rootcert"), "/no/such/ca.pem")
         t.click(testkit.form("actions").child("connect"))
         // libpq would go on without checking the certificate at all.
@@ -218,6 +219,7 @@ test "[CONN-06] startup SQL runs on every connect, and a failure says so" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
+        t.show_advanced()
         t.fill(testkit.form("startup"), "set search_path = shop")
         t.connect("dbx_tl_startup")
         t.cmd('t')
@@ -227,6 +229,7 @@ test "[CONN-06] startup SQL runs on every connect, and a failure says so" {
         t.cmd('n')
         t.s.win = 2
         t.paint()
+        t.show_advanced()
         t.fill(testkit.form("startup"), "set nonsense = 1")
         t.connect("dbx_tl_startup")
         assert t.shows("Startup SQL failed")
@@ -249,7 +252,7 @@ test "[IO-05] dump a table with pg_dump and restore it, showing the command" {
         t.run_command("pg_dump")
         assert t.shows("--table=") && t.shows("--no-password") && !t.shows(testkit.PASSWORD)
         assert t.shows("pg_dump (PostgreSQL)")
-        t.fill(testkit.in_body("dialog").child("path"), "$root/customer.sql")
+        t.fill(testkit.sheet().child("path"), "$root/customer.sql")
         t.click(dialog_button("run"))
         assert t.shows("Finished")
         let sql = tl_read("$root/customer.sql")
@@ -262,7 +265,7 @@ test "[IO-05] dump a table with pg_dump and restore it, showing the command" {
         t.paint()
         t.connect("dbx_tl_restore")
         t.run_command("restore a dump")
-        t.fill(testkit.in_body("dialog").child("path"), "$root/customer.sql")
+        t.fill(testkit.sheet().child("path"), "$root/customer.sql")
         assert t.shows("psql")
         t.click(dialog_button("run"))
         assert t.shows("Finished")
@@ -309,11 +312,11 @@ test "[DATA-08] one row as a form, whose fields stage edits" {
         let (x, y) = t.cell(1, 1)
         t.click_at(x, y)
         t.cmd('i')
-        assert t.shows("Row 2 (cmd-I closes)")
+        assert t.shows("Row 2")
         let w = t.s.app.windows[0]
         let page = w.tabs[w.active].table.loaded
         t.fill(testkit.root().child("cols").child("record").child("fields").child("f1-$page"), "beatrix")
-        assert t.shows("Apply 1… (cmd-S)")
+        assert t.shows("1 change")
         t.cmd('s')
         t.cmd('s')
         assert tl_value("dbx_tl_record", "select name from shop.customer where id = 2") == "beatrix"

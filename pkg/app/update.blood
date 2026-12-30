@@ -29,11 +29,11 @@ pub fn editor_focus_id(tab: u64) -> ui.Id {
 }
 
 /// The search field of the filter bar's column list.
-pub fn filter_column_id() -> ui.Id { app.body_id().child("filter_menu").child("panel").child("find") }
+pub fn filter_column_id() -> ui.Id { app.body_id().child("filter").child("column_box").child("anchor").child("panel").child("find") }
 
 pub fn record_field_id(col: u64, page: u64) -> ui.Id { ui.key("win").child("all").child("page").child("cols").child("record").child("fields").child("f$col-$page") }
 
-pub fn search_field_id() -> ui.Id { ui.key("win").child("all").child("page").child("cols").child("side").child("search") }
+pub fn search_field_id() -> ui.Id { ui.key("win").child("all").child("page").child("cols").child("side").child("find").child("search") }
 
 /// Puts the keyboard back on the active tab's editor or grid.
 priv fn focus_active(w: app.Win, mut cmds: ui.Cmds<app.Msg>) {
@@ -686,6 +686,18 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             return
         }
     }
+    if key.window > app.TRIAL_BASE {
+        let .Some(i) = s.find_window(key.window - app.TRIAL_BASE) else { return }
+        match move event {
+            .Connected { server_version, .. } => {
+                let major = server_version / 10000
+                app.trial_done(mut s.ctx, mut s.windows[i], true, "Connection works: PostgreSQL $major answered")
+            }
+            .ConnectFailed { message, .. } | .Lost { message, .. } => app.trial_done(mut s.ctx, mut s.windows[i], false, message)
+            _ => {}
+        }
+        return
+    }
     let .Some(i) = s.find_window(key.window) else { return }
     match move event {
         .Connected { server_version, .. } => {
@@ -813,7 +825,7 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                 x.outbox.push(app.Effect.SetCursor { win: w.id, shape })
             }
             // Tab is the grid's own, so Escape is the way out to the buttons.
-            .Leave => cmds.focus(if is_table { app.body_id().child("actions").child("next") } else { app.search_field_id() })
+            .Leave => cmds.focus(if is_table { app.body_id().child("actions").child("view").child("data") } else { app.search_field_id() })
             .ColumnResized { .. } | .ColumnsArranged => app.remember_layout(mut x, w, i)
         }
     }
@@ -890,7 +902,7 @@ priv fn selected_rows(w: app.Win) -> Option<(u64, u64)> {
 
 /// Acts that load rows, or change which rows would be loaded.
 priv fn reads_rows(act: app.Act) -> bool {
-    act is .NextPage | .PrevPage | .Reload | .CountRows | .AddFilter | .RemoveFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey
+    act is .NextPage | .PrevPage | .Reload | .CountRows | .ClearWhere | .AddFilter | .RemoveFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey
 }
 
 priv fn add_and_show(mut t: app.Tab, from: Option<u64>) {
@@ -921,7 +933,24 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
             w.tabs[i].table.count_job = app.bound(mut x, w, .Data, move sql, .Count { tab: w.tabs[i].id }, w.tabs[i].table.guarded())
         }
         .ToggleStructure => {
-            w.tabs[i].table.show_structure = !w.tabs[i].table.show_structure
+            let on = !w.tabs[i].table.show_structure
+            table_act(mut x, mut w, .ShowStructure { on })
+        }
+        .ToggleFilterRow => {
+            w.tabs[i].table.filter_open = !w.tabs[i].table.filter_open
+            w.tabs[i].table.filter_menu = .Closed
+        }
+        .FilterMode { sql } => {
+            w.tabs[i].table.filter_open = true
+            w.tabs[i].table.filter_sql = sql
+            w.tabs[i].table.filter_menu = .Closed
+        }
+        .ClearWhere => {
+            w.tabs[i].table.where_draft = ""
+            app.apply_where(mut x, mut w, i)
+        }
+        .ShowStructure { on } => {
+            w.tabs[i].table.show_structure = on
             if w.tabs[i].table.show_structure { load_structure(mut x, mut w, i) }
         }
         .CopyDdl => {
@@ -1205,12 +1234,21 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
             // Window 0 stands for whichever window there is.
             let found = if win == 0 && s.windows.len() > 0 { Option<u64>.Some(0) } else { s.find_window(win) }
             let .Some(i) = found else { return }
+            if closes_menus(act) {
+                s.windows[i].menu = .Closed
+                s.windows[i].form_menu = .Closed
+            }
             act_on(mut s, i, move act, mut cmds)
             settle_grids(mut s)
             stamp_staged(mut s)
             app.save_session(mut s)
         }
     }
+}
+
+/// Anything the user does puts an open menu away; what arrives by itself does not.
+priv fn closes_menus(act: app.Act) -> bool {
+    !(act is .Menu { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ToolFound { .. } | .ToolDone { .. })
 }
 
 /// The active tab, when there is one.
@@ -1453,6 +1491,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .FormSsh { text } => s.windows[i].form.ssh = move text
         .TunnelReady { tunnel, port } => {
             // An answer for a connection since given up closes what it opened.
+            if s.windows[i].trial.running && tunnel == s.windows[i].trial.tunnel {
+                app.trial_tunnel(mut s.ctx, s.windows[i], port)
+                return
+            }
             if tunnel != s.windows[i].tunnel || !(s.windows[i].conn is .Connecting) {
                 s.ctx.outbox.push(app.Effect.CloseTunnel { tunnel })
                 return
@@ -1461,6 +1503,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             open_links(mut s.ctx, s.windows[i])
         }
         .TunnelFailed { tunnel, message } => {
+            if s.windows[i].trial.running && tunnel == s.windows[i].trial.tunnel {
+                app.trial_done(mut s.ctx, mut s.windows[i], false, "SSH tunnel: $message")
+                return
+            }
             if tunnel != s.windows[i].tunnel { return }
             disconnect(mut s.ctx, mut s.windows[i])
             if s.windows[i].sidebar.stale { s.windows[i].sidebar = app.Sidebar {} }
@@ -1479,10 +1525,36 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let next = model.next_colour(s.windows[i].form.colour)
             s.windows[i].form.colour = move next
         }
-        .Connect => connect(mut s.ctx, mut s.windows[i])
+        .Connect => {
+            app.stop_trial(mut s.ctx, mut s.windows[i])
+            connect(mut s.ctx, mut s.windows[i])
+        }
+        .ConnectProfile { index } => {
+            if index >= s.profiles.len() { return }
+            app.stop_trial(mut s.ctx, mut s.windows[i])
+            app.load_profile(mut s, i, index, true)
+            s.ctx.outbox.push(app.Effect.RestorePassword { win: s.windows[i].id, account: s.profiles[index].account(), connect: true })
+        }
+        .TestConnection => app.test_connection(mut s.ctx, mut s.windows[i])
+        .CancelConnect => {
+            app.stop_trial(mut s.ctx, mut s.windows[i])
+            if !(s.windows[i].conn is .Connecting) { return }
+            disconnect(mut s.ctx, mut s.windows[i])
+            if s.windows[i].sidebar.stale { s.windows[i].sidebar = app.Sidebar {} }
+            s.windows[i].status = "Cancelled"
+        }
+        .Menu { menu } => {
+            // What opened a menu closes it.
+            s.windows[i].menu = if s.windows[i].menu == menu { app.Menu.Closed } else { menu }
+        }
+        .FormMenu { menu } => s.windows[i].form_menu = if s.windows[i].form_menu == menu { app.FormMenu.Closed } else { menu }
+        .ToggleAdvanced => s.windows[i].form.advanced = !s.windows[i].form.advanced
+        .PickSslmode { mode } => s.windows[i].form.sslmode = move mode
+        .PickEnv { env } => s.windows[i].form.env = move env
+        .PickColour { name } => s.windows[i].form.colour = if s.windows[i].form.colour == name { "" } else { move name }
         .EditConnection { open } => s.windows[i].editing_connection = open
         .SaveProfile => app.save_profile(mut s, i)
-        .UseProfile { index } => app.load_profile(mut s, i, index, false)
+        .UseProfile { index } => app.load_profile(mut s, i, index, true)
         .EditProfile { index } => app.load_profile(mut s, i, index, true)
         .DuplicateProfile { index } => app.duplicate_profile(mut s, i, index)
         .NewConnection => s.windows[i].form = app.ConnForm {}
@@ -1665,7 +1737,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .ShowAllColumns => {
             if active_tab(s.windows[i]) is .Some(t) { app.grid_apply(mut s.windows[i].tabs[t], .ShowAllColumns) }
         }
-        .FocusWhere => cmds.focus(app.where_field_id())
+        .FocusWhere => {
+            table_act(mut s.ctx, mut s.windows[i], .FilterMode { sql: true })
+            cmds.focus(app.where_field_id())
+        }
         .HistoryDialog => {
             if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table {
                 s.windows[i].dialog = .History { tab: s.windows[i].tabs[t].id, cursor: 0 }
@@ -1748,6 +1823,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .FocusFilter => {
             if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table {
+                s.windows[i].tabs[t].table.filter_open = true
+                s.windows[i].tabs[t].table.filter_sql = false
                 s.windows[i].tabs[t].table.filter_menu = .Column
                 s.windows[i].tabs[t].table.filter_find = ""
                 cmds.focus(app.filter_column_id())

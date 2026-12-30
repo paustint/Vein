@@ -66,7 +66,7 @@ test "[PERF-01] connect to a usable sidebar, 300 schemas" {
             let t0 = std.perf.now_ns()
             t.click(testkit.form("actions").child("connect"))
             samples.push(perf.since_us(t0))
-            assert t.shows("> tenant_001")
+            assert t.lists("tenant_001")
         }
         perf.budget("PERF-01 connect to sidebar (database waited on directly, with redraws)", samples, 300)
         // The shipped event loop adds its 20 ms connection timer on top; 1 ms shows what it costs.
@@ -92,9 +92,9 @@ test "[PERF-02] expanding a schema shows its tables in under 100 ms" {
             let t0 = std.perf.now_ns()
             t.click_schema("tenant_001")
             samples.push(perf.since_us(t0))
-            assert t.shows("v tenant_001") && t.shows("t20")
+            assert t.expanded("tenant_001") && t.shows("t20")
             t.click_schema("tenant_001")
-            assert !t.shows("v tenant_001")
+            assert !t.expanded("tenant_001")
         }
         perf.budget("PERF-02 expand schema", samples, 100)
     }
@@ -138,7 +138,7 @@ test "[PERF-03] a grid scroll frame builds in under 4 ms" {
         t.connect(perf.BIG)
         t.click_schema("tenant_001")
         t.click_table("t01")
-        assert t.shows("rows 1-300")
+        assert t.shows("Rows 1–300")
         let .Some(r) = t.w.rect_of(t.grid_id()) else {
             assert false
             return
@@ -178,7 +178,7 @@ test "[PERF-04] a 300-row table page opens in under 200 ms" {
             let t0 = std.perf.now_ns()
             t.click_table("t01")
             samples.push(perf.since_us(t0))
-            assert t.shows("rows 1-300") && t.shows("row 1")
+            assert t.shows("Rows 1–300") && t.shows("row 1")
             t.cmd('w')
             assert t.s.app.windows[0].tabs.is_empty()
         }
@@ -201,6 +201,8 @@ priv fn catalog_on_connect(dir: str, db: str) -> Vec<str> needs { pq.Libpq, std.
     assert t.shows("postgres@127.0.0.1:54329/$db") && !t.s.app.windows[0].sidebar.schemas.is_empty()
     let out: Vec<str> = []
     for e in t.s.app.log { out.push(e.sql.clone()) }
+    // They run on two connections, and are logged in the order they finish.
+    out.sort()
     out
 }
 
@@ -214,8 +216,8 @@ test "[PERF-05] catalog queries on connect do not grow with the number of schema
         let small = catalog_on_connect(root, perf.SMALL)
         perf.note("PERF-05 statements on connect: ${big.len()} with 300 schemas, ${small.len()} with the '${perf.SMALL}' database")
         assert big == small
-        // Which server this is (one row, whatever its size), then the schemas.
-        assert big.len() == 2 && big[0].contains("pg_control_system") && big[1] == model.SCHEMAS_SQL
+        // The schemas, and which server this is (one row, whatever its size).
+        assert big.len() == 2 && big.contains(model.SCHEMAS_SQL) && (big[0].contains("pg_control_system") || big[1].contains("pg_control_system"))
     }
 }
 
@@ -237,7 +239,7 @@ test "[PERF-06] three windows with a table each stay under 200 MB and leave noth
             t.connect(perf.BIG)
             t.click_schema("tenant_001")
             t.click_table("t01")
-            assert t.shows("rows 1-300")
+            assert t.shows("Rows 1–300")
         }
         assert t.s.app.windows.len() == 3
         // Idle: no connect timer and no socket to watch, so the event loop sleeps.

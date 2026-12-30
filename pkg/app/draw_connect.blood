@@ -1,0 +1,249 @@
+/// The connect screen: saved connections at the left, the form at the right.
+namespace app
+
+priv const SAVED_W: f32 = 320.0
+priv const FORM_W: f32 = 560.0
+priv const SSL_LIST: [str; 6] = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
+priv const ENVS: [str; 3] = ["dev", "staging", "prod"]
+
+priv fn env_name(env: str) -> str {
+    if env == "prod" { "Production" } else if env == "staging" { "Staging" } else { "Development" }
+}
+
+priv fn ssl_note(mode: str) -> str {
+    if mode == "disable" { "never encrypted" }
+    else if mode == "allow" { "only if the server insists" }
+    else if mode == "prefer" { "when the server can" }
+    else if mode == "require" { "always, server not checked" }
+    else if mode == "verify-ca" { "always, certificate checked" }
+    else { "always, certificate and name checked" }
+}
+
+/// Where a control of the form sits, by its name.
+pub fn form_id(name: str) -> ui.Id {
+    let form = ui.key("win").child("all").child("page").child("connect").child("form")
+    if name == "actions" { return form.child(name).child("inner") }
+    if name == "status" { return form.child(name) }
+    if name == "scroll" { return form.child("center") }
+    let body = form.child("center").child("fields")
+    let row = if name == "name" || name == "folder" { "r_name" }
+        else if name == "host" || name == "port" { "r_host" }
+        else if name == "user" || name == "password" { "r_user" }
+        else if name == "dbname" || name == "sslmode" { "r_dbname" }
+        else if name == "env" || name == "colour" { "r_env" }
+        else if name == "url" || name == "apply_url" { "r_url" }
+        else { "" }
+    if name == "apply_url" { return body.child(row).child(name) }
+    if !row.is_empty() { return body.child(row).child("c_$name").child(name) }
+    if name == "rootcert" || name == "ssh" || name == "startup" { return body.child("more").child("c_$name").child(name) }
+    body.child(name)
+}
+
+/// An entry of the open list of the form.
+pub fn form_choice_id(name: str, choice: str) -> ui.Id {
+    ui.key("win").child("all").child("page").child("connect").child("form").child("center").child("fields").child(if name == "env" { "r_env" } else { "r_dbname" }).child("c_$name").child("anchor").child("panel").child(choice)
+}
+
+/// A saved connection in the list.
+pub fn saved_id(index: u64) -> ui.Id { ui.key("win").child("all").child("page").child("connect").child("saved").child("list").index(index).child("use") }
+
+pub fn connect_screen(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    v.row("connect", ui.Box { h: .Fill }) { mut v =>
+        saved_list(s, i, l, mut v)
+        app.rule_v(mut v, "rule", l)
+        form(s.windows[i], l, mut v)
+    }
+}
+
+priv fn saved_list(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let w = s.windows[i]
+    v.col("saved", ui.Box { w: .Fixed(SAVED_W), h: .Fill, gap: 8.0, style: l.side, pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(theme.CONTROL_H), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            v.text("title", "Saved connections", l.title)
+            app.gap(mut v, "fill")
+            app.labelled(mut v, "new", .Plus, "New", theme.SECONDARY, l.ghost, .NewConnection)
+        }
+        if s.profiles.is_empty() {
+            v.col("none", ui.Box { h: .Hug, gap: 6.0, style: l.card, pad: ui.Insets.all(16.0) }) { mut v =>
+                theme.icon(mut v, "icon", .Database, theme.DISABLED, 24.0)
+                v.text("a", "No saved connections yet", l.soft)
+                v.text("b", "Fill in the form and press Save. The password goes to the system keychain, never to a file.", l.note)
+            }
+            return
+        }
+        v.field("search", "Search connections", w.conn_search, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move t => app.Act.ConnSearch { text: t } })
+        v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            let folder = ""
+            let listed = app.listed_profiles(s, i)
+            for p in listed {
+                let profile = s.profiles[p]
+                if profile.folder != folder {
+                    folder = profile.folder.clone()
+                    v.row("folder$p", ui.Box { h: .Fixed(28.0), gap: 6.0, align: .End, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
+                        theme.icon(mut v, "icon", .Folder, theme.MUTED, 13.0)
+                        v.text("t", folder, l.section)
+                    }
+                }
+                let picked = !w.form.editing.is_empty() && w.form.editing == profile.name
+                saved_card(mut v, p, profile, picked, l)
+            }
+            if listed.is_empty() { app.text_line(mut v, "nothing", "No connection matches", l.note) }
+        }
+    }
+}
+
+priv fn saved_card(mut v: ui.View<app.Act>, p: u64, profile: model.Profile, picked: bool, l: app.Look) {
+    v.col_ix(p, ui.Box { h: .Hug }) { mut v =>
+        v.row("use", ui.Box { h: .Fixed(50.0), gap: 10.0, align: .Center, style: if picked { l.on } else { l.item }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            app.dot(mut v, "dot", theme.swatch(profile.colour) ?? theme.HEADER_RULE, 9.0)
+            v.col("words", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+                v.row("top", ui.Box { h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                    v.text_box("name", profile.name, .Hug, .Fixed(18.0), l.text)
+                    if app.env_mark(profile.env) is .Some(mark) { app.badge(mut v, "env", mark.0, mark.1) }
+                }
+                v.text_box("where", "${profile.user}@${profile.host}/${profile.dbname}", .Fill, .Fixed(17.0), l.note)
+            }
+            v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
+                app.icon_button(mut v, "duplicate", .Copy, "Duplicate ${profile.name}", theme.MUTED, l.reveal, .DuplicateProfile { index: p }, 24.0, 14.0)
+                app.icon_button(mut v, "url", .Link2, "Copy the URL of ${profile.name}", theme.MUTED, l.reveal, .CopyProfileUrl { index: p }, 24.0, 14.0)
+                app.icon_button(mut v, "forget", .Trash2, "Delete ${profile.name}", theme.MUTED, l.reveal, .AskForgetProfile { index: p }, 24.0, 14.0)
+            }
+        }
+        v.on_click(.UseProfile { index: p })
+        v.describe_label(profile.name)
+        v.describe(if picked { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "")
+        v.on_input({ move e => twice(e, p) })
+    }
+}
+
+/// The second press of a double click connects; the first only chose.
+priv fn twice(e: ui.InputEvent, index: u64) -> ui.Reply<app.Act> {
+    match e.kind {
+        .Down { button, clicks } => if button == .Left && clicks == 2 { .Send(.ConnectProfile { index }) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// A list hanging from the control above it, taking no room of its own.
+pub fn hanging(mut v: ui.View<app.Act>, w: f32, h: f32, l: app.Look, body: |mut ui.View<app.Act>| -> ()) {
+    v.stack("anchor", ui.Box { h: .Fixed(0.0) }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), style: l.popup }, body)
+    }
+}
+
+priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let f = w.form
+    v.col("form", ui.Box { h: .Fill, style: l.page }) { mut v =>
+        v.scroll("center", ui.Box { h: .Fill, pad: ui.Insets.xy(32.0, 26.0) }) { mut v =>
+            v.col("fields", ui.Box { h: .Hug, max_w: FORM_W, gap: 14.0 }) { mut v =>
+                v.col("head", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("title", if f.editing.is_empty() { "New connection" } else { f.editing.clone() }, l.heading)
+                    v.text("sub", if f.editing.is_empty() { "Connect to a PostgreSQL server, or save it for next time." } else { "Saving replaces this connection. New starts another." }, l.note)
+                }
+                v.row("r_url", ui.Box { h: .Hug, gap: 10.0, align: .End }) { mut v =>
+                    app.labelled_field(mut v, "url", "Connection URL", "postgres://user@host:5432/database", f.url, l, .ApplyUrl, .Fill, { move t => app.Act.FormUrl { text: t } })
+                    v.button_box("apply_url", "Fill in", .Fixed(90.0), .Fixed(theme.FIELD_H), l.outline, .ApplyUrl)
+                }
+                if !f.extra.is_empty() {
+                    v.row("extra", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("t", "Also set by the URL: ${app.form_profile(f, 0).extra_text()}", l.note)
+                        app.button(mut v, "drop_extra", "Drop those settings", l.outline, .DropUrlSettings)
+                    }
+                }
+                app.rule_h(mut v, "rule", l)
+                v.row("r_name", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                    app.labelled_field(mut v, "name", "Name", "Optional", f.name, l, .Connect, .Fill, { move t => app.Act.FormName { text: t } })
+                    app.labelled_field(mut v, "folder", "Folder", "Optional", f.folder, l, .Connect, .Fixed(190.0), { move t => app.Act.FormFolder { text: t } })
+                }
+                v.row("r_host", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                    app.labelled_field(mut v, "host", "Host", "localhost", f.host, l, .Connect, .Fill, { move t => app.Act.FormHost { text: t } })
+                    app.labelled_field(mut v, "port", "Port", "5432", f.port, l, .Connect, .Fixed(190.0), { move t => app.Act.FormPort { text: t } })
+                }
+                v.row("r_user", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                    app.labelled_field(mut v, "user", "User", "postgres", f.user, l, .Connect, .Fill, { move t => app.Act.FormUser { text: t } })
+                    app.labelled_field(mut v, "password", "Password", "", model.mask(f.password), l, .Connect, .Fill, { move t => app.Act.FormPassword { text: t } })
+                }
+                v.row("r_dbname", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                    app.labelled_field(mut v, "dbname", "Database", "postgres", f.dbname, l, .Connect, .Fill, { move t => app.Act.FormDbname { text: t } })
+                    v.col("c_sslmode", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
+                        v.text("label", "SSL mode", l.label)
+                        app.dropdown(mut v, "sslmode", f.sslmode, .Fill, theme.FIELD_H, l.pick, l, .FormMenu { menu: .Ssl })
+                        if w.form_menu == .Ssl {
+                            hanging(mut v, 330.0, SSL_LIST.len().to_f64().to_f32() * app.LINE_H + 10.0, l) { mut v =>
+                                for mode in SSL_LIST { app.list_row(mut v, mode, if mode == f.sslmode { .Check } else { .Lock }, mode, ssl_note(mode), mode == f.sslmode, l, .PickSslmode { mode: mode.clone() }) }
+                            }
+                        }
+                    }
+                }
+                v.row("r_env", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                    v.col("c_env", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
+                        v.text("label", "Environment", l.label)
+                        app.dropdown(mut v, "env", env_name(f.env), .Fill, theme.FIELD_H, l.pick, l, .FormMenu { menu: .Env })
+                        if w.form_menu == .Env {
+                            hanging(mut v, 330.0, ENVS.len().to_f64().to_f32() * app.LINE_H + 10.0, l) { mut v =>
+                                for env in ENVS { app.list_row(mut v, env, if env == f.env { .Check } else { .CircleDot }, env_name(env), if env == "prod" { "asks before writes" } else { "" }, env == f.env, l, .PickEnv { env: env.clone() }) }
+                            }
+                        }
+                    }
+                    v.col("c_colour", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
+                        v.text("label", "Colour", l.label)
+                        v.row("colour", ui.Box { h: .Fixed(theme.FIELD_H), gap: 4.0, align: .Center }) { mut v =>
+                            for name in std.text.split(model.COLOURS, " ") {
+                                let rgb = theme.swatch(name) ?? theme.MUTED
+                                let on = f.colour == name
+                                v.row(name, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: if on { l.on } else { l.ghost }, pad: ui.Insets.xy(0.0, 0.0) }) { mut v => app.dot(mut v, "dot", rgb, 13.0) }
+                                v.on_click(.PickColour { name: name.clone() })
+                                v.describe_label("Colour $name")
+                                if on { v.describe(ui.SELECTED | ui.SELECTABLE, "") }
+                            }
+                        }
+                    }
+                }
+                app.check(mut v, "readonly", "Read-only: refuse every change on this connection", f.read_only, l, .ToggleReadOnly)
+                if f.env == "prod" { app.text_line(mut v, "prod_note", "Production connections ask before writing and start in manual commit.", l.caution) }
+                app.labelled(mut v, "advanced", if f.advanced { .ChevronDown } else { .ChevronRight }, "Advanced: SSH tunnel, certificate, startup SQL", theme.SECONDARY, l.flush, .ToggleAdvanced)
+                if f.advanced {
+                    v.col("more", ui.Box { h: .Hug, gap: 14.0 }) { mut v =>
+                        app.labelled_field(mut v, "ssh", "SSH tunnel", "host or user@host, as in ~/.ssh/config", f.ssh, l, .Connect, .Fill, { move t => app.Act.FormSsh { text: t } })
+                        app.labelled_field(mut v, "rootcert", "SSL root certificate", "Path to a .crt or .pem file", f.sslrootcert, l, .Connect, .Fill, { move t => app.Act.FormRootCert { text: t } })
+                        app.labelled_field(mut v, "startup", "Startup SQL", "Runs each time this connection opens", f.startup_sql, l, .Connect, .Fill, { move t => app.Act.FormStartup { text: t } })
+                    }
+                }
+            }
+        }
+        outcome(w, l, mut v)
+        app.rule_h(mut v, "rule", l)
+        v.row("actions", ui.Box { h: .Fixed(56.0), gap: 8.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(32.0, 0.0) }) { mut v =>
+            v.row("inner", ui.Box { h: .Hug, max_w: FORM_W, gap: 8.0, align: .Center }) { mut v =>
+                if w.trial.running { app.button(mut v, "test", "Stop testing", l.outline, .CancelConnect) }
+                else { app.button(mut v, "test", "Test connection", l.outline, .TestConnection) }
+                app.gap(mut v, "fill")
+                app.button(mut v, "save", "Save", l.outline, .SaveProfile)
+                if w.conn is .Connecting { app.button(mut v, "cancel", "Cancel", l.outline, .CancelConnect) }
+                else { app.button(mut v, "connect", "Connect", l.primary, .Connect) }
+            }
+        }
+    }
+}
+
+/// What came of the last thing asked for, in the colour of how it went.
+priv fn outcome(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let (text, look, icon, ink) = if w.conn is .Connecting {
+        ("Connecting to ${w.profile.host}…", l.soft, theme.Icon.RefreshCw, theme.MUTED)
+    } else if !w.form.error.is_empty() {
+        (w.form.error.clone(), l.bad, theme.Icon.CircleAlert, theme.ACCENT_TEXT)
+    } else if !w.trial.message.is_empty() {
+        if w.trial.running { (w.trial.message.clone(), l.soft, theme.Icon.RefreshCw, theme.MUTED) }
+        else if w.trial.ok { (w.trial.message.clone(), l.good, theme.Icon.Check, theme.SUCCESS) }
+        else { (w.trial.message.clone(), l.bad, theme.Icon.CircleAlert, theme.ACCENT_TEXT) }
+    } else if !w.conn_error.is_empty() {
+        (w.conn_error.clone(), l.bad, theme.Icon.CircleAlert, theme.ACCENT_TEXT)
+    } else {
+        (w.status.clone(), l.soft, theme.Icon.Info, theme.MUTED)
+    }
+    if text.is_empty() { return }
+    v.row("status", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.xy(32.0, 10.0) }) { mut v =>
+        theme.icon(mut v, "icon", icon, ink, 15.0)
+        v.col("words", ui.Box { h: .Hug, max_w: FORM_W - 24.0 }) { mut v => v.text("t", text, look) }
+    }
+}

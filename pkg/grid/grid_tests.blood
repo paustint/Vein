@@ -205,13 +205,13 @@ test "[DATA-01] the wheel scrolls rows and columns under a header that stays put
         let names: Vec<str> = []
         for c in 0..30 { names.push("col$c") }
         let h = start(app(table(500, move names)))
-        scroll_by(mut h, 0.0, 240.0)
+        scroll_by(mut h, 0.0, 270.0)
         assert h.app.grid.top == 10
         assert screen(h).contains("col0-10") && !screen(h).contains("col0-9")
         assert screen(h).contains("col1") // the header is still there
         // Small trackpad deltas add up to whole rows.
-        scroll_by(mut h, 0.0, 12.0)
-        scroll_by(mut h, 0.0, 12.0)
+        scroll_by(mut h, 0.0, 13.5)
+        scroll_by(mut h, 0.0, 13.5)
         assert h.app.grid.top == 11
         scroll_by(mut h, 200.0, 0.0)
         assert h.app.grid.left > 0
@@ -592,11 +592,11 @@ test "right-click reports the cell and pointer position, keeping a selection it 
 test "nearing the end of the loaded rows is reported once" {
     provide { ui.WindowHost } {
         let h = start(app(table(300, ["a"])))
-        scroll_by(mut h, 0.0, 240.0)
+        scroll_by(mut h, 0.0, 270.0)
         assert h.app.fx.is_empty()
-        scroll_by(mut h, 0.0, 6000.0)
+        scroll_by(mut h, 0.0, 6750.0)
         assert only(h, .NearEnd { loaded: 300 })
-        scroll_by(mut h, 0.0, 240.0)
+        scroll_by(mut h, 0.0, 270.0)
         assert h.app.fx.len() == 1
         // The last row can be reached, and no further.
         scroll_by(mut h, 0.0, 100000.0)

@@ -1,0 +1,56 @@
+/// The status bar: where the rows on screen are, and the transaction.
+namespace app
+
+/// `n` with thousands apart.
+pub fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+pub fn status_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    v.row("status", ui.Box { h: .Fixed(theme.STATUS_H), gap: 4.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        if w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && !w.tabs[w.active].table.show_structure { paging(w.tabs[w.active].table, l, mut v) }
+        // The message gives way first; what follows it is never cut off.
+        v.row("message", ui.Box { h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", w.status, l.note) }
+        if w.conn is .Connected { transaction_controls(w, l, mut v) }
+        app.icon_button(mut v, "logbtn", .ScrollText, "Statement log", if w.show_log { theme.ACCENT_TEXT } else { theme.MUTED }, l.ghost, .ToggleLog, 24.0, 14.0)
+    }
+}
+
+priv fn paging(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
+    let from = t.query.page * t.query.page_size
+    // The last page knows how many there are.
+    let of = if t.has_more { "" } else { " of ${app.grouped(from + t.base.len())}" }
+    let range = if t.loading { "Loading…" } else if t.base.is_empty() { "No rows" } else { "Rows ${app.grouped(from + 1)}–${app.grouped(from + t.base.len())}$of" }
+    app.icon_button(mut v, "prev", .ChevronLeft, "Previous page", if t.query.page > 0 { theme.TEXT } else { theme.HEADER_RULE }, l.ghost, .PrevPage, 24.0, 15.0)
+    v.text("range", range, l.soft)
+    app.icon_button(mut v, "next", .ChevronRight, "Next page", if t.has_more { theme.TEXT } else { theme.HEADER_RULE }, l.ghost, .NextPage, 24.0, 15.0)
+    if t.count.is_empty() { v.button_box("count", if t.count_job != 0 && t.loading { "Counting…" } else { "Count" }, .Hug, .Fixed(22.0), l.dim, .CountRows) }
+    else { v.button_box("count", t.count, .Hug, .Fixed(22.0), l.dim, .CountRows) }
+}
+
+priv fn transaction_controls(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let age = w.tx_age()
+    match w.tx {
+        .InTransaction => {
+            app.badge(mut v, "tx", "IN TRANSACTION $age", theme.WARNING)
+            v.button_box("rollback", "Roll back", .Hug, .Fixed(22.0), l.outline, .Rollback)
+            v.button_box("commit", "Commit", .Hug, .Fixed(22.0), l.primary, .Commit)
+        }
+        .Failed => {
+            app.badge(mut v, "tx", "TRANSACTION FAILED $age", theme.ACCENT_TEXT)
+            v.button_box("rollback", "Roll back", .Hug, .Fixed(22.0), l.primary, .Rollback)
+        }
+        .Idle => {
+            v.text("tx", "Idle", l.note)
+            v.button_box("begin", "Begin", .Hug, .Fixed(22.0), l.dim, .Begin)
+        }
+        _ => {}
+    }
+    v.button_box("manual", if w.manual { "Manual commit" } else { "Auto commit" }, .Hug, .Fixed(22.0), if w.manual { l.item } else { l.dim }, .ToggleManual)
+}

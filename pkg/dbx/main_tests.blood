@@ -16,7 +16,7 @@ test "[CONN-07] C3 what arrives before the first window is open reaches the app"
     }
 }
 
-test "[CONN-02] C14 a DBX_URL that cannot be read is refused, without repeating it" {
+test "[CONN-02] C14 a VEIN_URL that cannot be read is refused, without repeating it" {
     assert launch(.None) is .Restore
     assert launch(.Some("postgres://u:pw@h/db")) is .Demo { .. }
     let bad = launch(.Some("postgres://u:hunter2@h:notaport/db"))

@@ -182,7 +182,7 @@ test "[CONN-07] R44 losing the catalog connection leaves the session and its tra
         defer t.close()
         r4_open(mut t, "dbx_r4_meta")
         r4_sql(mut t, "begin; insert into shop.item(name) values ('kept')")
-        let killed = r4_value("dbx_r4_meta", "select count(*) from (select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and application_name = 'dbx' and pid <> pg_backend_pid() and query like '%pg_catalog%') k")
+        let killed = r4_value("dbx_r4_meta", "select count(*) from (select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and application_name = 'vein' and pid <> pg_backend_pid() and query like '%pg_catalog%') k")
         assert killed == "1"
         std.time.sleep(std.time.millis(100))
         t.run_command("refresh")
@@ -263,7 +263,7 @@ test "[EDIT-08] R47 staged rows do not follow to another saved connection or ser
         t.fill(testkit.form("host"), testkit.HOST)
         t.fill(testkit.form("password"), testkit.PASSWORD)
         t.fill(testkit.form("dbname"), "dbx_r4_server")
-        t.fill(testkit.form("sslmode"), "disable")
+        t.choose("sslmode", "disable")
         t.click(testkit.form("actions").child("save"))
         t.fill(testkit.form("name"), "here")
         r4_open(mut t, "dbx_r4_server")
@@ -271,13 +271,13 @@ test "[EDIT-08] R47 staged rows do not follow to another saved connection or ser
         t.edit_cell(0, 1, "staged")
         t.run_command("disconnect")
         t.run_command("use connection other place")
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         assert t.shows("Apply or discard the staged changes") && r4_staged(t) == 1
         assert t.s.app.windows[0].profile.name != "other place"
 
         // Back to the one they were made on; then it reaches another server.
         r4_act(mut t, .FormName { text: "here" })
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         assert t.s.app.windows[0].conn is .Connected && r4_staged(t) == 1
         t.s.app.windows[0].server = "another/1"
         r4_apply(mut t)
@@ -299,11 +299,11 @@ test "[IO-05] R48 a failed dump leaves the file that was there" {
         r4_open(mut t, "dbx_r4_dump")
         t.run_command("pg_dump")
         // The custom format opens its file before it looks for anything to dump.
-        t.click(testkit.in_body("dialog").child("options").child("format"))
-        t.fill(testkit.in_body("dialog").child("path"), "$root/backup.sql")
+        t.click(testkit.sheet().child("options").child("format"))
+        t.fill(testkit.sheet().child("path"), "$root/backup.sql")
         assert t.shows("--format=custom")
         testkit.exec("dbx_r4_dump", "drop table shop.item")
-        let run = testkit.in_body("dialog").child("actions").child("run")
+        let run = testkit.sheet().child("actions").child("run")
         t.click(run)
         t.click(run)
         assert t.shows("Failed")
@@ -457,7 +457,7 @@ test "[SQL-03] saving through a symlinked .sql file writes the file it points at
         defer t.close()
         t.connect("postgres")
         t.show_queries()
-        t.click(testkit.side("frlinked.sql").child("flinked.sql"))
+        t.click(testkit.side("frlinked.sql"))
         t.pump()
         let tab = t.s.app.windows[0].tabs[t.s.app.windows[0].active].id
         r4_act(mut t, .Editor { tab, msg: editor.Msg { act: .SelectAll } })

@@ -26,7 +26,7 @@ priv fn rv_open(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, s
     t.click_table("item")
 }
 
-priv fn rv_dialog(name: str) -> ui.Id { testkit.in_body("dialog").child("actions").child(name) }
+priv fn rv_dialog(name: str) -> ui.Id { testkit.sheet().child("actions").child(name) }
 
 priv fn rv_tab(t: testkit.Harness, name: str) -> ui.Id { testkit.root().child("cols").child("main").child("tabs").child(name) }
 
@@ -93,19 +93,19 @@ test "[EDIT-08] R1 staged rows never follow the window to another database" {
         t.fill(testkit.form("host"), testkit.HOST)
         t.fill(testkit.form("password"), testkit.PASSWORD)
         t.fill(testkit.form("dbname"), "dbx_rv_b")
-        t.fill(testkit.form("sslmode"), "disable")
+        t.choose("sslmode", "disable")
         t.click(testkit.form("actions").child("save"))
         rv_open(mut t, "dbx_rv_a")
         t.click(testkit.action("insert"))
         assert rv_staged(t) == 1
         t.run_command("disconnect")
         t.run_command("use connection dbx_rv_b")
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         assert t.shows("Apply or discard the staged changes")
         assert t.s.app.windows[0].profile.dbname == "dbx_rv_a" && rv_staged(t) == 1
         t.click(testkit.action("discard"))
         t.click(rv_dialog("discard"))
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         assert t.s.app.windows[0].profile.dbname == "dbx_rv_b" && t.s.app.windows[0].conn is .Connected
         // The table read from the other database is gone.
         assert t.s.app.windows[0].tabs.is_empty()
@@ -113,7 +113,7 @@ test "[EDIT-08] R1 staged rows never follow the window to another database" {
         t.click_table("item")
         t.run_command("disconnect")
         testkit.exec("dbx_rv_b", "update shop.item set name = 'changed meanwhile' where id = 1")
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         assert t.shows("changed meanwhile")
         rv_drop("dbx_rv_a")
         rv_drop("dbx_rv_b")
@@ -200,18 +200,18 @@ test "[EDIT-04] R4 R16 nothing can be staged, discarded or closed while an apply
         rv_until(mut t, "dbx_rv_applying", rv_blocked("dbx_rv_applying"))
         let tab = t.active_tab()
         t.click(testkit.action("insert"))
-        t.click(testkit.action("duplicate"))
-        t.click(testkit.action("delete"))
+        t.more("duplicate")
+        t.more("delete")
         t.run_command("discard staged")
         t.edit_cell(1, 1, "late")
         t.run_command("import csv")
-        t.fill(testkit.in_body("dialog").child("path"), "$root/more.csv")
+        t.fill(testkit.sheet().child("path"), "$root/more.csv")
         t.click(rv_dialog("import"))
         t.click(rv_dialog("import"))
         assert t.shows("Wait for the changes being applied")
         t.click(rv_dialog("close"))
         assert rv_staged(t) == 1
-        t.click(rv_tab(t, "x$tab"))
+        t.click(rv_tab(t, "tab$tab").child("x"))
         assert !t.shows("Discard them and close") && t.active_tab() == tab
         t.hold = false
         let _ = other.run("rollback")
@@ -354,7 +354,7 @@ test "[SQL-07] R8 a NUL byte is refused rather than cutting the SQL or a value s
         defer t.close()
         rv_open(mut t, "dbx_rv_nul")
         t.run_command("import csv")
-        t.fill(testkit.in_body("dialog").child("path"), "$root/nul.csv")
+        t.fill(testkit.sheet().child("path"), "$root/nul.csv")
         t.click(rv_dialog("import"))
         t.click(rv_dialog("import"))
         t.cmd('s')
@@ -421,11 +421,10 @@ test "[IO-05] R10 restoring into production takes a second press" {
         std.sys.write_text("$root/in.sql", "delete from shop.item;\n")?
         let t = testkit.start(root)
         defer t.close()
-        t.click(testkit.form("env"))
-        t.click(testkit.form("env"))
+        t.choose("env", "prod")
         t.connect("dbx_rv_restore")
         t.run_command("restore a dump")
-        t.fill(testkit.in_body("dialog").child("path"), "$root/in.sql")
+        t.fill(testkit.sheet().child("path"), "$root/in.sql")
         t.click(rv_dialog("run"))
         assert t.shows("PRODUCTION database") && !t.shows("Finished")
         assert rv_value("dbx_rv_restore", "select count(*) from shop.item") == "650"
@@ -539,7 +538,7 @@ test "[EDIT-04] R15 losing the connection during commit is reported as unknown" 
         assert t.shows("UNKNOWN whether the changes were saved") && !t.shows("Not saved") && rv_staged(t) == 1
 
         // The same when the window drops its connections with the commit on its way.
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         t.hold = true
         t.cmd('s')
         t.cmd('s')
@@ -571,7 +570,7 @@ test "[SQL-06] R17 disconnecting or closing the window stops the running stateme
         t.run_command("disconnect")
         rv_until(mut t, "dbx_rv_close", gone)
         t.hold = false
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         t.click(app.editor_focus_id(t.active_tab()))
         t.hold = true
         t.key(.Enter, ui.Mods { cmd: true })
@@ -595,7 +594,7 @@ test "[IO-05] R18 a path starting with ~/ means the home folder for dump and res
         t.host.home = root.clone()
         t.connect("dbx_rv_home")
         t.run_command("pg_dump")
-        t.fill(testkit.in_body("dialog").child("path"), "~/out.sql")
+        t.fill(testkit.sheet().child("path"), "~/out.sql")
         assert t.shows("--file=\"$$HOME\"/out.sql")
         t.click(rv_dialog("run"))
         assert t.shows("Finished") && rv_read("$root/out.sql").contains("CREATE TABLE shop.item")
@@ -611,7 +610,7 @@ test "[IO-05] R18 a path starting with ~/ means the home folder for dump and res
         t.paint()
         t.connect("dbx_rv_home2")
         t.run_command("restore a dump")
-        t.fill(testkit.in_body("dialog").child("path"), "~/out.sql")
+        t.fill(testkit.sheet().child("path"), "~/out.sql")
         t.click(rv_dialog("run"))
         assert t.shows("Finished") && rv_value("dbx_rv_home2", "select count(*) from shop.item") == "650"
         rv_drop("dbx_rv_home")
@@ -629,8 +628,8 @@ test "[IO-03] R19 export says when a result was cut off and asks before overwrit
         let t = testkit.start(root)
         defer t.close()
         rv_open(mut t, "dbx_rv_export")
-        t.click(testkit.action("export"))
-        t.fill(testkit.in_body("dialog").child("path"), "$root/out.csv")
+        t.export()
+        t.fill(testkit.sheet().child("path"), "$root/out.csv")
         t.click(rv_dialog("csv"))
         assert t.shows("The file exists") && rv_read("$root/out.csv") == "precious"
         t.click(rv_dialog("csv"))
@@ -648,7 +647,7 @@ test "[IO-03] R19 export says when a result was cut off and asks before overwrit
         t.key(.Enter, ui.Mods { cmd: true })
         t.run_command("export to file")
         assert t.shows("Export only the first 1000 rows")
-        t.fill(testkit.in_body("dialog").child("path"), "$root/query.csv")
+        t.fill(testkit.sheet().child("path"), "$root/query.csv")
         t.click(rv_dialog("csv"))
         assert t.shows("only the first 1000 rows: the result was cut off")
         // A table export has no limit of its own.
@@ -695,7 +694,7 @@ test "[CONN-07] R22 a connection that fails at once says why at once" {
         defer t.close()
         t.fill(testkit.form("port"), "54329")
         t.fill(testkit.form("host"), testkit.HOST)
-        t.fill(testkit.form("sslmode"), "bogus")
+        t.s.app.windows[0].form.sslmode = "bogus"
         let started = std.perf.now_ns()
         t.click(testkit.form("actions").child("connect"))
         assert t.shows("invalid sslmode value")
@@ -795,7 +794,7 @@ test "[WIN-01] R26 closing a tab left of the active one keeps the same tab in fr
         let kept = t.active_tab()
         assert t.s.app.windows[0].tabs[t.s.app.windows[0].active].title == "c.sql"
         let first = t.s.app.windows[0].tabs[0].id
-        t.click(rv_tab(t, "x$first"))
+        t.click(rv_tab(t, "tab$first").child("x"))
         assert t.active_tab() == kept
         rv_act(mut t, .ScratchDeleted { file: "b.sql" })
         t.pump()
@@ -843,7 +842,7 @@ test "[IO-05] R28 a database name with = in it is not read as a connection strin
         defer t.close()
         t.connect(name)
         t.run_command("pg_dump")
-        t.fill(testkit.in_body("dialog").child("path"), "$root/eq.sql")
+        t.fill(testkit.sheet().child("path"), "$root/eq.sql")
         t.click(rv_dialog("run"))
         assert t.shows("Finished") && rv_read("$root/eq.sql").contains("PostgreSQL database dump")
         testkit.exec("postgres", "drop database \"$name\" with (force)")
@@ -905,7 +904,7 @@ test "[EDIT-01] a table dropped or re-keyed while disconnected keeps staged rows
         t.edit_cell(0, 1, "staged")
         t.run_command("disconnect")
         testkit.exec("dbx_rv_rekey", "drop table shop.item; create table shop.item(id int, name text); insert into shop.item values (1, 'new table')")
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         assert t.shows("dropped or its key changed")
         t.cmd('s')
         t.cmd('s')
@@ -1007,7 +1006,7 @@ test "[IO-03] R31 R35 an export runs again only the single statement that made t
         rv_act(mut t, .RunAll)
         let _ = rv_hold(mut t)
         t.run_command("disconnect")
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         rv_export(mut t, "$root/a.csv")
         let a = rv_read("$root/a.csv")
         assert a.contains("first") && !a.contains("second") && a.lines().len() == 1501

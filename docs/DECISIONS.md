@@ -28,3 +28,6 @@
 | 24 | 2026-12-29 | Deleting a bullet from a masked secret clears it | Which character went cannot be told, and a wrong guess is invisible | `ui` adds a secure field |
 | 25 | 2026-12-29 | The grid's selection and open editor are bound to row identity (key and table, or a new row's own number) and column name, not to places; when the exact rows are gone, or others are among them, nothing is selected | A place reused after an undo, a delete or a reload deleted and edited other rows | rows without a key become editable |
 | 26 | 2026-12-29 | Pasting rows takes only the columns that were copied and visible, NULL included, and names what it leaves out; rows that would be defaults alone are refused | Hidden values and empty rows were inserted unseen | |
+| 27 | 2026-12-29 | Colours, sizes and icons come from `pkg/theme` alone; icons are Lucide paths turned into strokes by `scripts/icons.py`, not SF Symbols | One look on every platform, testable headless; ISC licence is beside them | a native look is wanted |
+| 28 | 2026-12-29 | Fonts are the system's; none is bundled | `ui` has no clean way to ship one | it gets one |
+| 29 | 2026-12-29 | The binary, folders, Keychain service and `application_name` are Vein; the package stays `dbx`. Old folders and Keychain items move on first use, never over new ones | Nobody loses saved connections or queries | |

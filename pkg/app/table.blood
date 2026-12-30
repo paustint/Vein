@@ -139,6 +139,8 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
     }
     t.data.numeric = move numeric
     t.data.required = move required
+    t.data.keys = []
+    if t.meta is .Some(m) { t.data.keys = [m.key.contains(name) for name in t.data.columns] }
     t.data.rows = move rows
     t.data.cell_marks = move cell_marks
     t.data.row_marks = move row_marks

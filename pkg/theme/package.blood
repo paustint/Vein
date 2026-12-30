@@ -1,0 +1,6 @@
+/// Colours, type, sizes and icons: every look in the app comes from here.
+Package {
+    name: "theme"
+    version: "0.1.0"
+    deps: [Dep { name: "ui", allow_ffi: true }]
+}

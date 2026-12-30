@@ -70,7 +70,11 @@ priv fn clash(s: app.App, editing: str, p: model.Profile) -> str {
 }
 
 pub fn save_profile(mut s: app.App, i: u64) {
-    let port = std.num.parse_u64(s.windows[i].form.port.trim()) catch { _ => 5432 }
+    let port = std.num.parse_u64(s.windows[i].form.port.trim()) catch { _ => 0 }
+    if port == 0 || port > 65535 {
+        s.windows[i].form.error = "Not saved: the port must be a number from 1 to 65535"
+        return
+    }
     let p = app.form_profile(s.windows[i].form, port)
     let refusal = app.sslmode_refusal(p.sslmode)
     if refusal.is_empty() { refusal = clash(s, s.windows[i].form.editing, p) }
@@ -157,4 +161,61 @@ pub fn listed_profiles(s: app.App, i: u64) -> Vec<u64> {
         }
     }
     out
+}
+
+/// Tries the form's settings on a connection of their own (CONN-08): whatever
+/// the window is connected to is left alone.
+pub fn test_connection(mut x: app.Ctx, mut w: app.Win) {
+    let port = std.num.parse_u64(w.form.port.trim()) catch { _ => 0 }
+    if port == 0 || port > 65535 || w.form.host.trim().is_empty() {
+        w.form.error = if w.form.host.trim().is_empty() { "Enter a host" } else { "Port must be a number from 1 to 65535" }
+        return
+    }
+    let p = app.form_profile(w.form, port)
+    if p.conninfo(w.form.password).is_empty() {
+        w.form.error = "A setting contains a NUL byte"
+        return
+    }
+    end_trial(mut x, mut w)
+    w.form.error = ""
+    w.conn_error = ""
+    w.trial.run += 1
+    w.trial.running = true
+    w.trial.ok = false
+    w.trial.message = "Testing…"
+    if p.ssh.is_empty() {
+        x.outbox.push(app.Effect.Db { command: dbcore.Command.Connect { key: w.trial_key(), conninfo: p.conninfo(w.form.password), label: "test" } })
+        return
+    }
+    w.trial.tunnel = x.new_job()
+    x.outbox.push(app.Effect.OpenTunnel { win: w.id, tunnel: w.trial.tunnel, ssh: p.ssh.clone(), host: p.host.clone(), port: p.port })
+    w.trial.password = w.form.password.clone()
+    w.trial.profile = move p
+}
+
+/// The trial's own tunnel is up.
+pub fn trial_tunnel(mut x: app.Ctx, w: app.Win, port: u64) {
+    x.outbox.push(app.Effect.Db { command: dbcore.Command.Connect { key: w.trial_key(), conninfo: w.trial.profile.conninfo(w.trial.password, port), label: "test" } })
+}
+
+/// Lets go of a trial, answered or not.
+priv fn end_trial(mut x: app.Ctx, mut w: app.Win) {
+    if !w.trial.running { return }
+    x.outbox.push(app.Effect.Db { command: dbcore.Command.Disconnect { key: w.trial_key() } })
+    if w.trial.tunnel != 0 { x.outbox.push(app.Effect.CloseTunnel { tunnel: w.trial.tunnel }) }
+    w.trial.tunnel = 0
+    w.trial.password = ""
+    w.trial.running = false
+}
+
+pub fn trial_done(mut x: app.Ctx, mut w: app.Win, ok: bool, message: str) {
+    if !w.trial.running { return }
+    end_trial(mut x, mut w)
+    w.trial.ok = ok
+    w.trial.message = message.clone()
+}
+
+pub fn stop_trial(mut x: app.Ctx, mut w: app.Win) {
+    end_trial(mut x, mut w)
+    w.trial.message = ""
 }

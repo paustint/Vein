@@ -2,5 +2,5 @@
 Package {
     name: "editor"
     version: "0.1.0"
-    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.doc" }]
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "theme", allow_ffi: true }, Dep { name: "ui.doc" }]
 }

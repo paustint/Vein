@@ -35,10 +35,10 @@ test "[SAFE-01] a read-only connection refuses writes and says why editing is of
         defer t.close()
         t.click(testkit.form("readonly"))
         sf_open(mut t, "dbx_sf_ro")
-        assert t.shows("Read-only: this connection is read-only") && t.shows("Read-only connection")
+        assert t.shows("Read-only: this connection is read-only") && t.shows("READ-ONLY")
         t.edit_cell(0, 1, "nope")
         t.click(testkit.action("insert"))
-        t.click(testkit.action("delete"))
+        t.more("delete")
         assert t.s.app.windows[0].tabs[0].table.staged.is_empty()
         t.cmd('t')
         t.type_text("delete from shop.item where id = 1")
@@ -61,10 +61,9 @@ test "[SAFE-02] production is marked and changes wait for Commit" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.click(testkit.form("env"))
-        t.click(testkit.form("env"))
+        t.choose("env", "prod")
         sf_open(mut t, "dbx_sf_prod")
-        assert t.shows("PRODUCTION connection") && t.shows("Manual commit") && t.shows("TX: idle")
+        assert t.shows("PRODUCTION") && t.shows("Manual commit") && t.shows("Idle")
         assert app.window_title(t.s.app.windows[0]).starts_with("PRODUCTION: ")
         t.edit_cell(0, 1, "held back")
         t.cmd('s')
@@ -78,11 +77,11 @@ test "[SAFE-02] production is marked and changes wait for Commit" {
         t.type_text("update shop.item set price = 0 where id = 2")
         t.key(.Enter, ui.Mods { cmd: true })
         assert t.shows("writes to a PRODUCTION database")
-        t.click(testkit.in_body("dialog").child("actions").child("confirm"))
+        t.click(testkit.sheet().child("actions").child("confirm"))
         assert t.shows("IN TRANSACTION")
         assert sf_value("dbx_sf_prod", "select price from shop.item where id = 2") == "2"
         t.click(testkit.status("rollback"))
-        assert t.shows("TX: idle")
+        assert t.shows("Idle")
         assert sf_value("dbx_sf_prod", "select price from shop.item where id = 2") == "2"
         sf_drop("dbx_sf_prod")
     }
@@ -105,7 +104,7 @@ test "[EDIT-07] the open transaction shows its age" {
         assert t.shows("IN TRANSACTION 3m 12s")
         t.click(testkit.status("rollback"))
         t.wait(1000)
-        assert !t.shows("IN TRANSACTION") && t.shows("TX: idle")
+        assert !t.shows("IN TRANSACTION") && t.shows("Idle")
         sf_drop("dbx_sf_age")
     }
 }
@@ -138,7 +137,7 @@ test "[EDIT-06] staged changes survive paging, sorting and filtering, then apply
         sf_open(mut t, "dbx_sf_staged")
         t.edit_cell(0, 1, "first")
         t.click(testkit.action("next"))
-        assert !t.shows("first") && t.shows("Apply 1… (cmd-S)")
+        assert !t.shows("first") && t.shows("1 change")
         t.edit_cell(0, 1, "second page")
         t.click(testkit.action("prev"))
         assert t.shows("first")
@@ -148,7 +147,7 @@ test "[EDIT-06] staged changes survive paging, sorting and filtering, then apply
         t.cmd('e')
         t.type_text("id < 400")
         t.key(.Enter)
-        assert t.shows("Apply 2… (cmd-S)")
+        assert t.shows("2 changes")
         t.run_command("clear filters")
         t.run_command("clear sort")
         assert t.shows("first")
@@ -170,7 +169,7 @@ test "[EDIT-08] closing a window or quitting with unsaved work asks first" {
         t.edit_cell(0, 1, "unsaved")
         t.close_window()
         assert t.shows("Close this window and lose this work?") && t.shows("shop.item: 1 staged changes")
-        t.click(testkit.in_body("dialog").child("actions").child("close"))
+        t.click(testkit.sheet().child("actions").child("close"))
         assert t.s.app.windows.len() == 1 && t.shows("unsaved")
         t.run_command("begin transaction")
         t.run_command("quit")
@@ -178,7 +177,7 @@ test "[EDIT-08] closing a window or quitting with unsaved work asks first" {
         t.key(.Escape)
         assert t.s.app.windows[0].conn is .Connected && !t.shows("lose this work")
         t.run_command("quit")
-        t.click(testkit.in_body("dialog").child("actions").child("discard"))
+        t.click(testkit.sheet().child("actions").child("discard"))
         assert t.s.app.windows[0].conn is .Disconnected
         sf_drop("dbx_sf_close")
     }
@@ -196,11 +195,11 @@ test "[SQL-06] a running query can be cancelled" {
         t.type_text("select pg_sleep(30)")
         t.hold = true
         t.key(.Enter, ui.Mods { cmd: true })
-        assert t.shows("Running…") && t.shows("Cancel (cmd-.)")
+        assert t.shows("Running…") && t.shows("Stop  ⌘.")
         t.hold = false
         let started = std.perf.now_ns()
         t.cmd('.')
-        assert t.shows("ERROR [57014]") && !t.shows("Cancel (cmd-.)")
+        assert t.shows("ERROR [57014]") && !t.shows("Stop  ⌘.")
         assert std.perf.now_ns() - started < 10000000000
         sf_drop("dbx_sf_cancel")
     }

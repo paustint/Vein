@@ -21,7 +21,7 @@ Not ticked on purpose: CONN-03 (real Keychain untried), PERF-06 (memory, see STA
 - [ ] pq wrapper: async connect (incl. failures), params, multi-result, cancel, lazy cell access
 - [ ] testkit: scene driver, effect runner, `--script` replay, state/screen/log dump
 - [x] LOG-01 (built in from the start)
-- [x] CONN-07
+- [x] CONN-07  - [x] CONN-08
 
 ## M2 Connect and browse
 - [x] CONN-01  - [x] CONN-02  - [ ] CONN-03  - [x] CONN-04

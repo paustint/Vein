@@ -79,3 +79,11 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `Runner.send` drops a message for a window that is not open yet; `dbx.deliver` gives it to the app instead.
 - `ui.doc` keeps a limited undo history: `apply(.Undo)` may give `None` before the app's own list is empty.
 - `write` of a new file follows the umask; pass a mode to `open_mode_os(.., CreateNew, mode)` for anything private.
+- A text node (`text`, `text_box`, `spacer_styled`) paints no `bg` and no border from its style. Fill with `v.rect`, a styled row around it, or `paint_rect` on its container, which must come before the container's first child. The grid's selection and staged colours were invisible for this reason until a test counted `t.w.slab.v.decl.paints`.
+- `opacity: 0.0` takes a node out of clicks and Tab; `look.reveal` uses 0.0005.
+- A list hanging from a control is clipped by any ancestor with `clip_children`.
+- `ui.Font` has no italic. `text_box` does not centre a smaller font vertically: pad the top.
+- An `if`/`match` with float literals inside arithmetic or a tuple needs its type written.
+- `priv` names are unique per package, not per file.
+- Sums of `f32` widths in a different order differ in the last digits: compare edges with half a point of slack.
+- A headless render ends by closing its window; an app that asks "lose this work?" then never ends (`main` answers it when `VEIN_SHOW` is set).

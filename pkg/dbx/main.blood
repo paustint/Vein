@@ -1,26 +1,55 @@
 namespace dbx
 
-priv const KEYCHAIN: str = "dbx"
+priv const KEYCHAIN: str = "Vein"
+/// What the Keychain items and folders were called before the app was named Vein.
+priv const OLD_NAME: str = "dbx"
 
-/// Where settings and scratch files live. `DBX_HOME` puts both under one folder.
-priv fn folders() -> (str, str) needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("DBX_HOME") is .Some(base) { return ("$base/config", "$base/scratch") }
+/// A `VEIN_` setting from the environment, or its older `DBX_` spelling.
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("VEIN_$name") is .Some(x) { return .Some(x.clone()) }
+    std.sys.Env.var_non_empty("DBX_$name")
+}
+
+/// Where settings and scratch files live, moved there from their older names.
+/// `VEIN_HOME` puts both under one folder.
+priv fn folders() -> (str, str) needs { std.sys.Env, std.sys.Fs } {
+    if setting("HOME") is .Some(base) { return ("$base/config", "$base/scratch") }
     let home = std.sys.Env.var_non_empty("HOME") ?? "."
     if std.os.target() is .MacOs {
-        ("$home/Library/Application Support/dbx", "$home/Documents/dbx")
+        (host.adopt("$home/Library/Application Support/$OLD_NAME", "$home/Library/Application Support/Vein"), host.adopt("$home/Documents/$OLD_NAME", "$home/Documents/Vein"))
     } else {
-        ("$home/.config/dbx", "$home/dbx")
+        (host.adopt("$home/.config/$OLD_NAME", "$home/.config/vein"), host.adopt("$home/$OLD_NAME", "$home/vein"))
     }
 }
 
 priv fn draw(win: u64, s: app.App, mut v: ui.View<app.Msg>) { app.draw(win, s, mut v) }
 
-/// The saved password, empty when there is none. `None` when there may be one that
-/// the keychain would not give.
-priv fn password_of(account: str) -> Option<str> needs { ui.desktop.CredentialHost } {
-    match try ui.desktop.CredentialHost.get(dbx.KEYCHAIN, account) {
+/// The password kept under `service`, empty when there is none. `None` when there
+/// may be one that the keychain would not give.
+priv fn kept(service: str, account: str) -> Option<str> needs { ui.desktop.CredentialHost } {
+    match try ui.desktop.CredentialHost.get(service, account) {
         .Ok(bytes) => match try std.text.from_utf8(bytes.clone()) { .Ok(s) => .Some(s), .Err(_) => .None }
         .Err(e) => if e is .NotFound || e is .Unsupported || e is .InvalidKey { .Some("") } else { .None }
+    }
+}
+
+/// A saved password, as `kept`. One under the app's older name moves to the new one.
+priv fn password_of(account: str) -> Option<str> needs { ui.desktop.CredentialHost } {
+    let .Some(password) = kept(dbx.KEYCHAIN, account) else { return .None }
+    if !password.is_empty() { return .Some(password.clone()) }
+    let .Some(older) = kept(dbx.OLD_NAME, account) else { return .None }
+    if !older.is_empty() {
+        let moved = try ui.desktop.CredentialHost.set(dbx.KEYCHAIN, account, std.bytes.of_str(older).view_of())
+        if moved is .Ok(_) { let _ = try ui.desktop.CredentialHost.delete(dbx.OLD_NAME, account) }
+    }
+    .Some(older.clone())
+}
+
+/// What asking for a saved password comes to.
+priv fn loaded(win: u64, account: str) -> app.Msg needs { ui.desktop.CredentialHost } {
+    match password_of(account) {
+        .Some(password) => app.Msg { win, act: .PasswordLoaded { account: account.clone(), password: password.clone() } }
+        .None => app.Msg { win, act: .Status { text: "The keychain did not give the saved password: enter it" } }
     }
 }
 
@@ -28,25 +57,30 @@ priv fn password_of(account: str) -> Option<str> needs { ui.desktop.CredentialHo
 priv fn save_password(account: str, password: str, replaces: str) -> bool needs { ui.desktop.CredentialHost } {
     let saved = try ui.desktop.CredentialHost.set(dbx.KEYCHAIN, account, std.bytes.of_str(password).view_of())
     if saved is .Err(_) { return false }
-    if !replaces.is_empty() { let _ = try ui.desktop.CredentialHost.delete(dbx.KEYCHAIN, replaces) }
+    if !replaces.is_empty() { forget_password(replaces) }
     true
+}
+
+priv fn forget_password(account: str) needs { ui.desktop.CredentialHost } {
+    let _ = try ui.desktop.CredentialHost.delete(dbx.KEYCHAIN, account)
+    let _ = try ui.desktop.CredentialHost.delete(dbx.OLD_NAME, account)
 }
 
 /// What a run begins with.
 priv enum Launch {
     Restore
-    /// `DBX_URL`, for screenshots and manual testing: connect straight away.
+    /// `VEIN_URL`, for screenshots and manual testing: connect straight away.
     Demo { profile: model.Profile, password: str }
     Refuse { message: str }
 }
 
-/// A `DBX_URL` that cannot be read must not pass for a run with nothing open, which
+/// A `VEIN_URL` that cannot be read must not pass for a run with nothing open, which
 /// would be saved over the last session. It may hold a password: it is not repeated.
 priv fn launch(url: Option<str>) -> Launch {
     let .Some(text) = url else { return .Restore }
     match model.profile_from_url(text) {
         .Some(pair) => .Demo { profile: pair.0.duplicate(), password: pair.1.clone() }
-        .None => .Refuse { message: "DBX_URL is not a postgres:// URL: nothing was opened" }
+        .None => .Refuse { message: "VEIN_URL is not a postgres:// URL: nothing was opened" }
     }
 }
 
@@ -90,7 +124,7 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
     let h = host.open(dirs.0, dirs.1)
     defer h.shutdown()
     let s = app.App.new(h.load_profiles(), h.load_prefs())
-    match launch(std.sys.Env.var_non_empty("DBX_URL")) {
+    match launch(setting("URL")) {
         // Bring back the windows and tabs of the last run, before any window exists.
         .Restore => {
             s.start(h.load_session())
@@ -106,6 +140,7 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
             return 2
         }
     }
+    let showing = setting("SHOW").is_some()
     let r = ui.app.Runner.open<u64, app.Msg>()
     defer r.close()
     loop {
@@ -133,10 +168,12 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
             // The last update's effects: the final scratch and session saves.
             for p in h.drain(mut s) {
                 if p is .SavePassword { account, password, replaces, .. } { let _ = save_password(account, password, replaces) }
-                if p is .DeletePassword { account } { let _ = try ui.desktop.CredentialHost.delete(dbx.KEYCHAIN, account) }
+                if p is .DeletePassword { account } { forget_password(account) }
             }
             break
         }
+        // A screenshot ends by closing the window, staged changes and all.
+        if showing && !s.windows.is_empty() && s.windows[0].dialog is .Leave { .. } { apply(mut s, .DiscardAndClose) }
         perform(mut h, mut s, mut r)
     }
     0
@@ -170,12 +207,13 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
                     if !save_password(account, password, replaces) { msgs.push(app.Msg { win, act: .Status { text: app.PASSWORD_REFUSED } }) }
                 }
                 .LoadPassword { win, account } => {
-                    match password_of(account) {
-                        .Some(password) => msgs.push(app.Msg { win, act: .PasswordLoaded { account: account.clone(), password: password.clone() } })
-                        .None => msgs.push(app.Msg { win, act: .Status { text: "The keychain did not give the saved password: enter it" } })
-                    }
+                    msgs.push(loaded(win, account))
                 }
-                .DeletePassword { account } => { let _ = try ui.desktop.CredentialHost.delete(dbx.KEYCHAIN, account) }
+                .DeletePassword { account } => forget_password(account)
+                .RestorePassword { win, account, connect } => {
+                    let found = password_of(account)
+                    msgs.push(app.Msg { win, act: .PasswordRestored { account: account.clone(), password: found.clone() ?? "", connect, denied: found is .None } })
+                }
                 .SetCursor { win, shape } => {
                     let _ = r.with_window(win, { mut sh => { let _ = sh.set_cursor(shape) } })
                 }
@@ -217,6 +255,7 @@ priv fn restore_now(mut h: host.Host, mut s: app.App) needs { pq.Libpq, ui.deskt
                 let found = password_of(account)
                 msgs.push(app.Msg { win, act: .PasswordRestored { account: account.clone(), password: found.clone() ?? "", connect, denied: found is .None } })
             }
+            if p is .LoadPassword { win, account } { msgs.push(loaded(win, account)) }
         }
         for m in move msgs {
             let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
@@ -241,16 +280,17 @@ priv fn settle(mut h: host.Host, mut s: app.App) needs { pq.Libpq, std.sys.Fs, s
     }
 }
 
-/// For screenshots and manual testing: connect to `DBX_URL`, then open `DBX_TABLE`
-/// (`schema.table`) and a query tab running `DBX_SQL`. `DBX_PALETTE` leaves the
-/// command palette open with that text in it.
+/// For screenshots and manual testing: connect to `VEIN_URL`, then open `VEIN_TABLE`
+/// (`schema.table`) and a query tab running `VEIN_SQL`. `VEIN_PALETTE` leaves the
+/// command palette open with that text in it, and `VEIN_SHOW` one of the dialogs
+/// or menus.
 priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let form = app.form_of(profile)
     form.password = password.clone()
     s.windows[0].form = move form
     apply(mut s, .Connect)
     settle(mut h, mut s)
-    if std.sys.Env.var_non_empty("DBX_TABLE") is .Some(name) {
+    if setting("TABLE") is .Some(name) {
         apply(mut s, .SearchText { text: name.clone() })
         settle(mut h, mut s)
         if !s.windows[0].sidebar.matches.is_empty() {
@@ -264,16 +304,36 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
             settle(mut h, mut s)
         }
     }
-    if std.sys.Env.var_non_empty("DBX_SQL") is .Some(sql) {
+    if setting("SQL") is .Some(sql) {
         apply(mut s, .NewQueryTab)
         let tab = s.windows[0].tabs[s.windows[0].active].id
         apply(mut s, .Editor { tab, msg: editor.Msg { act: .Insert { text: sql.clone() } } })
         apply(mut s, .RunStatement)
         settle(mut h, mut s)
     }
-    if std.sys.Env.var_non_empty("DBX_PALETTE") is .Some(text) {
+    if setting("PALETTE") is .Some(text) {
         apply(mut s, .OpenPalette)
         apply(mut s, .PaletteText { text: text.clone() })
         settle(mut h, mut s)
     }
+    let .Some(what) = setting("SHOW") else { return }
+    if what == "review" || what == "pending" {
+        // A changed cell and a new row.
+        let tab = s.windows[0].tabs[s.windows[0].active].id
+        apply(mut s, .InsertRow)
+        apply(mut s, .Grid { tab, msg: .Key { key: .Home, shift: false, cmd: true, w: 1000.0, h: 600.0 } })
+        let keys: Vec<ui.KeyIn> = [.Down, .Right, .Enter]
+        for key in keys { apply(mut s, .Grid { tab, msg: .Key { key, shift: false, cmd: false, w: 1000.0, h: 600.0 } }) }
+        apply(mut s, .Grid { tab, msg: .Draft { text: "Edited here" } })
+        apply(mut s, .Grid { tab, msg: .CommitEdit { advance: false } })
+        if what == "review" { apply(mut s, .Review) }
+    }
+    if what == "columns" { apply(mut s, .ColumnsDialog) }
+    if what == "more" { apply(mut s, .Menu { menu: .More }) }
+    if what == "connection" { apply(mut s, .Menu { menu: .Connection }) }
+    if what == "filter" { apply(mut s, .FocusFilter) }
+    if what == "structure" { apply(mut s, .ShowStructure { on: true }) }
+    if what == "record" { apply(mut s, .ToggleRecord) }
+    if what == "log" { apply(mut s, .ToggleLog) }
+    settle(mut h, mut s)
 }

@@ -52,7 +52,7 @@ pub struct ProfileFile {
 
 pub const ENVIRONMENTS: str = "dev staging prod"
 
-pub const COLOURS: str = "red orange yellow green blue purple"
+pub const COLOURS: str = "red orange yellow green teal purple"
 
 /// The colour after `colour` in the list, ending back at none.
 pub fn next_colour(colour: str) -> str {
@@ -97,7 +97,7 @@ pub fn Profile.account(p: model.Profile) -> str {
 pub fn Profile.params(p: model.Profile, password: str, tunnel: u64 = 0) -> sqltext.ConnParams {
     let params: Vec<sqltext.ConnParam> = [
         sqltext.ConnParam { key: "sslmode", value: p.sslmode.clone() }
-        sqltext.ConnParam { key: "application_name", value: "dbx" }
+        sqltext.ConnParam { key: "application_name", value: "vein" }
         // Text is UTF-8 here, whatever the database stores.
         sqltext.ConnParam { key: "client_encoding", value: "UTF8" }
     ]

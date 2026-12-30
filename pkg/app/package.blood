@@ -4,6 +4,7 @@ Package {
     deps: [
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.doc" }
+        Dep { name: "theme", allow_ffi: true }
         Dep { name: "dbcore" }
         Dep { name: "model" }
         Dep { name: "sqltext" }

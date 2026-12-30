@@ -8,7 +8,7 @@ pub struct SchemaRow {
     pub hidden: bool
 }
 
-pub fn schema_field_id() -> ui.Id { ui.key("win").child("all").child("page").child("cols").child("side").child("filter") }
+pub fn schema_field_id() -> ui.Id { ui.key("win").child("all").child("page").child("cols").child("side").child("schemas").child("filter") }
 
 /// The schemas the sidebar lists, in order: pinned first, each group by name.
 pub fn listed_schemas(s: app.App, i: u64) -> Vec<app.SchemaRow> {

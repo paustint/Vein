@@ -1,0 +1,274 @@
+/// Styles and the small controls every screen is made of. Colours and sizes come
+/// from `theme`; nothing else in the app names a colour.
+namespace app
+
+/// Height of a row in the sidebar and in lists.
+pub const LINE_H: f32 = 26.0
+/// Height of a line of text that is only read.
+pub const TEXT_H: f32 = 22.0
+
+pub struct Look {
+    // Text.
+    pub text: ui.StyleId
+    pub soft: ui.StyleId
+    pub note: ui.StyleId
+    pub label: ui.StyleId
+    pub section: ui.StyleId
+    pub title: ui.StyleId
+    pub heading: ui.StyleId
+    pub code: ui.StyleId
+    pub bad: ui.StyleId
+    pub good: ui.StyleId
+    pub caution: ui.StyleId
+    // Controls: a row of a list, the same in a quieter ink, the chosen one.
+    pub item: ui.StyleId
+    pub dim: ui.StyleId
+    pub on: ui.StyleId
+    /// Something pressed or picked that opens, such as a dropdown.
+    pub pick: ui.StyleId
+    pub outline: ui.StyleId
+    pub primary: ui.StyleId
+    pub danger: ui.StyleId
+    pub ghost: ui.StyleId
+    /// A ghost whose text lines up with the fields above it.
+    pub flush: ui.StyleId
+    pub reveal: ui.StyleId
+    pub field: ui.StyleId
+    // Surfaces.
+    pub page: ui.StyleId
+    pub side: ui.StyleId
+    /// The same without clipping, so that a list can hang out of it.
+    pub strip: ui.StyleId
+    pub chrome: ui.StyleId
+    pub raised: ui.StyleId
+    pub card: ui.StyleId
+    pub rule: ui.StyleId
+    pub notice: ui.StyleId
+    pub alarm: ui.StyleId
+    pub popup: ui.StyleId
+}
+
+priv fn ink(c: u32) -> Option<ui.Color> { .Some(theme.rgb(c)) }
+
+priv fn lettering(c: u32, pt: f32 = 13.0, weight: u8 = 0) -> ui.Style {
+    ui.Style { color: ink(c), font: theme.font(pt, weight), clip_children: true }
+}
+
+/// Width of the ring that shows where the keyboard is. Its room is always kept.
+pub const RING_W: f32 = 1.5
+
+/// A control on nothing: it lights up under the pointer and is ringed under the
+/// keyboard. Both are paint only, so a hover never declares the window again.
+priv fn control(color: u32, hover: u32, x: f32 = 8.0) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(x, 0.0)
+        radius: theme.RADIUS
+        border_w: RING_W
+        border: .Some(ui.Color.clear())
+        hover_border: .Some(ui.Color.clear())
+        pressed_border: ink(theme.ACCENT)
+        bg: .Some(ui.Color.clear())
+        hover_bg: ink(theme.HOVER)
+        pressed_bg: ink(theme.HOVER)
+        color: ink(color)
+        hover_color: ink(hover)
+        pressed_color: ink(hover)
+        font: theme.font()
+        text_trim: .Cap
+        clip_children: true
+    }
+}
+
+priv fn filled(bg: u32, hover: u32, pressed: u32, edge: u32, color: u32) -> ui.Style {
+    ui.Style {
+        bg: ink(bg)
+        hover_bg: ink(hover)
+        pressed_bg: ink(pressed)
+        border: ink(edge)
+        hover_border: ink(edge)
+        pressed_border: ink(theme.ACCENT_TEXT)
+        border_w: 1.0
+        font: theme.font(13.0, 1)
+        text_align: .Some(.Center)
+        ..control(color, color, 12.0)
+    }
+}
+
+priv fn surface(bg: u32) -> ui.Style { ui.Style { bg: ink(bg), clip_children: true } }
+
+pub fn looks<Msg>(mut v: ui.View<Msg>) -> app.Look {
+    app.Look {
+        text: v.style(lettering(theme.TEXT))
+        soft: v.style(lettering(theme.SECONDARY))
+        note: v.style(lettering(theme.MUTED, 12.0))
+        label: v.style(lettering(theme.SECONDARY, 12.0, 1))
+        section: v.style(lettering(theme.MUTED, 11.0, 2))
+        title: v.style(lettering(theme.TEXT, 15.0, 2))
+        heading: v.style(lettering(theme.TEXT, 22.0, 2))
+        code: v.style(ui.Style { color: ink(theme.SECONDARY), font: theme.mono(12.0), clip_children: true })
+        bad: v.style(lettering(theme.ACCENT_TEXT, 12.0))
+        good: v.style(lettering(theme.SUCCESS, 12.0))
+        caution: v.style(lettering(theme.WARNING, 12.0))
+        item: v.style(control(theme.SECONDARY, theme.TEXT))
+        dim: v.style(control(theme.MUTED, theme.TEXT))
+        on: v.style(ui.Style { bg: ink(theme.SELECTION), hover_bg: ink(theme.SELECTION), pressed_bg: ink(theme.SELECTION), ..control(theme.TEXT, theme.TEXT) })
+        pick: v.style(ui.Style { bg: ink(theme.FIELD), hover_bg: ink(theme.RAISED), border: ink(theme.SEPARATOR), hover_border: ink(theme.HEADER_RULE), border_w: 1.0, ..control(theme.TEXT, theme.TEXT, 10.0) })
+        outline: v.style(filled(theme.RAISED, theme.HOVER, theme.SELECTION, theme.SEPARATOR, theme.TEXT))
+        primary: v.style(filled(theme.ACCENT, theme.ACCENT_HOVER, theme.ACCENT_PRESSED, theme.ACCENT, 0xffffff))
+        danger: v.style(filled(theme.ACCENT_SURFACE, theme.ACCENT_PRESSED, theme.ACCENT_PRESSED, theme.ACCENT_PRESSED, theme.ACCENT_TEXT))
+        ghost: v.style(control(theme.SECONDARY, theme.TEXT, 6.0))
+        flush: v.style(ui.Style { hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), clip_children: false, ..control(theme.SECONDARY, theme.TEXT, 0.0) })
+        // Seen while the pointer is on the row around it, or the keyboard on it.
+        // Not quite clear before that: what is fully clear takes no click and no Tab.
+        reveal: v.style(ui.Style { opacity: 0.0005, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true, hover_bg: ink(theme.SEPARATOR), ..control(theme.MUTED, theme.TEXT, 4.0) })
+        field: v.style(ui.Style {
+            pad: ui.Insets.xy(10.0, 0.0)
+            radius: theme.RADIUS
+            border_w: 1.0
+            bg: ink(theme.FIELD)
+            hover_bg: ink(theme.FIELD)
+            pressed_bg: ink(theme.FIELD)
+            border: ink(theme.SEPARATOR)
+            hover_border: ink(theme.HEADER_RULE)
+            pressed_border: ink(theme.ACCENT)
+            color: .None
+            caret_ink: ink(theme.ACCENT_TEXT)
+            font: theme.font()
+            clip_children: true
+        })
+        page: v.style(surface(theme.CANVAS))
+        side: v.style(surface(theme.SIDEBAR))
+        strip: v.style(ui.Style { bg: ink(theme.SIDEBAR) })
+        chrome: v.style(surface(theme.CHROME))
+        raised: v.style(ui.Style { radius: theme.RADIUS, ..surface(theme.RAISED) })
+        card: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: ink(theme.SEPARATOR), ..surface(theme.CHROME) })
+        rule: v.style(surface(theme.SEPARATOR))
+        notice: v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0), ..surface(theme.WARNING_SURFACE) })
+        alarm: v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0), ..surface(theme.ACCENT_SURFACE) })
+        popup: v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            bg: ink(theme.RAISED)
+            radius: 8.0
+            border_w: 1.0
+            border: ink(theme.HEADER_RULE)
+            shadow_blur: 24.0
+            shadow_dy: 8.0
+            shadow_alpha: 0.5
+            pad: ui.Insets.all(5.0)
+            clip_children: true
+        })
+    }
+}
+
+/// A button as wide as its label.
+pub fn button(mut v: ui.View<app.Act>, key: str, label: str, style: ui.StyleId, move act: app.Act) {
+    v.button_box(key, label, .Hug, .Fixed(theme.CONTROL_H), style, move act)
+}
+
+/// A row of a list, as wide as the list.
+pub fn wide(mut v: ui.View<app.Act>, key: str, label: str, style: ui.StyleId, move act: app.Act) {
+    v.button_box(key, label, .Fill, .Fixed(app.LINE_H), style, move act)
+}
+
+/// A button with an icon before its label.
+pub fn labelled(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, label: str, color: u32, style: ui.StyleId, move act: app.Act) {
+    let words = v.style(ui.Style { color: .Some(theme.rgb(color)), font: theme.font(13.0, 1) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(theme.CONTROL_H), gap: 6.0, align: .Center, style }) { mut v =>
+        theme.icon(mut v, "icon", icon, color, 15.0)
+        v.text("text", label, words)
+        v.decorative()
+    }
+    v.on_click(move act)
+    v.describe_label(label)
+}
+
+/// A square button that is only an icon; `name` is what a screen reader says.
+pub fn icon_button(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, name: str, color: u32, style: ui.StyleId, move act: app.Act, size: f32 = 26.0, glyph: f32 = 15.0) {
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style, pad: ui.Insets.xy(0.0, 0.0) }) { mut v =>
+        theme.icon(mut v, "icon", icon, color, glyph)
+    }
+    v.on_click(move act)
+    v.describe_label(name)
+}
+
+/// A button showing the current choice of a list, and a chevron.
+pub fn dropdown(mut v: ui.View<app.Act>, key: str, value: str, w: ui.Sizing, h: f32, style: ui.StyleId, l: app.Look, move act: app.Act) {
+    v.row(key, ui.Box { w, h: .Fixed(h), gap: 6.0, align: .Center, style }) { mut v =>
+        v.row("value", ui.Box { h: .Hug }) { mut v =>
+            v.text("text", value, l.text)
+            v.decorative()
+        }
+        theme.icon(mut v, "chevron", .ChevronDown, theme.MUTED, 14.0)
+    }
+    v.on_click(move act)
+    v.describe_label(value)
+}
+
+/// One line of text to read, cut at the edge.
+pub fn text_line(mut v: ui.View<app.Act>, key: str, text: str, style: ui.StyleId) {
+    v.row(key, ui.Box { h: .Fixed(app.TEXT_H), align: .Center }) { mut v => v.text("t", text, style) }
+}
+
+/// A row of controls.
+pub fn bar(mut v: ui.View<app.Act>, key: str, style: ui.StyleId, body: |mut ui.View<app.Act>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed(theme.TOOLBAR_H), gap: 6.0, style, pad: ui.Insets.xy(10.0, 0.0), align: .Center }, body)
+}
+
+pub fn rule_h(mut v: ui.View<app.Act>, key: str, l: app.Look) { v.rect(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: l.rule }) }
+
+pub fn rule_v(mut v: ui.View<app.Act>, key: str, l: app.Look, h: ui.Sizing = .Fill) { v.rect(key, ui.Box { w: .Fixed(1.0), h: h, style: l.rule }) }
+
+pub fn gap(mut v: ui.View<app.Act>, key: str) { v.spacer(key, .Fill, .Fixed(1.0)) }
+
+/// A small outlined word, such as PRODUCTION.
+pub fn badge(mut v: ui.View<app.Act>, key: str, text: str, color: u32) {
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 0.0), radius: 4.0, border_w: 1.0
+        border: .Some(theme.rgb(color).with_alpha(0.6)), bg: .Some(theme.rgb(color).with_alpha(0.12))
+    })
+    let words = v.style(ui.Style { color: .Some(theme.rgb(color)), font: theme.font(10.0, 2) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style }) { mut v => v.text("t", text, words) }
+}
+
+/// What a connection's environment is called and coloured; `.None` for dev.
+pub fn env_mark(env: str) -> Option<(str, u32)> {
+    if env == "prod" { return .Some(("PRODUCTION", theme.ACCENT_TEXT)) }
+    if env == "staging" { return .Some(("STAGING", theme.WARNING)) }
+    .None
+}
+
+/// A round dot of the colour picked for a connection.
+pub fn dot(mut v: ui.View<app.Act>, key: str, color: u32, size: f32 = 8.0) {
+    let style = v.style(ui.Style { bg: .Some(theme.rgb(color)), corners: .Circle })
+    v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: style })
+}
+
+/// A field with a permanent label above it, `key` inside `c_key`.
+pub fn labelled_field(mut v: ui.View<app.Act>, key: str, label: str, hint: str, value: str, l: app.Look, move enter: app.Act, w: ui.Sizing = .Fill, send: |move str| -> app.Act) {
+    v.col("c_$key", ui.Box { w, h: .Hug, gap: 5.0 }) { mut v =>
+        v.text("label", label, l.label)
+        v.field(key, hint, value, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, send)
+        v.describe_label(label)
+        v.on_key(.Enter, ui.Mods {}, move enter)
+    }
+}
+
+/// A tick box and what it turns on.
+pub fn check(mut v: ui.View<app.Act>, key: str, label: str, on: bool, l: app.Look, move act: app.Act) {
+    let box_style = v.style(ui.Style {
+        radius: 4.0, border_w: 1.0
+        bg: .Some(theme.rgb(if on { theme.ACCENT } else { theme.FIELD }))
+        border: .Some(theme.rgb(if on { theme.ACCENT } else { theme.HEADER_RULE }))
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center, style: l.flush }) { mut v =>
+        v.row("box", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: box_style }) { mut v =>
+            if on { theme.icon(mut v, "tick", .Check, 0xffffff, 12.0) }
+        }
+        v.text("text", label, l.soft)
+        v.decorative()
+    }
+    v.on_click(move act)
+    v.describe_label(label)
+    v.describe_switch(on)
+}

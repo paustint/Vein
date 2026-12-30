@@ -1,20 +1,20 @@
 # Status  (rewrite this at the end of every session; keep it short)
 
-**Phase:** feature-complete for most of the spec on Linux, headless. **Never run on macOS.**
+**Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-29
 
-## Works (`scripts/check.sh`: 243 tests, trace ok)
+## Works (`scripts/check.sh`: 353 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, completion, EXPLAIN, copy special, import/export, pg_dump, table DDL, multiple windows,
-restore after restart. Release budgets on the fixture: sidebar 12 ms, expand 1 ms, search 9 ms,
+restore after restart. The look is `spec/DESIGN.md`, built from `pkg/theme` and `pkg/app/look.blood`. Release budgets on the fixture: sidebar 12 ms, expand 1 ms, search 9 ms,
 300-row page 4 ms. Two code reviews found 40 problems; all are fixed with tests (`REVIEW-2026-12-29.md`).
-A third, independent review (Opus) of the data-safety paths is in progress.
+Later review rounds are in the same file and in `reviews/`.
 
 ## Not proven
-- Anything on macOS: build, windows, fonts, input, IME, clipboard, Keychain, native quit/close,
+- On macOS: the redesign itself, fonts, IME, clipboard, Keychain and its move from `dbx` to Vein, native quit/close,
   finding Homebrew `pg_dump`. `shim.c` uses pthreads and `poll`. See `MAC.md`.
-- `pkg/dbx/main.blood` (window loop, Keychain, clipboard) has no tests.
+- `pkg/dbx/main.blood`: only delivery, launch and quitting have tests; Keychain and clipboard do not.
 - TLS and SSH are tested against local throwaway servers only (`pg-test.sh start-tls`, `ssh-test.sh`).
 - Memory: one window measured 207 MB peak on Linux with a software GPU, over the 200 MB budget.
   About half is the software renderer. Measure on the Mac.
@@ -29,10 +29,8 @@ A third, independent review (Opus) of the data-safety paths is in progress.
 - WHERE history written before the password filter existed is not scrubbed.
 
 ## Next
-1. Fix what the Opus review finds.
-2. M0 on a Mac (`MAC.md` has the checklist). Fix what breaks.
+1. See the redesign on the Mac: traffic lights against the title bar, SF Pro in the measured widths, scroll direction.
+2. Whatever daily use turns up.
 
 ## Waiting on the user
-- Try it on a Mac.
-- A name for the app (`dbx` is a placeholder).
-- Git: the repo is initialised, nothing is committed.
+- A build on the Mac and what looks wrong there.

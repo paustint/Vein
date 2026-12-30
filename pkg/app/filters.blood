@@ -2,7 +2,7 @@
 /// foreign keys (DATA-03..06, DATA-09).
 namespace app
 
-pub fn columns_field_id() -> ui.Id { app.body_id().child("dialog").child("find") }
+pub fn columns_field_id() -> ui.Id { app.dialog_id().child("find") }
 
 pub fn where_field_id() -> ui.Id { app.body_id().child("filter").child("where") }
 

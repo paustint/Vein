@@ -32,7 +32,7 @@ pub fn start(dir: str) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.
     let h = host.open("$dir/config", "$dir/scratch")
     let s = testkit.Session { app: app.App.new(h.load_profiles(), h.load_prefs()) }
     s.app.start("")
-    let t = testkit.Harness { s: move s, w: ui.Scene.open<app.Msg>(16384, 1200.0, 800.0), host: move h }
+    let t = testkit.Harness { s: move s, w: ui.Scene.open<app.Msg>(16384, 1280.0, 820.0), host: move h }
     t.pump()
     t
 }
@@ -43,7 +43,7 @@ pub fn restart(dir: str, move keychain: Map<str, str>) -> testkit.Harness needs 
     let h = host.open("$dir/config", "$dir/scratch")
     let s = testkit.Session { app: app.App.new(h.load_profiles(), h.load_prefs()) }
     s.app.start(h.load_session())
-    let t = testkit.Harness { s: move s, w: ui.Scene.open<app.Msg>(16384, 1200.0, 800.0), host: move h }
+    let t = testkit.Harness { s: move s, w: ui.Scene.open<app.Msg>(16384, 1280.0, 820.0), host: move h }
     t.keychain = move keychain
     t.pump()
     t
@@ -115,12 +115,13 @@ pub fn Harness.send(mut t: testkit.Harness, move ev: ui.Input) needs { pq.Libpq,
 /// The text of every node on screen.
 /// Shows the saved queries in place of the database.
 pub fn Harness.show_queries(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    t.click(testkit.root().child("cols").child("side").child("mode").child("queries"))
+    t.click(testkit.root().child("cols").child("side").child("switch").child("mode").child("queries"))
 }
 
 /// Picks a column in the filter bar's list, by typing its name and Enter.
 pub fn Harness.pick_filter_column(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    t.click(testkit.in_body("filter").child("column"))
+    t.open_filter()
+    t.click(testkit.in_body("filter").child("column_box").child("column"))
     t.fill(app.filter_column_id(), name)
     t.key(.Enter)
 }
@@ -140,6 +141,17 @@ pub fn Harness.click(mut t: testkit.Harness, id: ui.Id) needs { pq.Libpq, std.sy
         let _ = dbg(screen)
         assert false
         return
+    }
+    // The connection form scrolls when the window is too short for all of it.
+    let foot = app.form_id("actions")
+    let below = id == foot.child("save") || id == foot.child("connect") || id == foot.child("test") || id == foot.child("cancel")
+    if t.w.rect_of(app.form_id("scroll")) is .Some(area) && r.x > area.x && !below {
+        let over = r.y + r.h - (area.y + area.h)
+        let dy: f32 = if over > 0.0 { over + 20.0 } else if r.y > theme.TITLE_H && r.y < area.y || r.y < 0.0 { r.y - area.y - 20.0 } else { 0.0 }
+        if dy != 0.0 {
+            t.send(.Wheel { x: area.x + 40.0, y: area.y + 40.0, dy, dx: 0.0, precise: true })
+            if t.w.rect_of(id) is .Some(now) { r = now }
+        }
     }
     t.click_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
@@ -170,11 +182,69 @@ pub fn Harness.close(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs } { t.
 
 pub fn root() -> ui.Id { ui.key("win").child("all").child("page") }
 
-pub fn form(name: str) -> ui.Id { testkit.root().child("connect").child("form").child(name) }
+pub fn form(name: str) -> ui.Id { app.form_id(name) }
+
+/// The dialog's sheet, over the page.
+pub fn sheet() -> ui.Id { app.dialog_id() }
+
+/// Picks from one of the form's lists, `sslmode` or `env`.
+pub fn Harness.choose(mut t: testkit.Harness, list: str, choice: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.form(list))
+    t.click(app.form_choice_id(list, choice))
+}
+
+/// Shows the form's SSH, certificate and startup fields.
+pub fn Harness.show_advanced(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    if !t.s.app.windows[t.window()].form.advanced { t.click(testkit.form("advanced")) }
+}
+
+/// Clicks an entry of the table toolbar's overflow menu.
+pub fn Harness.more(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.action("more"))
+    t.click(app.menu_id().child(name))
+}
+
+/// Clicks an entry of the menu of schema options.
+pub fn Harness.schema_menu(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.root().child("cols").child("side").child("schemas").child("menu"))
+    t.click(app.menu_id().child(name))
+}
+
+/// Clicks an entry of the title bar's connection menu.
+pub fn Harness.connection_menu(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.root().child("title").child("connection"))
+    t.click(app.menu_id().child(name))
+}
+
+/// Types a WHERE clause and applies it, opening the filter row as SQL.
+pub fn Harness.where_sql(mut t: testkit.Harness, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.cmd('e')
+    t.fill(app.where_field_id(), text)
+    t.key(.Enter)
+}
+
+/// Asks for an export the way the open tab offers it.
+pub fn Harness.export(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let i = t.window()
+    let table = t.s.app.windows[i].tabs[t.s.app.windows[i].active].kind is .Table
+    if table { t.more("export") } else { t.click(app.body_id().child("head").child("export")) }
+}
+
+/// Shows the filter row, for a column and a value.
+pub fn Harness.open_filter(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let i = t.window()
+    let n = t.s.app.windows[i].active
+    if !t.s.app.windows[i].tabs[n].table.filter_open { t.click(testkit.action("filter")) }
+    if t.s.app.windows[i].tabs[n].table.filter_sql { t.click(testkit.in_body("filter").child("by_column")) }
+}
+
+pub fn pending(name: str) -> ui.Id { testkit.root().child("cols").child("main").child("pending").child(name) }
+
+pub fn banner(name: str) -> ui.Id { testkit.root().child("banner").child(name) }
 
 pub fn side(name: str) -> ui.Id { testkit.root().child("cols").child("side").child("scroller").child("list").child(name) }
 
-pub fn filter_field() -> ui.Id { testkit.root().child("cols").child("side").child("filter") }
+pub fn filter_field() -> ui.Id { testkit.root().child("cols").child("side").child("schemas").child("filter") }
 
 /// A control in a schema's sidebar row.
 pub fn Harness.schema_row(t: testkit.Harness, schema: str, name: str) -> ui.Id {
@@ -183,9 +253,25 @@ pub fn Harness.schema_row(t: testkit.Harness, schema: str, name: str) -> ui.Id {
     testkit.side("sr$oid").child(name)
 }
 
+/// Whether the sidebar shows a schema, and whether its tables are under it.
+pub fn Harness.lists(t: testkit.Harness, schema: str) -> bool { t.w.rect_of(t.schema_row(schema, "icon")).is_some() }
+
+pub fn Harness.expanded(t: testkit.Harness, schema: str) -> bool {
+    let side = t.s.app.windows[t.window()].sidebar
+    for s in side.schemas { if s.name == schema { for n in side.open { if n.oid == s.oid { return t.lists(schema) } } } }
+    false
+}
+
 pub fn in_body(name: str) -> ui.Id { app.body_id().child(name) }
 
-pub fn action(name: str) -> ui.Id { app.body_id().child("actions").child(name) }
+/// A control of the open tab: its toolbar's, or one of those about its rows in
+/// the bars below.
+pub fn action(name: str) -> ui.Id {
+    if name == "next" || name == "prev" || name == "count" { return testkit.status(name) }
+    if name == "review" || name == "discard" { return testkit.pending(name) }
+    let bar = app.body_id().child("actions")
+    if name == "data" || name == "structure" { bar.child("view").child(name) } else { bar.child(name) }
+}
 
 pub fn status(name: str) -> ui.Id { testkit.root().child("cols").child("main").child("status").child(name) }
 
@@ -202,7 +288,7 @@ pub fn Harness.connect(mut t: testkit.Harness, dbname: str) needs { pq.Libpq, st
     t.fill(testkit.form("host"), testkit.HOST)
     t.fill(testkit.form("password"), testkit.PASSWORD)
     t.fill(testkit.form("dbname"), dbname)
-    t.fill(testkit.form("sslmode"), "disable")
+    t.choose("sslmode", "disable")
     t.click(testkit.form("actions").child("connect"))
 }
 
@@ -210,7 +296,7 @@ pub fn Harness.connect(mut t: testkit.Harness, dbname: str) needs { pq.Libpq, st
 pub fn Harness.click_schema(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let oid = ""
     for s in t.s.app.windows[t.window()].sidebar.schemas { if s.name == name { oid = s.oid.clone() } }
-    t.click(testkit.side("sr$oid").child("s$oid"))
+    t.click(testkit.side("sr$oid"))
 }
 
 pub fn Harness.click_table(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {

@@ -3,35 +3,29 @@ namespace app
 
 priv enum Item {
     Title { text: str }
+    Note { text: str, depth: u64 }
     Schema { oid: str, name: str, open: bool, pinned: bool, hidden: bool, selected: bool }
-    Table { rel: model.Relation, label: str }
-    Folder { name: str, label: str, open: bool }
-    File { name: str, label: str }
-    ScratchTitle
-    Group { schema: str, kind: str, label: str }
-    Object { schema: str, kind: str, oid: str, label: str }
+    Table { rel: model.Relation, label: str, depth: u64 }
+    Folder { name: str, label: str, open: bool, depth: u64 }
+    File { name: str, label: str, depth: u64 }
+    Group { schema: str, kind: str, open: bool, depth: u64 }
+    Object { schema: str, kind: str, oid: str, label: str, depth: u64 }
 }
 
 /// A row that opens a list of objects, and the list when it is open.
-priv fn object_group(side: app.Sidebar, schema: str, kind: str, pad: str, mut out: Vec<Item>) {
+priv fn object_group(side: app.Sidebar, schema: str, kind: str, depth: u64, mut out: Vec<Item>) {
     let at: Option<u64> = .None
     for n in 0..side.objects.len() { if side.objects[n].schema == schema && side.objects[n].kind == kind { at = .Some(n) } }
-    let arrow = if at.is_some() { "v " } else { "> " }
-    out.push(.Group { schema: schema.clone(), kind: kind.clone(), label: "$pad$arrow$kind" })
+    out.push(.Group { schema: schema.clone(), kind: kind.clone(), open: at.is_some(), depth })
     let .Some(n) = at else { return }
-    if side.objects[n].loading { out.push(.Title { text: "$pad    loading…" }) }
-    else if side.objects[n].items.is_empty() { out.push(.Title { text: "$pad    none" }) }
-    for o in side.objects[n].items { out.push(.Object { schema: schema.clone(), kind: kind.clone(), oid: o.oid.clone(), label: "$pad    ${o.name}" }) }
+    if side.objects[n].loading { out.push(.Note { text: "loading…", depth: depth + 1 }) }
+    else if side.objects[n].items.is_empty() { out.push(.Note { text: "none", depth: depth + 1 }) }
+    for o in side.objects[n].items { out.push(.Object { schema: schema.clone(), kind: kind.clone(), oid: o.oid.clone(), label: o.name.clone(), depth: depth + 1 }) }
 }
 
+/// What a relation is, when it is not an ordinary table.
 priv fn kind_mark(kind: str) -> str {
-    if kind == "v" { " (view)" } else if kind == "m" { " (matview)" } else if kind == "f" { " (foreign)" } else { "" }
-}
-
-priv fn indent(depth: u64) -> str {
-    let out = ""
-    for _ in 0..depth { out.push("    ") }
-    out
+    if kind == "v" { "view" } else if kind == "m" { "matview" } else if kind == "f" { "foreign" } else { "" }
 }
 
 /// The folders and files directly inside `folder` (empty, or ending in `/`).
@@ -39,8 +33,7 @@ priv fn scratch_tree(s: app.App, side: app.Sidebar, folder: str, depth: u64, mut
     for d in s.ctx.scratch_folders {
         if app.folder_of(d) != folder { continue }
         let open = !side.closed_folders.contains(d)
-        let arrow = if open { "v " } else { "> " }
-        out.push(.Folder { name: d.clone(), label: "${indent(depth)}$arrow${app.file_title(d)}/", open })
+        out.push(.Folder { name: d.clone(), label: app.file_title(d), open, depth })
         if open {
             let inner = "$d/"
             scratch_tree(s, side, inner, depth + 1, mut out)
@@ -48,7 +41,7 @@ priv fn scratch_tree(s: app.App, side: app.Sidebar, folder: str, depth: u64, mut
     }
     for f in s.ctx.scratch_files {
         if app.folder_of(f) != folder { continue }
-        out.push(.File { name: f.clone(), label: "${indent(depth)}${app.file_title(f)}" })
+        out.push(.File { name: f.clone(), label: app.file_title(f), depth })
     }
 }
 
@@ -59,25 +52,20 @@ priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
     let out: Vec<Item> = []
     let at: Option<u64> = .None
     if side.queries {
-        out.push(.ScratchTitle)
         scratch_tree(s, side, "", 0, mut out)
-        if s.ctx.scratch_files.is_empty() && s.ctx.scratch_folders.is_empty() {
-            out.push(.Title { text: "No saved queries yet." })
-            out.push(.Title { text: "cmd-T starts one." })
-        }
         return (move out, at)
     }
     let term = side.search.trim().clone()
     if !term.is_empty() {
-        out.push(.Title { text: "Tables" })
-        for r in side.matches {
-            let label = "${r.schema}.${r.name}${kind_mark(r.kind)}"
-            out.push(.Table { rel: app.copy_relation(r), label })
-        }
+        out.push(.Title { text: "TABLES" })
+        for r in side.matches { out.push(.Table { rel: app.copy_relation(r), label: "${r.schema}.${r.name}", depth: 0 }) }
+        if side.matches.is_empty() { out.push(.Note { text: "No table matches", depth: 0 }) }
+        out.push(.Title { text: "SCHEMAS" })
     }
-    out.push(.Title { text: if side.stale { "Schemas (cached, refreshing…)" } else { "Schemas" } })
     let rows = app.listed_schemas(s, i)
     for k in 0..rows.len() {
+        if k == 0 && rows[k].pinned { out.push(.Title { text: "PINNED" }) }
+        if k > 0 && rows[k - 1].pinned && !rows[k].pinned { out.push(.Title { text: "ALL SCHEMAS" }) }
         let schema = side.schemas[rows[k].at]
         let node: Option<u64> = .None
         for n in 0..side.open.len() { if side.open[n].oid == schema.oid { node = .Some(n) } }
@@ -85,21 +73,20 @@ priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
         if selected { at = .Some(out.len()) }
         out.push(.Schema { oid: schema.oid.clone(), name: schema.name.clone(), open: node.is_some(), pinned: rows[k].pinned, hidden: rows[k].hidden, selected })
         if node is .Some(n) {
-            if side.open[n].loading && side.open[n].relations.is_empty() { out.push(.Title { text: "    loading…" }) }
-            for r in side.open[n].relations {
-                let label = "    ${r.name}${kind_mark(r.kind)}"
-                out.push(.Table { rel: app.copy_relation(r), label })
-            }
-            for kind in model.OBJECT_KINDS { object_group(side, schema.oid, kind, "    ", mut out) }
+            if side.open[n].loading && side.open[n].relations.is_empty() { out.push(.Note { text: "loading…", depth: 1 }) }
+            for r in side.open[n].relations { out.push(.Table { rel: app.copy_relation(r), label: r.name.clone(), depth: 1 }) }
+            for kind in model.OBJECT_KINDS { object_group(side, schema.oid, kind, 1, mut out) }
         }
     }
-    if s.windows[i].conn is .Connected { object_group(side, "", model.EXTENSIONS, "", mut out) }
+    if rows.is_empty() && !side.schemas.is_empty() && term.is_empty() { out.push(.Note { text: "No schema matches", depth: 0 }) }
+    if s.windows[i].conn is .Connected { object_group(side, "", model.EXTENSIONS, 0, mut out) }
     (move out, at)
 }
 
-/// What the search and filter fields and the buttons above the list take, until
-/// a pointer event tells the list's real height.
-priv const ABOVE_LIST: f32 = 150.0
+/// The switch and the search field, above the schemas' own header.
+pub const ABOVE_SCHEMAS: f32 = 82.0
+/// What is above and below the list, until a pointer event tells its real height.
+priv const ABOVE_LIST: f32 = theme.TITLE_H + ABOVE_SCHEMAS + 36.0
 
 priv fn list_height(w: app.Win, window_h: f32) -> f32 {
     if w.sidebar.view_h > 0.0 { return w.sidebar.view_h }
@@ -171,39 +158,141 @@ pub fn drag_sidebar(mut s: app.App, i: u64, phase: grid.Phase, y: f32, view_h: f
     store_offset(mut s, i, grid.thumb_pos(total, view, y - at, view_h) * app.LINE_H)
 }
 
+/// The arrow at the left of a row that opens.
+priv fn arrow(mut v: ui.View<app.Act>, open: bool) {
+    theme.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, theme.DISABLED, 13.0)
+}
+
+/// Where a row's content starts. A leaf leaves the arrow's room empty.
+priv fn inset(depth: u64, leaf: bool) -> ui.Insets {
+    ui.Insets { left: 6.0 + depth.to_f64().to_f32() * 15.0 + if leaf { 17.0 } else { 0.0 }, top: 0.0, right: 4.0, bottom: 0.0, specified: true }
+}
+
+priv fn row_box(depth: u64, leaf: bool, style: ui.StyleId) -> ui.Box {
+    ui.Box { h: .Fixed(app.LINE_H), gap: 5.0, align: .Center, style, pad: inset(depth, leaf) }
+}
+
+priv fn group_icon(kind: str) -> theme.Icon {
+    if kind == "Functions" { .SquareFunction } else if kind == "Sequences" { .ListOrdered } else if kind == "Types" { .Shapes } else { .Puzzle }
+}
+
+/// The name of a row, taking what is left so that what follows sits at the right.
+priv fn name(mut v: ui.View<app.Act>, key: str, text: str, style: ui.StyleId) {
+    v.row(key, ui.Box { h: .Hug }) { mut v => v.text("t", text, style) }
+}
+
+priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    match item {
+        .Title { text } => v.row("t$n", ui.Box { h: .Fixed(app.LINE_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", text, l.section) }
+        .Note { text, depth } => v.row("n$n", ui.Box { h: .Fixed(app.LINE_H), align: .Center, pad: inset(depth, true) }) { mut v => v.text("t", text, l.note) }
+        .Schema { oid, name: schema, open, pinned, hidden, selected } => {
+            v.row("sr$oid", row_box(0, false, if selected { l.on } else { l.item })) { mut v =>
+                arrow(mut v, open)
+                theme.icon(mut v, "icon", .Layers, if open { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
+                name(mut v, "s$oid", schema, if hidden { l.note } else { l.soft })
+                if hidden { v.text("hidden", "hidden", l.note) }
+                app.icon_button(mut v, "hide", if hidden { .Eye } else { .EyeOff }, if hidden { "Show $schema again" } else { "Hide $schema" }, theme.MUTED, l.reveal, .HideSchema { name: schema.clone() }, 21.0, 13.0)
+                app.icon_button(mut v, "pin", .Pin, if pinned { "Unpin $schema" } else { "Pin $schema" }, if pinned { theme.ACCENT_TEXT } else { theme.MUTED }, if pinned { l.ghost } else { l.reveal }, .PinSchema { name: schema.clone() }, 21.0, 13.0)
+            }
+            v.on_click(.ToggleSchema { oid: oid.clone() })
+            v.describe_label(if hidden { "$schema (hidden)" } else { schema.clone() })
+            if open { v.describe(ui.EXPANDED, "") }
+        }
+        .Table { rel, label, depth } => {
+            let active = w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && w.tabs[w.active].table.rel.oid == rel.oid
+            let mark = kind_mark(rel.kind)
+            v.row("r${rel.oid}", row_box(depth, depth > 0, if active { l.on } else { l.item })) { mut v =>
+                theme.icon(mut v, "icon", if rel.kind == "v" || rel.kind == "m" { .Eye } else { .Table2 }, if active { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
+                name(mut v, "name", label, if active { l.text } else { l.soft })
+                if !mark.is_empty() { v.text("kind", mark, l.note) }
+            }
+            v.on_click(.OpenRelation { rel: app.copy_relation(rel) })
+            v.describe_label(if mark.is_empty() { label.clone() } else { "$label ($mark)" })
+        }
+        .Group { schema, kind, open, depth } => {
+            v.row("g$schema-$kind", row_box(depth, false, l.dim)) { mut v =>
+                arrow(mut v, open)
+                theme.icon(mut v, "icon", group_icon(kind), theme.DISABLED, 14.0)
+                name(mut v, "name", kind, l.note)
+            }
+            v.on_click(.ToggleObjects { schema: schema.clone(), kind: kind.clone() })
+            v.describe_label(kind)
+            if open { v.describe(ui.EXPANDED, "") }
+        }
+        .Object { schema, kind, oid, label, depth } => {
+            v.row("o$kind-$oid", row_box(depth, true, l.item)) { mut v => name(mut v, "name", label, l.soft) }
+            v.on_click(.ShowObject { schema: schema.clone(), kind: kind.clone(), oid: oid.clone() })
+            v.describe_label(label)
+        }
+        .Folder { name: folder, label, open, depth } => {
+            v.row("dr$folder", row_box(depth, false, l.item)) { mut v =>
+                arrow(mut v, open)
+                theme.icon(mut v, "icon", if open { .FolderOpen } else { .Folder }, theme.WARNING, 14.0)
+                name(mut v, "d$folder", label, l.soft)
+                app.icon_button(mut v, "new", .Plus, "New query in $label", theme.MUTED, l.reveal, .NewQueryIn { folder: folder.clone() }, 21.0, 13.0)
+                app.icon_button(mut v, "rename", .Pencil, "Rename $label", theme.MUTED, l.reveal, .RenameFolderDialog { name: folder.clone() }, 21.0, 12.0)
+                app.icon_button(mut v, "delete", .Trash2, "Delete $label", theme.MUTED, l.reveal, .DeleteFolder { name: folder.clone() }, 21.0, 12.0)
+            }
+            v.on_click(.ToggleFolder { name: folder.clone() })
+            v.describe_label(label)
+        }
+        .File { name: file, label, depth } => {
+            let active = w.active < w.tabs.len() && w.tabs[w.active].kind is .Query && w.tabs[w.active].query.file == file
+            v.row("fr$file", row_box(depth, true, if active { l.on } else { l.item })) { mut v =>
+                theme.icon(mut v, "icon", .FileCode, if active { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
+                name(mut v, "f$file", label, if active { l.text } else { l.soft })
+                app.icon_button(mut v, "rename", .Pencil, "Rename $label", theme.MUTED, l.reveal, .RenameScratch { file: file.clone() }, 21.0, 12.0)
+                app.icon_button(mut v, "delete", .Trash2, "Delete $label", theme.MUTED, l.reveal, .DeleteScratch { file: file.clone() }, 21.0, 12.0)
+            }
+            v.on_click(.OpenScratch { file: file.clone() })
+            v.describe_label(label)
+        }
+    }
+}
+
 pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
-    let key = w.profile.account()
-    v.col("side", ui.Box { w: .Fixed(app.SIDE_W), h: .Fill, style: l.side }) { mut v =>
-        let spec = ui.FieldSpec { h: .Fixed(28.0) }
-        v.row("mode", ui.Box { h: .Fixed(app.LINE_H + 4.0), gap: 2.0, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
-            app.wide(mut v, "database", "Database", if w.sidebar.queries { l.dim } else { l.on }, .SidebarMode { queries: false })
-            app.wide(mut v, "queries", "Queries", if w.sidebar.queries { l.on } else { l.dim }, .SidebarMode { queries: true })
+    let queries = w.sidebar.queries
+    v.col("side", ui.Box { w: .Fixed(theme.SIDE_W), h: .Fill, style: l.side }) { mut v =>
+        let track = v.style(ui.Style { bg: .Some(theme.rgb(theme.FIELD)), radius: 7.0, pad: ui.Insets.all(2.0) })
+        v.col("switch", ui.Box { h: .Fixed(44.0), pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+            v.row("mode", ui.Box { h: .Fixed(28.0), gap: 2.0, style: track }) { mut v =>
+                segment(mut v, "database", "Database", !queries, .SidebarMode { queries: false })
+                segment(mut v, "queries", "Queries", queries, .SidebarMode { queries: true })
+            }
         }
-        if !w.sidebar.queries {
-            v.field("search", "Search tables (schema.table)", w.sidebar.search, spec, { move t => app.Act.SearchText { text: t } })
-            v.on_key(.PageUp, ui.Mods {}, app.Act.PageSidebar { pages: -1 })
-            v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
-            v.field("filter", "Filter schemas", w.sidebar.filter, spec, { move t => app.Act.FilterSchemas { text: t } })
-            v.on_key(.Up, ui.Mods {}, app.Act.SchemaCursor { delta: -1 })
-            v.on_key(.Down, ui.Mods {}, app.Act.SchemaCursor { delta: 1 })
-            v.on_key(.Enter, ui.Mods {}, app.Act.ToggleCursorSchema)
-            v.on_key(.Enter, ui.Mods { cmd: true }, app.Act.PinCursor)
-            v.on_key(.Backspace, ui.Mods { cmd: true }, app.Act.HideCursor)
-            v.on_key(.Escape, ui.Mods {}, app.Act.FilterSchemas { text: "" })
-            v.on_key(.PageUp, ui.Mods {}, app.Act.PageSidebar { pages: -1 })
-            v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
-            app.bar(mut v, "options", l.side) { mut v =>
-                let hidden = s.ctx.prefs.hidden_count(key)
-                app.button(mut v, "hidden", "Hidden ($hidden)", if w.sidebar.show_hidden { l.on } else { l.dim }, .ToggleShowHidden)
-                app.button(mut v, "pinned", "Pinned only", if w.sidebar.pinned_only { l.on } else { l.dim }, .TogglePinnedOnly)
-                if !w.sidebar.filter.trim().is_empty() {
-                    app.button(mut v, "hide_all", "Hide all", l.item, .HideMatching)
-                }
+        if queries {
+            v.row("library", ui.Box { h: .Fixed(38.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                app.labelled(mut v, "title", .Plus, "New query", theme.SECONDARY, l.ghost, .NewQueryTab)
+                app.gap(mut v, "fill")
+                app.icon_button(mut v, "open", .FolderOpen, "Open a .sql file", theme.MUTED, l.ghost, .OpenFileDialog)
+                app.icon_button(mut v, "folder", .FolderPlus, "New folder", theme.MUTED, l.ghost, .NewFolderDialog)
+            }
+        } else {
+            v.col("find", ui.Box { h: .Fixed(38.0), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.field("search", "Search tables", w.sidebar.search, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move t => app.Act.SearchText { text: t } })
+                v.on_key(.PageUp, ui.Mods {}, app.Act.PageSidebar { pages: -1 })
+                v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
+                v.on_key(.Escape, ui.Mods {}, app.Act.SearchText { text: "" })
+            }
+            v.row("schemas", ui.Box { h: .Fixed(32.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.text("title", if w.sidebar.stale { "CACHED" } else { "SCHEMAS" }, l.section)
+                let slim = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 5.0, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(theme.rgb(theme.SEPARATOR)), pressed_border: .Some(theme.rgb(theme.ACCENT)), bg: .Some(ui.Color.clear()), hover_bg: .Some(theme.rgb(theme.FIELD)), pressed_bg: .Some(theme.rgb(theme.FIELD)), caret_ink: .Some(theme.rgb(theme.ACCENT_TEXT)), font: theme.font(12.0), clip_children: true })
+                v.field("filter", "Filter schemas", w.sidebar.filter, ui.FieldSpec { h: .Fixed(24.0), style: slim }, { move t => app.Act.FilterSchemas { text: t } })
+                v.on_key(.Up, ui.Mods {}, app.Act.SchemaCursor { delta: -1 })
+                v.on_key(.Down, ui.Mods {}, app.Act.SchemaCursor { delta: 1 })
+                v.on_key(.Enter, ui.Mods {}, app.Act.ToggleCursorSchema)
+                v.on_key(.Enter, ui.Mods { cmd: true }, app.Act.PinCursor)
+                v.on_key(.Backspace, ui.Mods { cmd: true }, app.Act.HideCursor)
+                v.on_key(.Escape, ui.Mods {}, app.Act.FilterSchemas { text: "" })
+                v.on_key(.PageUp, ui.Mods {}, app.Act.PageSidebar { pages: -1 })
+                v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
+                app.icon_button(mut v, "menu", .Ellipsis, "Schema options", if w.sidebar.show_hidden || w.sidebar.pinned_only { theme.ACCENT_TEXT } else { theme.MUTED }, l.ghost, .Menu { menu: .Schemas }, 24.0, 15.0)
             }
         }
         let found = sidebar_items(s, i)
         let count = found.0.len()
+        if count == 0 && queries { no_queries(l, mut v) }
         // `vp`, not `height()`: reading the latter stops repainting during a resize.
         let window_h = v.vp().h
         let view_h = list_height(w, window_h)
@@ -211,49 +300,8 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         let end = std.num.min(count, top + ((window_h + grid.OVERDRAW) / app.LINE_H).to_u64())
         let drag = w.sidebar.drag
         v.row("scroller", ui.Box { h: .Fill }) { mut v =>
-            v.col("list", ui.Box { h: .Fill, style: l.side }) { mut v =>
-                for n in top..end {
-                    match found.0[n] {
-                        .Title { text } => app.text_line(mut v, "t$n", text, l.dim)
-                        .Schema { oid, name, open, pinned, hidden, selected } => {
-                            let arrow = if open { "v " } else { "> " }
-                            let note = if hidden { " (hidden)" } else { "" }
-                            v.row("sr$oid", ui.Box { h: .Fixed(app.LINE_H), gap: 1.0 }) { mut v =>
-                                app.wide(mut v, "s$oid", "$arrow$name$note", if selected { l.on } else { l.item }, .ToggleSchema { oid: oid.clone() })
-                                app.button(mut v, "pin", if pinned { "★" } else { "☆" }, l.dim, .PinSchema { name: name.clone() })
-                                app.button(mut v, "hide", if hidden { "+" } else { "–" }, l.dim, .HideSchema { name: name.clone() })
-                            }
-                        }
-                        .Table { rel, label } => {
-                            let active = w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && w.tabs[w.active].table.rel.oid == rel.oid
-                            app.wide(mut v, "r${rel.oid}", label, if active { l.on } else { l.item }, .OpenRelation { rel: app.copy_relation(rel) })
-                        }
-                        .Group { schema, kind, label } => app.wide(mut v, "g$schema-$kind", label, l.dim, .ToggleObjects { schema: schema.clone(), kind: kind.clone() })
-                        .Object { schema, kind, oid, label } => app.wide(mut v, "o$kind-$oid", label, l.item, .ShowObject { schema: schema.clone(), kind: kind.clone(), oid: oid.clone() })
-                        .ScratchTitle => {
-                            v.row("scratch", ui.Box { h: .Fixed(app.LINE_H), gap: 1.0 }) { mut v =>
-                                app.wide(mut v, "title", "+ New query", l.item, .NewQueryTab)
-                                app.button(mut v, "folder", "+ Folder", l.dim, .NewFolderDialog)
-                            }
-                        }
-                        .Folder { name, label, .. } => {
-                            v.row("dr$name", ui.Box { h: .Fixed(app.LINE_H), gap: 1.0 }) { mut v =>
-                                app.wide(mut v, "d$name", label, l.item, .ToggleFolder { name: name.clone() })
-                                app.button(mut v, "new", "+", l.dim, .NewQueryIn { folder: name.clone() })
-                                app.button(mut v, "rename", "Ren", l.dim, .RenameFolderDialog { name: name.clone() })
-                                app.button(mut v, "delete", "Del", l.dim, .DeleteFolder { name: name.clone() })
-                            }
-                        }
-                        .File { name, label } => {
-                            let active = w.active < w.tabs.len() && w.tabs[w.active].kind is .Query && w.tabs[w.active].query.file == name
-                            v.row("fr$name", ui.Box { h: .Fixed(app.LINE_H), gap: 1.0 }) { mut v =>
-                                app.wide(mut v, "f$name", label, if active { l.on } else { l.item }, .OpenScratch { file: name.clone() })
-                                app.button(mut v, "rename", "Ren", l.dim, .RenameScratch { file: name.clone() })
-                                app.button(mut v, "delete", "Del", l.dim, .DeleteScratch { file: name.clone() })
-                            }
-                        }
-                    }
-                }
+            v.col("list", ui.Box { h: .Fill, style: l.side, pad: ui.Insets { left: 6.0, top: 0.0, right: 2.0, bottom: 0.0, specified: true } }) { mut v =>
+                for n in top..end { draw_item(s, w, found.0[n], n, l, mut v) }
             }
             if count > whole_rows(view_h) {
                 let (start, len) = grid.thumb(count.to_f64().to_f32(), whole_rows(view_h).to_f64().to_f32(), top.to_f64().to_f32(), view_h)
@@ -261,6 +309,28 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
         }
         v.on_input({ move e => side_input(e, drag) })
+    }
+}
+
+/// One half of a two-way switch.
+pub fn segment(mut v: ui.View<app.Act>, key: str, label: str, on: bool, move act: app.Act, w: ui.Sizing = .Fill) {
+    let style = v.style(ui.Style {
+        radius: 5.0, border_w: 1.5, border: .Some(ui.Color.clear()), pressed_border: .Some(theme.rgb(theme.ACCENT))
+        bg: .Some(if on { theme.rgb(theme.SELECTION) } else { ui.Color.clear() })
+        hover_bg: .Some(theme.rgb(if on { theme.SELECTION } else { theme.HOVER }))
+        pressed_bg: .Some(theme.rgb(theme.SELECTION))
+        color: .Some(theme.rgb(if on { theme.TEXT } else { theme.MUTED })), hover_color: .Some(theme.rgb(theme.TEXT))
+        font: theme.font(12.0, 1), text_align: .Some(.Center), text_trim: .Cap, pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.button_box(key, label, w, .Fill, style, move act)
+    v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "")
+}
+
+priv fn no_queries(l: app.Look, mut v: ui.View<app.Act>) {
+    v.col("none", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+        theme.icon(mut v, "icon", .FileCode, theme.DISABLED, 24.0)
+        v.text("a", "No saved queries yet", l.soft)
+        v.text("b", "New query (⌘T) starts one. It is kept as a .sql file you can open anywhere.", l.note)
     }
 }
 

@@ -1,7 +1,7 @@
 /// Scratch files and `.sql` files opened from anywhere (SQL-02, SQL-03).
 namespace app
 
-pub fn name_field_id() -> ui.Id { app.body_id().child("dialog").child("name") }
+pub fn name_field_id() -> ui.Id { app.dialog_id().child("name") }
 
 /// A path opened from outside the scratch folder.
 pub fn is_path(file: str) -> bool { file.starts_with("/") || file.starts_with("~/") }

@@ -19,12 +19,14 @@
     cd Vein
     blood pkg lock                  # if it says the lock file is out of date
     blood check
-    blood build dbx.main --release -o dbx
-    ./dbx
+    blood build dbx.main --release -o vein
+    ./vein
 
-A local database to try it against: any Postgres. `DBX_URL=postgres://user:pw@host/db ./dbx`
-connects on start. Settings live in `~/Library/Application Support/dbx`, scratch SQL in
-`~/Documents/dbx`. `DBX_HOME=/tmp/dbx-try ./dbx` keeps a trial run away from both.
+A local database to try it against: any Postgres. `VEIN_URL=postgres://user:pw@host/db ./vein`
+connects on start. Settings live in `~/Library/Application Support/Vein`, scratch SQL in
+`~/Documents/Vein`. `VEIN_HOME=/tmp/vein-try ./vein` keeps a trial run away from both.
+Folders and Keychain items from when the app was called `dbx` move to the new names by
+themselves; a folder moves only while the new one does not exist. `DBX_*` variables still work.
 
 `scripts/pg-test.sh` downloads Ubuntu packages, so it does not work on macOS. To run the
 tests there, start a Postgres on 127.0.0.1:54329 (user `postgres`, password `testpw`).

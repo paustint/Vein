@@ -69,9 +69,9 @@ priv fn gp_text(t: testkit.Harness) -> str {
 
 priv fn gp_suggest(n: u64) -> ui.Id { testkit.in_body("suggest").child("s$n") }
 
-priv fn gp_dialog(name: str) -> ui.Id { testkit.in_body("dialog").child("actions").child(name) }
+priv fn gp_dialog(name: str) -> ui.Id { testkit.sheet().child("actions").child(name) }
 
-priv fn gp_path() -> ui.Id { testkit.in_body("dialog").child("path") }
+priv fn gp_path() -> ui.Id { testkit.sheet().child("path") }
 
 priv fn gp_clear(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     t.cmd('a')
@@ -100,50 +100,50 @@ test "[SQL-09] names are offered while typing, without taking Enter, Tab or the 
         let asked = t.s.app.log.len()
         // One letter is not enough.
         gp_type(mut t, "s")
-        assert !t.shows("cmd-J:")
+        assert !t.shows("⌘J")
         gp_type(mut t, "el")
-        assert t.shows("cmd-J:") && t.shows("select") && ui.Scene.focused(t.w) == editor
+        assert t.shows("⌘J") && t.shows("select") && ui.Scene.focused(t.w) == editor
         // Enter and Tab stay the editor's.
         t.key(.Enter)
-        assert gp_text(t) == "sel\n" && !t.shows("cmd-J:")
+        assert gp_text(t) == "sel\n" && !t.shows("⌘J")
         gp_clear(mut t)
         gp_type(mut t, "sel")
         t.key(.Tab)
-        assert gp_text(t).starts_with("sel ") && gp_text(t).trim() == "sel" && !t.shows("cmd-J:")
+        assert gp_text(t).starts_with("sel ") && gp_text(t).trim() == "sel" && !t.shows("⌘J")
         // Escape puts the offer away; backspace brings it back.
         gp_clear(mut t)
         gp_type(mut t, "sele")
         t.key(.Escape)
-        assert !t.shows("cmd-J:") && gp_text(t) == "sele"
+        assert !t.shows("⌘J") && gp_text(t) == "sele"
         t.key(.Backspace)
-        assert t.shows("cmd-J:")
+        assert t.shows("⌘J")
         // Moving the caret away puts it away too.
         t.key(.Left)
-        assert !t.shows("cmd-J:")
+        assert !t.shows("⌘J")
         // Clicking takes a name, and the keyboard goes back to the editor.
         gp_clear(mut t)
         gp_type(mut t, "select * from shop.")
-        assert t.shows("cmd-J:") && t.shows("item") && t.shows("tag") && !t.shows("invoice")
+        assert t.shows("⌘J") && t.shows("item") && t.shows("tag") && !t.shows("invoice")
         t.click(gp_suggest(1))
         assert gp_text(t) == "select * from shop.item" && ui.Scene.focused(t.w) == editor
         // Nothing for a name already whole, inside a string or a comment.
-        assert !t.shows("cmd-J:")
+        assert !t.shows("⌘J")
         gp_clear(mut t)
         gp_type(mut t, "select 'sel")
-        assert !t.shows("cmd-J:")
+        assert !t.shows("⌘J")
         gp_clear(mut t)
         gp_type(mut t, "-- sel")
-        assert !t.shows("cmd-J:")
+        assert !t.shows("⌘J")
         // Pasting does not offer anything.
         gp_clear(mut t)
         t.clipboard = "sel"
         t.cmd('v')
-        assert gp_text(t) == "sel" && !t.shows("cmd-J:")
+        assert gp_text(t) == "sel" && !t.shows("⌘J")
         // cmd-J still opens the list that takes Enter, filtered by the word.
         gp_clear(mut t)
         gp_type(mut t, "sel")
         t.cmd('j')
-        assert t.shows("select    (keyword)") && !t.shows("cmd-J:")
+        assert t.shows("selectkeyword") && !t.shows("⌘J")
         t.key(.Enter)
         assert gp_text(t) == "select"
         // Typing asked the server nothing.
@@ -158,6 +158,8 @@ test "[SQL-09] names are offered while typing, without taking Enter, Tab or the 
 priv const GP_ROUTES: str = """
 FormName=field;FormHost=field;FormPort=field;FormUser=field;FormPassword=field;FormDbname=field;FormSslmode=field;FormUrl=field
 FormFolder=field;FormRootCert=field;FormStartup=field;FormSsh=field;ConnSearch=field
+TestConnection=tab;CancelConnect=tab;ToggleAdvanced=tab;FormMenu=tab;PickSslmode=tab;PickEnv=Change environment;PickColour=Change connection colour;ConnectProfile=Connect to
+Menu=tab;Explain=Explain;FormatSql=Format;ClearFilters=Clear filters;CopyConnectionUrl=Copy this connection;PinMatching=Schemas: pin all;UnhideAll=Schemas: unhide all;ToggleSystem=Schemas: system;ShowStructure=Show structure;ToggleFilterRow=Add a column filter;FilterMode=Edit WHERE;ClearWhere=tab
 ApplyUrl=Fill form from URL;DropUrlSettings=tab;CycleEnv=Change environment;ToggleReadOnly=Toggle read-only;CycleColour=Change connection colour
 NewConnection=New connection form;SaveProfile=Save connection;Connect=Connect;UseProfile=Use connection
 EditProfile=Edit connection ;DuplicateProfile=Duplicate connection;CopyProfileUrl=Copy URL of connection;AskForgetProfile=Delete connection
@@ -256,7 +258,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         let from = std.text.split(state, "pub enum Act {")[1].clone()
         let body = std.text.split(from, "\n}")[0].clone()
         let drawn = ""
-        for file in ["draw", "draw_side", "draw_table", "draw_dialog", "import", "ddl", "history", "complete"] {
+        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "draw_dialog", "import", "ddl", "history", "complete"] {
             let source = gp_read("$root/pkg/app/$file.blood")
             assert source != "<missing>"
             drawn.push(source)
@@ -284,6 +286,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         t.click(testkit.side("g${gp_oid(t)}-Functions"))
         t.click_table("item")
         t.pick_filter_column("price")
+        t.open_filter()
         t.fill(testkit.in_body("filter").child("value"), "1")
         t.key(.Enter)
         gp_labels(t, mut labels)
@@ -325,7 +328,8 @@ test "[WIN-04] Tab reaches the form, the record sidebar and the buttons of every
         std.sys.write_text("$here/in.csv", "name,price\nfig,1\n")?
         let t = testkit.start(here)
         defer t.close()
-        let form: Vec<ui.Id> = [testkit.form("url"), testkit.form("apply_url"), testkit.form("name"), testkit.form("folder"), testkit.form("host"), testkit.form("port"), testkit.form("user"), testkit.form("password"), testkit.form("dbname"), testkit.form("sslmode"), testkit.form("rootcert"), testkit.form("ssh"), testkit.form("startup"), testkit.form("env"), testkit.form("colour_row").child("colour"), testkit.form("readonly"), testkit.form("actions").child("connect"), testkit.form("actions").child("save"), testkit.form("actions").child("new")]
+        let form: Vec<ui.Id> = [testkit.form("url"), testkit.form("apply_url"), testkit.form("name"), testkit.form("folder"), testkit.form("host"), testkit.form("port"), testkit.form("user"), testkit.form("password"), testkit.form("dbname"), testkit.form("sslmode"), testkit.form("rootcert"), testkit.form("ssh"), testkit.form("startup"), testkit.form("env"), testkit.form("colour").child("red"), testkit.form("readonly"), testkit.form("actions").child("connect"), testkit.form("actions").child("save"), testkit.root().child("connect").child("saved").child("head").child("new")]
+        t.show_advanced()
         gp_reaches(mut t, form)
         t.connect("dbx_gp_tab")
         t.click_schema("shop")
@@ -348,21 +352,21 @@ test "[WIN-04] Tab reaches the form, the record sidebar and the buttons of every
         t.run_command("import csv")
         t.fill(gp_path(), "$here/in.csv")
         t.key(.Enter)
-        let options = testkit.in_body("dialog").child("options")
-        gp_reaches(mut t, [gp_path(), options.child("header"), options.child("nulls"), options.child("nulltext"), testkit.in_body("dialog").child("plan").child("map0"), gp_dialog("import"), gp_dialog("close")])
+        let options = testkit.sheet().child("options")
+        gp_reaches(mut t, [gp_path(), options.child("header"), options.child("nulls"), options.child("nulltext"), testkit.sheet().child("plan").child("map0"), gp_dialog("import"), gp_dialog("close")])
         t.key(.Escape)
         t.run_command("dump with pg_dump")
-        let dump = testkit.in_body("dialog").child("options")
+        let dump = testkit.sheet().child("options")
         gp_reaches(mut t, [gp_path(), dump.child("format"), dump.child("content"), gp_dialog("run"), gp_dialog("close")])
         t.key(.Escape)
         t.run_command("create index")
-        gp_reaches(mut t, [testkit.in_body("dialog").child("flag"), gp_dialog("run"), gp_dialog("close")])
+        gp_reaches(mut t, [testkit.sheet().child("flag"), gp_dialog("run"), gp_dialog("close")])
         t.key(.Escape)
         t.cmd('t')
         t.click(app.editor_focus_id(t.active_tab()))
         t.type_text("delete from shop.tag")
         t.key(.Enter, ui.Mods { cmd: true })
-        gp_reaches(mut t, [testkit.in_body("dialog").child("info").child("copy"), testkit.in_body("dialog").child("text"), gp_dialog("confirm"), gp_dialog("close")])
+        gp_reaches(mut t, [testkit.sheet().child("info").child("copy"), testkit.sheet().child("text"), gp_dialog("confirm"), gp_dialog("close")])
         t.key(.Escape)
         gp_drop("dbx_gp_tab")
     }
@@ -395,7 +399,7 @@ test "[WIN-04] columns, values, objects, the sidebar and folders without the poi
         for _ in 0..4 { t.key(.PageDown) }
         assert t.shows("z60")
         for _ in 0..4 { t.key(.PageUp) }
-        assert t.shows("Schemas") && !t.shows("z60")
+        assert t.shows("SCHEMAS") && !t.shows("z60")
         t.run_command("open or close folder reports")
         assert t.s.app.windows[0].sidebar.closed_folders.contains("reports")
         t.run_command("rename scratch file old.sql")
@@ -446,7 +450,7 @@ test "[IO-05] a custom-format dump of the database and of one schema restore wit
         defer t.close()
         t.connect("dbx_gp_dump")
         t.run_command("dump with pg_dump")
-        t.click(testkit.in_body("dialog").child("options").child("format"))
+        t.click(testkit.sheet().child("options").child("format"))
         assert t.shows("--format=custom")
         t.fill(gp_path(), "$here/all.dump")
         t.click(gp_dialog("run"))
@@ -457,7 +461,7 @@ test "[IO-05] a custom-format dump of the database and of one schema restore wit
 
         t.run_command("dump schema shop")
         assert t.shows("Dump schema shop") && t.shows("--schema=")
-        t.click(testkit.in_body("dialog").child("options").child("format"))
+        t.click(testkit.sheet().child("options").child("format"))
         t.fill(gp_path(), "$here/shop.dump")
         t.click(gp_dialog("run"))
         assert t.shows("Finished")
@@ -498,7 +502,8 @@ priv fn gp_tls_form(mut t: testkit.Harness, host: str, mode: str, ca: str) needs
     t.fill(testkit.form("port"), GP_TLS_PORT)
     t.fill(testkit.form("host"), host)
     t.fill(testkit.form("password"), testkit.PASSWORD)
-    t.fill(testkit.form("sslmode"), mode)
+    t.choose("sslmode", mode)
+    t.show_advanced()
     t.fill(testkit.form("rootcert"), ca)
     t.click(testkit.form("actions").child("connect"))
 }
@@ -576,6 +581,7 @@ priv fn gp_ssh_form(mut t: testkit.Harness, root: str, host: str, port: str, des
     t.fill(testkit.form("host"), host)
     t.fill(testkit.form("password"), testkit.PASSWORD)
     t.fill(testkit.form("dbname"), db)
+    t.show_advanced()
     t.fill(testkit.form("ssh"), dest)
     t.click(testkit.form("actions").child("connect"))
 }
@@ -600,7 +606,7 @@ test "[CONN-05] a tunnel through a real sshd carries the session, pg_dump and TL
         let before = gp_forwards(root, "54329")
         let t = testkit.start(here)
         defer t.close()
-        t.fill(testkit.form("sslmode"), "disable")
+        t.choose("sslmode", "disable")
         gp_ssh_form(mut t, root, "127.0.0.1", "54329", "testbox", "dbx_gp_ssh")
         assert t.s.app.windows[0].conn is .Connected
         let local = t.s.app.windows[0].tunnel_port
@@ -624,7 +630,7 @@ test "[CONN-05] a tunnel through a real sshd carries the session, pg_dump and TL
         t.cmd('n')
         t.s.win = 2
         t.paint()
-        t.fill(testkit.form("sslmode"), "disable")
+        t.choose("sslmode", "disable")
         gp_ssh_form(mut t, root, "127.0.0.1", "54329", "behind", "dbx_gp_ssh")
         assert t.s.app.windows[1].conn is .Connected
         t.run_command("disconnect")
@@ -633,7 +639,7 @@ test "[CONN-05] a tunnel through a real sshd carries the session, pg_dump and TL
         t.cmd('n')
         t.s.win = 3
         t.paint()
-        t.fill(testkit.form("sslmode"), "disable")
+        t.choose("sslmode", "disable")
         gp_ssh_form(mut t, root, "127.0.0.1", "54329", "stranger", "dbx_gp_ssh")
         assert t.s.app.windows[2].conn is .Failed && t.shows("Host key verification failed")
 
@@ -641,7 +647,8 @@ test "[CONN-05] a tunnel through a real sshd carries the session, pg_dump and TL
         t.cmd('n')
         t.s.win = 4
         t.paint()
-        t.fill(testkit.form("sslmode"), "verify-full")
+        t.choose("sslmode", "verify-full")
+        t.show_advanced()
         t.fill(testkit.form("rootcert"), "$root/.local/tls/ca.crt")
         gp_ssh_form(mut t, root, "localhost", GP_TLS_PORT, "testbox", "postgres")
         assert t.s.app.windows[3].conn is .Connected && gp_encrypted(mut t)
@@ -664,8 +671,10 @@ test "[WIN-05] filters, WHERE, sort and the window's size come back after a rest
             t.click_schema("shop")
             t.click_table("item")
             t.pick_filter_column("price")
+            t.open_filter()
             t.fill(testkit.in_body("filter").child("value"), "1")
             t.key(.Enter)
+            t.cmd('e')
             t.fill(app.where_field_id(), "id > 5")
             t.key(.Enter)
             // Descending by id: two clicks on its header.

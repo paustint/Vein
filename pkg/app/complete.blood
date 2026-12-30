@@ -23,7 +23,7 @@ pub struct Completion {
 
 priv const KEYWORDS: str = "select from where join left right inner outer on group by order having limit offset insert into values update set delete returning distinct and or not null is in like ilike between exists case when then else end as union all with create alter drop table view index begin commit rollback count sum avg min max coalesce"
 
-pub fn completion_field_id() -> ui.Id { ui.key("win").child("all").child("float").child("complete").child("find") }
+pub fn completion_field_id() -> ui.Id { ui.key("win").child("all").child("float").child("middle").child("complete").child("find") }
 
 priv fn word_byte(b: u8) -> bool {
     (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b >= 128u8
@@ -213,10 +213,10 @@ pub fn shown_suggestion(w: app.Win, t: app.Tab) -> bool {
 /// that does, and a click takes a name.
 pub fn suggestion_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(c) = w.suggest else { return }
-    app.bar(mut v, "suggest", l.side) { mut v =>
-        v.label("cmd-J:")
+    v.row("suggest", ui.Box { h: .Fixed(app.LINE_H), gap: 4.0, align: .Center, style: l.raised, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.text("key", "⌘J", l.note)
         for n in 0..c.all.len() {
-            app.button(mut v, "s$n", c.all[n].text, l.item, .SuggestPick { index: n })
+            v.button_box("s$n", c.all[n].text, .Hug, .Fixed(22.0), l.item, .SuggestPick { index: n })
         }
     }
 }
@@ -225,17 +225,18 @@ pub fn completion_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(c) = w.completion else { return }
     let found = app.found_completions(c)
     let first = if c.cursor >= COMPLETIONS_SHOWN { c.cursor - COMPLETIONS_SHOWN + 1 } else { 0 }
-    let shown = std.num.max(std.num.min(found.len(), COMPLETIONS_SHOWN), 1)
-    v.col("complete", ui.Box { h: .Fixed(30.0 + shown.to_f64().to_f32() * app.LINE_H + 4.0), style: l.side }) { mut v =>
-        v.field("find", "Complete a name from the catalog", c.find, ui.FieldSpec { h: .Fixed(30.0) }, { move x => app.Act.CompleteText { text: x } })
+    v.col("complete", ui.Box { w: .Fixed(app.FLOAT_W), h: .Hug, gap: 1.0, style: l.popup }) { mut v =>
+        app.list_field(mut v, "find", "Complete a name from the catalog", c.find, l, { move x => app.Act.CompleteText { text: x } })
         v.on_key(.Up, ui.Mods {}, app.Act.CompleteMove { delta: -1 })
         v.on_key(.Down, ui.Mods {}, app.Act.CompleteMove { delta: 1 })
         v.on_key(.Enter, ui.Mods {}, app.Act.CompleteAccept)
         v.on_key(.Escape, ui.Mods {}, app.Act.CompleteClose)
+        v.spacer("space", .Fill, .Fixed(4.0))
         for n in first..std.num.min(found.len(), first + COMPLETIONS_SHOWN) {
             let item = c.all[found[n]]
-            app.wide(mut v, "c$n", "${item.text}    (${item.kind})", if n == c.cursor { l.on } else { l.item }, .CompletePick { index: n })
+            let icon: theme.Icon = if item.kind == "table" || item.kind == "view" { .Table2 } else if item.kind == "schema" { .Layers } else if item.kind.starts_with("column") { .Columns3 } else { .Terminal }
+            app.list_row(mut v, "c$n", icon, item.text, item.kind, n == c.cursor, l, .CompletePick { index: n })
         }
-        if found.is_empty() { app.text_line(mut v, "none", "Nothing read so far matches", l.dim) }
+        if found.is_empty() { app.text_line(mut v, "none", "Nothing read so far matches", l.note) }
     }
 }

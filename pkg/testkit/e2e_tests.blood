@@ -38,10 +38,10 @@ test "[CONN-07] connect from the form, see schemas, and a wrong password says wh
         defer t.close()
         assert t.shows("Saved connections")
         t.connect("dbx_e2e_conn")
-        assert t.shows("> shop") && t.shows("> other") && !t.shows("> pg_catalog")
+        assert t.lists("shop") && t.lists("other") && !t.lists("pg_catalog")
         assert t.shows("postgres@127.0.0.1:54329/dbx_e2e_conn")
-        t.click(testkit.status("disconnect"))
-        assert t.shows("Saved connections") && !t.shows("> shop")
+        t.connection_menu("disconnect")
+        assert t.shows("Saved connections") && !t.lists("shop")
         t.click(testkit.form("actions").child("connect"))
         assert t.shows("postgres@127.0.0.1:54329")
         t.cmd('n')
@@ -67,7 +67,7 @@ test "[CAT-04] search finds a table by schema.table, and schemas open lazily" {
         t.type_text("oth.thi")
         assert t.shows("other.thing")
         t.click_table("thing")
-        assert t.shows("other.thing") && t.shows("no rows")
+        assert t.shows("other.thing") && t.shows("No rows")
         drop("dbx_e2e_cat")
     }
 }
@@ -80,13 +80,13 @@ test "[DATA-02] a table shows 300 rows at a time and pages forward and back" {
         let t = testkit.start(dir.join(".")?)
         defer t.close()
         open_items(mut t, "dbx_e2e_page")
-        assert t.shows("rows 1-300") && t.shows("item-1") && t.shows("NULL")
+        assert t.shows("Rows 1–300") && t.shows("item-1") && t.shows("NULL")
         t.click(testkit.action("next"))
-        assert t.shows("rows 301-600") && t.shows("item-301")
+        assert t.shows("Rows 301–600") && t.shows("item-301")
         t.click(testkit.action("next"))
-        assert t.shows("rows 601-650") && t.shows("(end)")
+        assert t.shows("Rows 601–650") && t.shows("of 650")
         t.click(testkit.action("prev"))
-        assert t.shows("rows 301-600") && t.shows("item-301")
+        assert t.shows("Rows 301–600") && t.shows("item-301")
         t.click(testkit.action("count"))
         assert t.shows("650 rows in total")
         let catalog: u64 = 0
@@ -105,7 +105,7 @@ test "[EDIT-03] edit a cell, review the SQL, apply it in one transaction" {
         defer t.close()
         open_items(mut t, "dbx_e2e_edit")
         t.edit_cell(0, 1, "renamed")
-        assert t.shows("renamed") && t.shows("Apply 1… (cmd-S)")
+        assert t.shows("renamed") && t.shows("1 change")
         assert value("dbx_e2e_edit", "select name from shop.item where id = 1") == "item-1"
         t.cmd('s')
         assert t.shows("update \"shop\".\"item\" set \"name\" = 'renamed'")
@@ -131,9 +131,9 @@ test "[EDIT-04] a row changed by someone else is not overwritten" {
         t.cmd('s')
         assert t.shows("Not saved:") && t.shows("changed or deleted by someone else")
         assert value("dbx_e2e_conflict", "select string_agg(name, ',' order by id) from shop.item where id < 3") == "item-1,theirs"
-        assert t.shows("Apply 2… (cmd-S)")
+        assert t.shows("2 changes")
         t.click(testkit.action("discard"))
-        t.click(testkit.in_body("dialog").child("actions").child("discard"))
+        t.click(testkit.sheet().child("actions").child("discard"))
         assert t.shows("theirs") && !t.shows("also mine")
         drop("dbx_e2e_conflict")
     }
@@ -207,7 +207,7 @@ test "[CONN-01] a saved connection keeps its password in the keychain, not in fi
         assert !std.sys.Fs.read_text("$root/config/log.jsonl")?.contains("secret")
         assert t.keychain.len() == 1
         t.fill(testkit.form("password"), "x")
-        t.click(testkit.root().child("connect").child("saved").index(0).child("use"))
+        t.click(app.saved_id(0))
         assert t.s.app.windows[1].form.password == "sup3r-secret"
         drop("dbx_e2e_save")
     }

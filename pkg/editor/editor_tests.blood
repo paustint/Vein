@@ -83,8 +83,8 @@ priv fn area(w: ui.Scene<Pane>, right: bool) -> ui.Rect {
     w.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
 }
 
-/// Headless runs have no font host, so measurement falls back to 0.6 em of the 13 pt font.
-const CELL: f32 = 7.8
+/// Headless runs have no font host, so measurement falls back to 0.6 em of the 14 pt font.
+const CELL: f32 = 8.4
 
 /// The window point at display column `col` of screen row `row`.
 priv fn at(w: ui.Scene<Pane>, right: bool, row: u64, col: f32) -> (f32, f32) {
@@ -147,7 +147,7 @@ test "[SQL-04] line numbers show and only visible lines are declared" {
     let (h, w) = start(text, "")
     let shown = screen(w)
     assert shown.contains("row_0")
-    assert shown.contains("row_19")
+    assert shown.contains("row_16")
     assert shown.contains("  1")
     assert !shown.contains("row_200")
     assert w.a11y_count() < 800
@@ -166,9 +166,9 @@ test "[SQL-04] the view follows the caret down and back up" {
     for i in 0..200 { text.push("line${i}!\n") }
     let (h, w) = start(text, "")
     click(mut w, mut h, false, 0, 0.0)
-    assert h.left.rows == 19
+    assert h.left.rows == 16
     for _i in 0..25 { plain(mut w, mut h, .Down) }
-    assert h.left.top == 7
+    assert h.left.top == 10
     assert screen(w).contains("line25!")
     assert !screen(w).contains("line5!")
     for _i in 0..25 { plain(mut w, mut h, .Up) }
@@ -421,7 +421,7 @@ test "[SQL-04] the wheel scrolls without moving the caret" {
     let (h, w) = start(text, "")
     click(mut w, mut h, false, 0, 1.0)
     let (x, y) = at(w, false, 2, 1.0)
-    send(mut w, mut h, .Wheel { x, y, dy: 180.0 })
+    send(mut w, mut h, .Wheel { x, y, dy: 210.0 })
     assert h.left.top == 10
     assert h.left.caret() == 1
     assert screen(w).contains("v10;")
@@ -481,7 +481,7 @@ test "[SQL-04] a 5000 line file stays responsive while typing and scrolling" {
     let text = ""
     for i in 0..5000 { text.push("select ${i} from t where x = 1\n") }
     let (h, w) = start(text, "")
-    click(mut w, mut h, false, 0, 0.0)
+    click(mut w, mut h, false, 0, 1.0)
     let t0 = std.perf.now_ns()
     for _i in 0..20 {
         kind_in(mut w, mut h, "a")

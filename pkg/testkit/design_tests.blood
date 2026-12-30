@@ -1,0 +1,294 @@
+/// The redesigned screens: the connection form, menus, the bars and empty states.
+namespace testkit
+
+priv fn ds_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, "create schema shop; create table shop.item(id int primary key, name text); insert into shop.item select i, 'item-' || i from generate_series(1, 5) i; create table shop.bare(id int primary key)")
+}
+
+priv fn ds_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn ds_open(mut t: testkit.Harness, db: str, table: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table(table)
+}
+
+/// Fills in the test server and saves it as `name`.
+priv fn ds_save(mut t: testkit.Harness, name: str, db: str, password: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.root().child("connect").child("saved").child("head").child("new"))
+    t.fill(testkit.form("name"), name)
+    t.fill(testkit.form("host"), testkit.HOST)
+    t.fill(testkit.form("port"), "54329")
+    t.fill(testkit.form("password"), password)
+    t.fill(testkit.form("dbname"), db)
+    t.choose("sslmode", "disable")
+    t.click(testkit.form("actions").child("save"))
+}
+
+test "[CONN-08] Test connection tries the form's settings without connecting the window" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("host"), testkit.HOST)
+        t.fill(testkit.form("port"), "54329")
+        t.fill(testkit.form("password"), "wrong")
+        t.choose("sslmode", "disable")
+        t.click(testkit.form("actions").child("test"))
+        assert t.shows("password authentication failed") && !t.s.app.windows[0].trial.ok
+        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.click(testkit.form("actions").child("test"))
+        assert t.shows("Connection works") && t.s.app.windows[0].trial.ok
+        assert t.s.app.windows[0].conn is .Disconnected && t.shows("Saved connections")
+        // A port that cannot be one is said, not tried.
+        t.fill(testkit.form("port"), "99999")
+        t.click(testkit.form("actions").child("test"))
+        assert t.shows("Port must be a number")
+        // Stopped, it says nothing later.
+        t.fill(testkit.form("port"), "54329")
+        t.hold = true
+        t.click(testkit.form("actions").child("test"))
+        assert t.shows("Testing…")
+        t.click(testkit.form("actions").child("test"))
+        t.hold = false
+        t.pump()
+        assert !t.shows("Testing…") && !t.shows("Connection works")
+    }
+}
+
+test "[CONN-01] a click picks a saved connection and Save keeps it, a double click connects" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ds_save(mut t, "first", "postgres", testkit.PASSWORD)
+        ds_save(mut t, "second", "template1", testkit.PASSWORD)
+        assert t.s.app.profiles.len() == 2
+        t.click(app.saved_id(0))
+        assert t.s.app.windows[0].form.editing == "first" && t.s.app.windows[0].form.password == testkit.PASSWORD
+        t.fill(testkit.form("name"), "renamed")
+        t.click(testkit.form("actions").child("save"))
+        assert t.s.app.profiles.len() == 2 && t.s.app.profiles[0].name == "renamed"
+        let .Some(r) = t.w.rect_of(app.saved_id(1)) else { assert false; return }
+        t.send(.Down { x: r.x + 60.0, y: r.y + 12.0 })
+        t.send(.Up { x: r.x + 60.0, y: r.y + 12.0 })
+        assert !(t.s.app.windows[0].conn is .Connected)
+        t.send(.Down { x: r.x + 60.0, y: r.y + 12.0 })
+        t.send(.Up { x: r.x + 60.0, y: r.y + 12.0 })
+        assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[0].profile.dbname == "template1"
+        assert app.window_title(t.s.app.windows[0]) == "second · template1"
+    }
+}
+
+test "[CONN-01] a port that is not one is refused, not replaced by 5432" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("port"), "54x")
+        t.click(testkit.form("actions").child("save"))
+        assert t.s.app.profiles.is_empty() && t.shows("Not saved: the port must be")
+    }
+}
+
+test "[CONN-02] Return fills the form from a URL, and connects from the other fields" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("url"), "postgres://postgres@${testkit.HOST}:54329/postgres?sslmode=disable")
+        t.key(.Enter)
+        assert t.s.app.windows[0].form.port == "54329" && t.s.app.windows[0].conn is .Disconnected
+        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.key(.Enter)
+        assert t.s.app.windows[0].conn is .Connected
+    }
+}
+
+test "[CONN-03] a password that arrives late is not put in another connection's form" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ds_save(mut t, "first", "postgres", "one")
+        let account = t.s.app.profiles[0].account()
+        t.click(testkit.root().child("connect").child("saved").child("head").child("new"))
+        t.fill(testkit.form("host"), "elsewhere.example")
+        let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+        app.update(mut t.s.app, app.Msg { win: 1, act: .PasswordLoaded { account, password: "one" } }, mut cmds)
+        assert t.s.app.windows[0].form.password.is_empty()
+    }
+}
+
+test "[CONN-03] settings and queries kept under the old name move to the new one, once" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        assert host.adopt("$root/dbx", "$root/Vein") == "$root/Vein"
+        std.sys.Fs.make_dir_all("$root/dbx")?
+        std.sys.write_text("$root/dbx/a.sql", "select 1")?
+        assert host.adopt("$root/dbx", "$root/Vein") == "$root/Vein"
+        assert sp_read("$root/Vein/a.sql") == "select 1"
+        // What is there already is never replaced.
+        std.sys.Fs.make_dir_all("$root/dbx")?
+        std.sys.write_text("$root/dbx/a.sql", "select 2")?
+        assert host.adopt("$root/dbx", "$root/Vein") == "$root/Vein"
+        assert sp_read("$root/Vein/a.sql") == "select 1" && sp_read("$root/dbx/a.sql") == "select 2"
+    }
+}
+
+test "[CONN-07] connecting can be cancelled, and the form is there again" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("host"), testkit.HOST)
+        t.fill(testkit.form("port"), "54329")
+        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.choose("sslmode", "disable")
+        t.hold = true
+        t.click(testkit.form("actions").child("connect"))
+        assert t.s.app.windows[0].conn is .Connecting && t.shows("Connecting to")
+        t.click(testkit.form("actions").child("cancel"))
+        t.hold = false
+        t.pump()
+        assert !(t.s.app.windows[0].conn is .Connected) && t.shows("Saved connections") && t.shows("Cancelled")
+    }
+}
+
+test "[DATA-04] filters are chips that a click removes, and an empty page offers the way back" {
+    provide { pq.Libpq, std.sys.Host } {
+        ds_seed("dbx_ds_chips")
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ds_open(mut t, "dbx_ds_chips", "item")
+        t.pick_filter_column("id")
+        t.fill(testkit.in_body("filter").child("value"), "3")
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[0].table.base.len() == 1
+        t.where_sql("name = 'nobody'")
+        assert t.shows("No row matches the filters") && t.shows("WHERE name = 'nobody'")
+        t.click(testkit.in_body("chips").child("where_chip"))
+        assert t.s.app.windows[0].tabs[0].table.base.len() == 1
+        t.click(testkit.in_body("chips").child("chip0"))
+        assert t.s.app.windows[0].tabs[0].table.base.len() == 5
+        t.where_sql("false")
+        t.click(testkit.in_body("note").child("clear"))
+        assert t.s.app.windows[0].tabs[0].table.base.len() == 5 && t.w.rect_of(testkit.in_body("chips")).is_none()
+        // A table with nothing in it offers its first row.
+        t.click_table("bare")
+        assert t.shows("This table is empty")
+        t.click(testkit.in_body("note").child("first"))
+        assert t.s.app.windows[0].tabs[1].table.staged.count() == 1
+        ds_drop("dbx_ds_chips")
+    }
+}
+
+test "[EDIT-03] the bar of pending changes is there only while there are any" {
+    provide { pq.Libpq, std.sys.Host } {
+        ds_seed("dbx_ds_pending")
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ds_open(mut t, "dbx_ds_pending", "item")
+        assert t.w.rect_of(testkit.pending("review")).is_none()
+        t.edit_cell(0, 1, "renamed")
+        t.click(testkit.action("insert"))
+        assert t.shows("2 changes") && t.shows("1 edited, 1 new")
+        t.click(testkit.pending("review"))
+        assert t.shows("Review changes") && t.shows("update")
+        t.key(.Escape)
+        t.click(testkit.pending("discard"))
+        t.click(testkit.sheet().child("actions").child("discard"))
+        assert t.w.rect_of(testkit.pending("review")).is_none() && !t.shows("renamed")
+        ds_drop("dbx_ds_pending")
+    }
+}
+
+test "[WIN-02] menus close on Escape, on a click outside and after a choice" {
+    provide { pq.Libpq, std.sys.Host } {
+        ds_seed("dbx_ds_menus")
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ds_open(mut t, "dbx_ds_menus", "item")
+        t.click(testkit.action("more"))
+        assert t.shows("Duplicate row")
+        t.key(.Escape)
+        assert !t.shows("Duplicate row") && t.s.app.windows[0].tabs.len() == 1
+        t.click(testkit.action("more"))
+        t.click_at(600.0, 600.0)
+        assert !t.shows("Duplicate row")
+        t.more("record")
+        assert t.s.app.windows[0].show_record && !t.shows("Duplicate row")
+        // The menu is beside the record sidebar now, under its own button.
+        t.more("export")
+        assert t.shows("Export CSV")
+        ds_drop("dbx_ds_menus")
+    }
+}
+
+test "[WIN-02] with more tabs than fit, the open one stays in view and a menu lists all" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("postgres")
+        for _ in 0..14 { t.cmd('t') }
+        let bar = testkit.root().child("cols").child("main").child("tabs")
+        let last = t.active_tab()
+        let first = t.s.app.windows[0].tabs[0].id
+        let .Some(r) = t.w.rect_of(bar.child("tab$last")) else { assert false; return }
+        assert r.x + r.w <= 1280.0 && t.w.rect_of(bar.child("tab$first")).is_none()
+        t.click(bar.child("all"))
+        t.click(app.menu_id().child("go$first"))
+        assert t.active_tab() == first && t.w.rect_of(bar.child("tab$first")).is_some()
+    }
+}
+
+/// How many marks, fills or rings, are painted in `color`.
+priv fn ds_painted(t: testkit.Harness, color: u32) -> u64 {
+    let n: u64 = 0
+    for p in t.w.slab.v.decl.paints { if p.mark.fill == theme.rgb(color) || p.mark.border_color == theme.rgb(color) { n += 1 } }
+    n
+}
+
+test "[EDIT-02] the selection, the cursor and what is staged are painted, not only marked" {
+    provide { pq.Libpq, std.sys.Host } {
+        ds_seed("dbx_ds_paint")
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ds_open(mut t, "dbx_ds_paint", "item")
+        let (x, y) = t.cell(1, 1)
+        t.click_at(x, y)
+        let one = ds_painted(t, theme.SELECTION)
+        assert one > 0 && ds_painted(t, theme.ACCENT) == 1 && ds_painted(t, theme.ROW_INSERTED) == 0
+        t.key(.Down, ui.Mods { shift: true })
+        assert ds_painted(t, theme.SELECTION) == one * 2
+        t.edit_cell(0, 1, "renamed")
+        assert ds_painted(t, theme.ROW_EDITED) > 0
+        t.click(testkit.action("insert"))
+        assert ds_painted(t, theme.ROW_INSERTED) > 1
+        let (gx, gy) = t.cell(2, 0)
+        t.click_at(gx - 40.0, gy)
+        t.more("delete")
+        assert ds_painted(t, theme.ROW_DELETED) > 1
+        ds_drop("dbx_ds_paint")
+    }
+}

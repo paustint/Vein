@@ -1,10 +1,12 @@
 namespace grid
 
-pub const ROW_H: f32 = 24.0
-pub const HEADER_H: f32 = 26.0
-/// Advance of one character of the 12 pt monospace cell font.
-pub const CHAR_W: f32 = 7.3
-pub const CELL_PAD: f32 = 6.0
+pub const ROW_H: f32 = 27.0
+pub const HEADER_H: f32 = 30.0
+/// Advance of one character of the 13 pt monospace cell font.
+pub const CHAR_W: f32 = 7.9
+pub const CELL_PAD: f32 = 8.0
+/// Room before the title of a key column, for its mark.
+pub const KEY_W: f32 = 18.0
 pub const MIN_COL_W: f32 = 48.0
 pub const MAX_AUTO_COL_W: f32 = 360.0
 pub const MAX_COL_W: f32 = 1200.0
@@ -306,7 +308,7 @@ pub fn State.width(s: grid.State, d: grid.Data, col: u64) -> f32 {
         }
         if len > most { most = len }
     }
-    std.num.min(std.num.max(most.to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0 + 2.0, MIN_COL_W), MAX_AUTO_COL_W)
+    std.num.min(std.num.max(most.to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0 + 2.0 + (if d.is_key(col) { KEY_W } else { 0.0 }), MIN_COL_W), MAX_AUTO_COL_W)
 }
 
 /// Width of the row-number gutter.
@@ -479,7 +481,8 @@ pub const EDIT_MIN_W: f32 = 110.0
 /// that columns are where the header says, for the eye and for the pointer alike.
 pub fn State.bare(s: grid.State, over: Option<(f32, f32)>, x: f32, w: f32) -> (f32, f32) {
     let .Some(o) = over else { return (x, w) }
-    if x + w <= o.0 || x >= o.1 { return (x, w) }
+    // Sums of widths taken in another order differ in the last digits.
+    if x + w <= o.0 + 0.5 || x >= o.1 - 0.5 { return (x, w) }
     let start = std.f32.min(o.1, x + w)
     (start, x + w - start)
 }

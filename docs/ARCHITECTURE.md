@@ -56,5 +56,5 @@ Inside a user's manual transaction, apply uses a SAVEPOINT instead of BEGIN.
 3. Command palette, tree, context menus, tabs (drawn with ui/ui.kit).
 
 ## Storage
-`~/Library/Application Support/dbx/` : `connections.json`, `state.json`, `log/*.jsonl`, catalog cache.
-Scratch SQL: user-chosen folder (default `~/Documents/dbx/`). Passwords: Keychain only.
+`~/Library/Application Support/Vein/` : `connections.json`, `state.json`, `log/*.jsonl`, catalog cache.
+Scratch SQL: user-chosen folder (default `~/Documents/Vein/`). Passwords: Keychain only.

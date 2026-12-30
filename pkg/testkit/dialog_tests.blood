@@ -1,8 +1,8 @@
 /// Read-only dialogs share the same viewport, but receive text from different sources.
 namespace testkit
 
-priv fn viewer_id() -> ui.Id { testkit.in_body("dialog").child("text") }
-priv fn copy_id() -> ui.Id { testkit.in_body("dialog").child("info").child("copy") }
+priv fn viewer_id() -> ui.Id { testkit.sheet().child("text") }
+priv fn copy_id() -> ui.Id { testkit.sheet().child("info").child("copy") }
 
 priv fn scroll_text(mut t: testkit.Harness, dx: f32, dy: f32) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let .Some(r) = t.w.rect_of(viewer_id()) else {
@@ -46,11 +46,11 @@ test "[SAFE-03] long dialog exposes and copies a destructive statement below and
         assert t.clipboard == sql && t.shows("Run anyway")
         scroll_text(mut t, -100000.0, -100000.0)
         assert t.shows("first;statement")
-        t.click(testkit.in_body("dialog").child("actions").child("close"))
+        t.click(testkit.sheet().child("actions").child("close"))
         assert !t.shows("Run anyway") && t.s.app.windows[0].tabs[0].query.ran_sql.is_empty()
         t.key(.Enter, ui.Mods { cmd: true, shift: true })
         scroll_text(mut t, 100000.0, 100000.0)
-        t.click(testkit.in_body("dialog").child("actions").child("confirm"))
+        t.click(testkit.sheet().child("actions").child("confirm"))
         assert t.s.app.windows[0].tabs[0].query.ran_sql == sql
     }
 }
@@ -72,8 +72,8 @@ test "[EDIT-03] long dialog reviews every staged CSV insert and keeps Apply reac
         t.connect("dbx_dialog_csv")
         t.click_schema("shop")
         t.click_table("item")
-        t.click(testkit.action("import"))
-        let dialog = testkit.in_body("dialog")
+        t.more("import")
+        let dialog = testkit.sheet()
         t.fill(dialog.child("path"), "$root/items.csv")
         t.key(.Enter)
         t.click(dialog.child("actions").child("import"))
@@ -155,7 +155,7 @@ test "[IO-05] long dialog keeps late dump and restore errors accessible and copy
         t.connect("postgres")
         for command in ["dump with pg_dump", "restore a dump"] {
             t.run_command(command)
-            t.fill(testkit.in_body("dialog").child("path"), "/tmp/${wide_text()}${wide_text()}.dump")
+            t.fill(testkit.sheet().child("path"), "/tmp/${wide_text()}${wide_text()}.dump")
             // Deliver deterministic stderr instead of invoking a restore.
             let output = ""
             for i in 0..80 { output.push("message $i\n") }
@@ -168,7 +168,7 @@ test "[IO-05] long dialog keeps late dump and restore errors accessible and copy
             assert t.shows("final error from $command")
             t.click(copy_id())
             assert t.clipboard == "Failed\n$output"
-            t.click(testkit.in_body("dialog").child("actions").child("close"))
+            t.click(testkit.sheet().child("actions").child("close"))
             assert !t.shows("82 lines")
         }
     }

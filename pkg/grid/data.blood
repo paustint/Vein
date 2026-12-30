@@ -38,6 +38,8 @@ pub struct Data {
     pub numeric: Vec<bool> = []
     /// Columns that are NOT NULL, likewise.
     pub required: Vec<bool> = []
+    /// Columns of the key, which get a mark, likewise.
+    pub keys: Vec<bool> = []
     /// What each row is, whatever its place: selection and the open editor follow it.
     /// Empty when rows have no identity, and then places are all there is.
     pub ids: Vec<str> = []
@@ -46,6 +48,8 @@ pub struct Data {
 }
 
 pub fn Data.is_numeric(d: grid.Data, col: u64) -> bool { col < d.numeric.len() && d.numeric[col] }
+
+pub fn Data.is_key(d: grid.Data, col: u64) -> bool { col < d.keys.len() && d.keys[col] }
 
 pub fn Data.is_required(d: grid.Data, col: u64) -> bool { col < d.required.len() && d.required[col] }
 

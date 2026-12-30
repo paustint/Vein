@@ -180,20 +180,20 @@ priv fn shown(value: Option<str>) -> str {
 }
 
 pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.View<app.Act>) {
-    app.text_line(mut v, "title", "Import a .csv, .tsv or .json file. Rows are staged for review.", l.dim)
-    v.field("path", "File path", path, ui.FieldSpec { h: .Fixed(28.0) }, { move x => app.Act.DialogPath { text: x } })
+    app.dialog_head(mut v, "Import rows", "From a .csv, .tsv or .json file. Rows are staged for review, not written.", l)
+    v.field("path", "File path", path, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.DialogPath { text: x } })
     v.on_key(.Enter, ui.Mods {}, app.Act.Import)
     let ready = w.current_plan()
     if ready {
         if w.import_plan is .Some(p) {
             if p.is_json() {
-                app.bar(mut v, "options", l.bar) { mut v =>
+                app.bar(mut v, "options", l.raised) { mut v =>
                     app.button(mut v, "empty", if p.empty_is_null { "Empty strings: NULL" } else { "Empty strings: kept empty" }, l.item, .ImportEmptyIsNull)
                     v.label("JSON null and missing keys are NULL")
                 }
             } else {
-                app.bar(mut v, "options", l.bar) { mut v =>
-                    app.button(mut v, "header", if p.header { "[x] First line is a header" } else { "[ ] First line is a header" }, l.item, .ImportHeader)
+                app.bar(mut v, "options", l.raised) { mut v =>
+                    app.check(mut v, "header", "First line is a header", p.header, l, .ImportHeader)
                     let rule = match p.null_rule {
                         .Unquoted => "NULL: unquoted only"
                         .Quoted => "NULL: quoted or not"
@@ -201,33 +201,33 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
                     }
                     app.button(mut v, "nulls", rule, l.item, .ImportNullRule)
                     if !(p.null_rule is .Never) {
-                        v.field("nulltext", "NULL is written as (empty field)", p.null_text, ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(app.LINE_H) }, { move x => app.Act.ImportNullText { text: x } })
+                        v.field("nulltext", "NULL is written as (empty field)", p.null_text, ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(theme.CONTROL_H), style: l.field }, { move x => app.Act.ImportNullText { text: x } })
                     }
                 }
             }
             if !p.error.is_empty() { app.text_line(mut v, "parse", p.error, l.bad) }
-            v.scroll("plan", ui.Box { h: .Fill }) { mut v =>
-                app.text_line(mut v, "mapping", "File column -> table column (click to change)", l.dim)
+            v.scroll("plan", ui.Box { h: .Fixed(std.f32.max(v.vp().h - 380.0, 160.0)) }) { mut v =>
+                app.text_line(mut v, "mapping", "File column → table column (click to change)", l.note)
                 for c in 0..p.columns.len() {
                     let target = if p.mapping[c].is_empty() { "(leave out)" } else { p.mapping[c].clone() }
-                    app.wide(mut v, "map$c", "${p.columns[c]}  ->  $target", l.item, .ImportMap { col: c })
+                    app.wide(mut v, "map$c", "${p.columns[c]}  →  $target", l.item, .ImportMap { col: c })
                 }
                 let count = std.num.min(p.total, app.PREVIEW_ROWS)
-                app.text_line(mut v, "preview", "First $count of ${p.total} rows", l.dim)
+                app.text_line(mut v, "preview", "First $count of ${p.total} rows", l.note)
                 for r in 0..p.sample.len() {
                     let cells: Vec<str> = []
                     for c in 0..p.sample[r].len() {
                         if c < p.mapping.len() && !p.mapping[c].is_empty() { cells.push("${p.mapping[c]}=${shown(p.sample[r][c])}") }
                     }
-                    app.text_line(mut v, "row$r", std.text.join(cells, "   "), l.item)
+                    app.text_line(mut v, "row$r", std.text.join(cells, "   "), l.code)
                 }
             }
         }
     }
     app.text_line(mut v, "error", error, l.bad)
-    app.bar(mut v, "actions", l.bar) { mut v =>
+    app.dialog_actions(mut v) { mut v =>
         let label = if ready { "Stage rows" } else { "Preview" }
+        app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
         app.button(mut v, "import", label, l.primary, .Import)
-        app.button(mut v, "close", "Cancel", l.item, .CloseDialog)
     }
 }

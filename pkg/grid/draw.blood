@@ -36,23 +36,17 @@ priv fn fit(w: f32) -> u64 {
     if n < 1 { 1 } else { n }
 }
 
-// Cell styles are interned once per frame: background x (value, NULL) x (plain, cursor).
+// What is behind a cell, by index in `FILLS`.
 priv const BG_PLAIN: u64 = 0
 priv const BG_SELECTED: u64 = 1
 priv const BG_EDITED: u64 = 2
 priv const BG_DELETED: u64 = 3
 priv const BG_INSERTED: u64 = 4
 priv const BG_CONFLICT: u64 = 5
-priv const BGS: u64 = 6
 
-priv fn backdrop(kind: u64) -> ui.Color {
-    if kind == BG_SELECTED { return ui.Color.from_rgb(0x2b4a7a, 1.0) }
-    if kind == BG_EDITED { return ui.Color.from_rgb(0x5c4a14, 1.0) }
-    if kind == BG_DELETED { return ui.Color.from_rgb(0x5c1f24, 1.0) }
-    if kind == BG_INSERTED { return ui.Color.from_rgb(0x1d4d2b, 1.0) }
-    if kind == BG_CONFLICT { return ui.Color.from_rgb(0x8a2d78, 1.0) }
-    ui.Color.from_rgb(0x1c1d21, 1.0)
-}
+/// The fill behind a cell. The toolkit paints no `bg` and no border for a text node,
+/// so rows paint these themselves, under their cells.
+priv const FILLS: [u32; 6] = [theme.CANVAS, theme.SELECTION, theme.ROW_EDITED, theme.ROW_DELETED, theme.ROW_INSERTED, theme.ROW_CONFLICT]
 
 priv fn mark_bg(m: Option<grid.Mark>, selected: bool) -> u64 {
     if m is .Some(k) {
@@ -66,24 +60,28 @@ priv fn mark_bg(m: Option<grid.Mark>, selected: bool) -> u64 {
     if selected { BG_SELECTED } else { BG_PLAIN }
 }
 
-/// Grid lines, header lines and the dim ink, in one place.
-pub const GRID_RULE: u32 = 0x34363d
-pub const HEADER_RULE: u32 = 0x676a76
-pub const EDGE_HOT: u32 = 0xe01e3c
-
-priv fn cell_look(bg: ui.Color, ink: ui.Color, line: ui.Color, right: bool) -> ui.Style {
+priv fn cell_look(ink: ui.Color, right: bool, font: ui.Font, y: f32 = 0.0) -> ui.Style {
     ui.Style {
-        pad: ui.Insets.xy(CELL_PAD, 4.0)
-        bg: .Some(bg)
+        pad: ui.Insets.xy(CELL_PAD, y)
         color: .Some(ink)
-        border_w: 1.0
-        border: .Some(line)
-        font: ui.Font.sized(12.0, ui.FACE_MONO)
+        font
         // Alignment needs the text measured.
         text_align: if right { .Some(.Right) } else { .None }
         skip_text_measure: !right
         clip_children: true
     }
+}
+
+priv fn rule(mut v: ui.View<grid.Msg>, x: f32, y: f32, w: f32, h: f32, fill: u32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: theme.rgb(fill) })
+}
+
+/// A cell's fill, inside the rules at its right and under it.
+priv fn fill(mut v: ui.View<grid.Msg>, x: f32, w: f32, kind: u64) { rule(mut v, x, 0.0, w - 1.0, ROW_H - 1.0, FILLS[kind]) }
+
+/// The ring around the cell the keyboard is on.
+priv fn outline(mut v: ui.View<grid.Msg>, x: f32, w: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, w - 1.0, ROW_H - 1.0), fill: ui.Color.clear(), border_w: 1.5, border_color: theme.rgb(theme.ACCENT) })
 }
 
 /// Declares the grid as one focusable container named `grid` in the current scope. Only the rows
@@ -92,26 +90,25 @@ priv fn cell_look(bg: ui.Color, ink: ui.Color, line: ui.Color, right: bool) -> u
 /// `width()`/`height()`, which would stop the window repainting while it is resized.
 pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
     let win = v.vp()
-    let ink = ui.Color.from_rgb(0xe6e6e6, 1.0)
-    let faint = ui.Color.from_rgb(0x808289, 1.0)
-    let line = ui.Color.from_rgb(GRID_RULE, 1.0)
-    let rule = ui.Color.from_rgb(HEADER_RULE, 1.0)
-    let accent = ui.Color.from_rgb(0x6ea8ff, 1.0)
-    let chrome = ui.Color.from_rgb(0x26282e, 1.0)
-    let looks: Vec<ui.StyleId> = Vec.with_capacity(BGS * 8)
+    let ink = theme.rgb(theme.TEXT)
+    let faint = theme.rgb(theme.DISABLED)
+    let mono = theme.mono()
+    // NULL is told from the text "NULL" by its size as well as its ink.
+    let small = theme.mono(11.0)
+    // Value or NULL, then the same right aligned.
+    let looks: Vec<ui.StyleId> = []
     for right in [false, true] {
-        for k in 0..BGS {
-            looks.push(v.style(cell_look(backdrop(k), ink, line, right)))
-            looks.push(v.style(cell_look(backdrop(k), faint, line, right)))
-            looks.push(v.style(cell_look(backdrop(k), ink, accent, right)))
-            looks.push(v.style(cell_look(backdrop(k), faint, accent, right)))
-        }
+        looks.push(v.style(cell_look(ink, right, mono)))
+        looks.push(v.style(cell_look(faint, right, small, 6.0)))
     }
-    let head = v.style(cell_look(chrome, ink, rule, false))
-    let head_right = v.style(cell_look(chrome, ink, rule, true))
-    let head_hot = v.style(cell_look(chrome, ink, ui.Color.from_rgb(EDGE_HOT, 1.0), false))
-    let num = v.style(cell_look(chrome, faint, line, true))
-    let root = v.style(ui.Style { bg: .Some(backdrop(BG_PLAIN)), clip_children: true })
+    let title_ink = theme.rgb(theme.SECONDARY)
+    let title_font = theme.font(12.0, 2)
+    let head = v.style(cell_look(title_ink, false, title_font, 7.0))
+    let head_right = v.style(cell_look(title_ink, true, title_font, 7.0))
+    let num = v.style(cell_look(faint, true, theme.mono(11.0), 6.5))
+    let marked = v.style(cell_look(title_ink, true, theme.mono(11.0), 6.5))
+    let band = v.style(ui.Style { bg: .Some(theme.rgb(theme.RAISED)), clip_children: true })
+    let root = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), clip_children: true })
     let clip = v.style(ui.Style { clip_children: true })
 
     let vis = s.visible_columns(d)
@@ -146,21 +143,41 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
         v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("cells", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
-                    v.row("header", ui.Box { h: .Fixed(HEADER_H) }) { mut v =>
-                        v.text_box("corner", "#", .Fixed(gutter), .Fixed(HEADER_H), num)
+                    // One line down all the rows for each column; the rows are clear.
+                    let tall = (end - top).to_f64().to_f32() * ROW_H
+                    let x = gutter
+                    if tall > 0.0 { rule(mut v, x - 1.0, HEADER_H, 1.0, tall, theme.GRID_RULE) }
+                    for cw in widths {
+                        x += cw
+                        if tall > 0.0 { rule(mut v, x - 1.0, HEADER_H, 1.0, tall, theme.GRID_RULE) }
+                    }
+                    v.row("header", ui.Box { h: .Fixed(HEADER_H), style: band }) { mut v =>
+                        rule(mut v, 0.0, HEADER_H - 1.0, win.w + OVERDRAW, 1.0, theme.HEADER_RULE)
+                        let edge = gutter
+                        rule(mut v, edge - 1.0, 0.0, 1.0, HEADER_H, theme.HEADER_RULE)
+                        for i in 0..cols.len() {
+                            edge += widths[i]
+                            if hot == .Some(cols[i]) { rule(mut v, edge - 2.0, 0.0, 2.0, HEADER_H, theme.ACCENT) }
+                            else { rule(mut v, edge - 1.0, 7.0, 1.0, HEADER_H - 14.0, theme.HEADER_RULE) }
+                        }
+                        v.text_box("corner", "", .Fixed(gutter), .Fixed(HEADER_H), num)
                         for i in 0..cols.len() {
                             let col = cols[i]
-                            let title = display_text(d.columns[col], fit(widths[i]))
+                            let lead: f32 = if d.is_key(col) { KEY_W } else { 0.0 }
+                            let title = display_text(d.columns[col], fit(widths[i] - lead))
                             for k in d.sort {
                                 if k.col == col { title.push(if k.desc { " ▼" } else { " ▲" }) }
                             }
-                            let look = if hot == .Some(col) { head_hot } else if d.is_numeric(col) { head_right } else { head }
-                            v.text_box(keys[i], title, .Fixed(widths[i]), .Fixed(HEADER_H), look)
+                            if lead > 0.0 {
+                                v.row("key$col", ui.Box { w: .Fixed(lead), h: .Fixed(HEADER_H), align: .Center, justify: .End }) { mut v => theme.icon(mut v, "icon", .KeyRound, theme.WARNING, 12.0) }
+                            }
+                            v.text_box(keys[i], title, .Fixed(widths[i] - lead), .Fixed(HEADER_H), if d.is_numeric(col) { head_right } else { head })
                         }
                     }
                     for r in top..end {
                         let in_rows = !s.cleared && (s.kind == .All || (r >= selected_rows_lo && r <= selected_rows_hi))
                         v.row_ix(r, ui.Box { h: .Fixed(ROW_H) }) { mut v =>
+                            rule(mut v, 0.0, ROW_H - 1.0, used, 1.0, theme.GRID_RULE)
                             let row_mark = if d.row_marks.len() > 0 { d.row_marks.lookup(r) } else { Option<grid.Mark>.None }
                             let number = "${d.row_offset + r + 1}"
                             if row_mark is .Some(m) {
@@ -173,8 +190,18 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                                 }
                             }
                             let whole = in_rows && s.kind != .Cells
-                            let num_style = if row_mark is .Some(_) || whole { looks[BGS * 4 + mark_bg(row_mark, whole) * 4 + 1] } else { num }
-                            v.text_box("n", number, .Fixed(gutter), .Fixed(ROW_H), num_style)
+                            let lit = row_mark is .Some(_) || whole
+                            if lit { fill(mut v, 0.0, gutter, mark_bg(row_mark, whole)) }
+                            // Fills go in before the row's first cell, or they would cover it.
+                            let left = gutter
+                            for i in 0..cols.len() {
+                                let col = cols[i]
+                                let bg = mark_bg(mark_of(d, r, col), in_rows && (s.kind != .Cells || on[i]))
+                                if bg != BG_PLAIN { fill(mut v, left, widths[i], bg) }
+                                if !s.cleared && s.kind != .All && r == s.cursor.row && col == s.cursor.col { outline(mut v, left, widths[i]) }
+                                left += widths[i]
+                            }
+                            v.text_box("n", number, .Fixed(gutter), .Fixed(ROW_H), if lit { marked } else { num })
                             let x = gutter
                             for i in 0..cols.len() {
                                 let col = cols[i]
@@ -191,8 +218,6 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                                         editor(e.draft, e.original is .None && !e.dirty, required, wide, faint, mut v)
                                     }
                                 } else {
-                                    let selected = in_rows && (s.kind != .Cells || on[i])
-                                    let at_cursor = !s.cleared && s.kind != .All && r == s.cursor.row && col == s.cursor.col
                                     let is_null = true
                                     let text = "NULL"
                                     if col < d.rows[r].len() {
@@ -201,9 +226,8 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                                             text = display_text(t, fit(w))
                                         }
                                     }
-                                    let bg = mark_bg(mark_of(d, r, col), selected)
-                                    let look = bg * 4 + (if is_null { 1 } else { 0 }) + (if at_cursor { 2 } else { 0 })
-                                    v.text_box(keys[i], text, .Fixed(w), .Fixed(ROW_H), looks[if d.is_numeric(col) { BGS * 4 + look } else { look }])
+                                    let look: u64 = if is_null { 1 } else { 0 }
+                                    v.text_box(keys[i], text, .Fixed(w), .Fixed(ROW_H), looks[if d.is_numeric(col) { 2 + look } else { look }])
                                 }
                             }
                         }
@@ -231,17 +255,16 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
 /// The hint under the NULL button.
 priv fn null_hint(x: f32, y: f32, required: bool, mut v: ui.View<grid.Msg>) {
     let look = v.style(ui.Style {
-        pad: ui.Insets.xy(8.0, 3.0)
-        bg: .Some(ui.Color.from_rgb(0x3a3d46, 1.0))
-        color: .Some(ui.Color.from_rgb(0xf4eeee, 1.0))
-        font: ui.Font.sized(12.0, 0)
+        pad: ui.Insets.xy(8.0, 0.0), radius: 4.0
+        bg: .Some(theme.rgb(theme.HOVER))
     })
+    let words = v.style(ui.Style { color: .Some(theme.rgb(theme.TEXT)), font: theme.font(12.0) })
     let text = if required { "Column is NOT NULL" } else { "Set this cell to NULL" }
     v.col("tip", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.spacer("down", .Fill, .Fixed(y))
         v.row("across", ui.Box { h: .Fixed(ROW_H) }) { mut v =>
             v.spacer("over", .Fixed(std.num.max(x - 90.0, 0.0)), .Fixed(ROW_H))
-            v.text_box("text", text, .Fixed(170.0), .Fixed(ROW_H), look)
+            v.row("back", ui.Box { w: .Fixed(170.0), h: .Fixed(ROW_H), align: .Center, style: look }) { mut v => v.text("text", text, words) }
         }
     }
 }
@@ -249,7 +272,10 @@ priv fn null_hint(x: f32, y: f32, required: bool, mut v: ui.View<grid.Msg>) {
 /// The inline field and its NULL button.
 priv fn editor(draft: str, was_null: bool, required: bool, w: f32, faint: ui.Color, mut v: ui.View<grid.Msg>) {
     let field_w = w - grid.NULL_W
-    let spec = ui.FieldSpec { w: .Fixed(field_w), h: .Fixed(ROW_H) }
+    let spec = ui.FieldSpec { w: .Fixed(field_w), h: .Fixed(ROW_H), font: .Some(theme.mono()), style: v.style(ui.Style {
+        pad: ui.Insets.xy(CELL_PAD - 1.0, 0.0), border_w: 1.5, border: .Some(theme.rgb(theme.ACCENT)), pressed_border: .Some(theme.rgb(theme.ACCENT)), hover_border: .Some(theme.rgb(theme.ACCENT))
+        bg: .Some(theme.rgb(theme.FIELD)), hover_bg: .Some(theme.rgb(theme.FIELD)), pressed_bg: .Some(theme.rgb(theme.FIELD)), caret_ink: .Some(theme.rgb(theme.ACCENT_TEXT)), clip_children: true
+    }) }
     v.row("edit", ui.Box { h: .Fixed(ROW_H) }) { mut v =>
         v.col("value", ui.Box { w: .Fixed(field_w) }) { mut v =>
             v.field("editor", if was_null { "Cell value (NULL)" } else { "Cell value" }, draft, spec, { move t => grid.Msg.Draft { text: t } })
@@ -258,14 +284,14 @@ priv fn editor(draft: str, was_null: bool, required: bool, w: f32, faint: ui.Col
             v.on_key(.Escape, ui.Mods {}, grid.Msg.CancelEdit)
         }
         let look = v.style(ui.Style {
-            bg: .Some(ui.Color.from_rgb(if required { 0x222429 } else { 0x34363d }, 1.0))
-            color: .Some(if required { faint } else { ui.Color.from_rgb(0xf4eeee, 1.0) })
-            hover_bg: if required { .None } else { .Some(ui.Color.from_rgb(0x4a4d59, 1.0)) }
-            pressed_bg: if required { .None } else { .Some(ui.Color.from_rgb(0x45506b, 1.0)) }
+            bg: .Some(theme.rgb(if required { theme.CHROME } else { theme.HOVER }))
+            color: .Some(if required { faint } else { theme.rgb(theme.TEXT) })
+            hover_bg: if required { .None } else { .Some(theme.rgb(theme.SELECTION)) }
+            pressed_bg: if required { .None } else { .Some(theme.rgb(theme.ACCENT_SURFACE)) }
             border_w: 1.5
-            border: .Some(ui.Color.from_rgb(0x55575f, 1.0))
-            pressed_border: .Some(ui.Color.from_rgb(EDGE_HOT, 1.0))
-            font: ui.Font.sized(11.0, 0)
+            border: .Some(theme.rgb(theme.HEADER_RULE))
+            pressed_border: .Some(theme.rgb(theme.ACCENT))
+            font: theme.font(11.0, 1)
             radius: 4.0
         })
         v.button_box("null", "NULL", .Fixed(grid.NULL_W), .Fixed(ROW_H), look, if required { grid.Msg.NullRefused } else { grid.Msg.SetNull })

@@ -66,6 +66,16 @@ pub fn open(config_dir: str, scratch_dir: str) -> host.Host needs { std.sys.Fs, 
     host.Host { driver: runtime.new_driver("$config_dir/log.jsonl"), config_dir: config_dir.clone(), scratch_dir: scratch_dir.clone(), tool_dirs: move tool_dirs, home: move home }
 }
 
+/// The folder to use for what used to be in `old`: moved to `new`, once, and only
+/// when there is nothing at `new` yet. One that cannot be moved is used where it is.
+pub fn adopt(old: str, new: str) -> str needs { std.sys.Fs } {
+    let there: Option<std.sys.Stat> = try std.sys.Fs.stat(new)
+    let before: Option<std.sys.Stat> = try std.sys.Fs.stat(old)
+    if there.is_some() || before is .None { return new.clone() }
+    let moved = try std.sys.Fs.rename(old, new)
+    if moved is .Ok(_) { new.clone() } else { old.clone() }
+}
+
 priv fn make_dirs(path: str) needs { std.sys.Fs } {
     for i in 1..path.len() {
         if path.byte(i) == '/' {

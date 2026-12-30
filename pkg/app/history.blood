@@ -1,7 +1,7 @@
 /// Searching the statements the user ran before, and opening one again (LOG-03).
 namespace app
 
-pub const HISTORY_SHOWN: u64 = 18
+pub const HISTORY_SHOWN: u64 = 14
 
 pub struct QueryLog {
     pub find: str = ""
@@ -11,7 +11,7 @@ pub struct QueryLog {
     pub entries: Vec<dbcore.LogEntry> = []
 }
 
-pub fn query_log_field_id() -> ui.Id { app.body_id().child("dialog").child("find") }
+pub fn query_log_field_id() -> ui.Id { app.dialog_id().child("find") }
 
 /// Entries whose statement or connection holds every word typed.
 pub fn found_queries(h: app.QueryLog) -> Vec<u64> {
@@ -48,8 +48,8 @@ pub fn reopened_sql(e: dbcore.LogEntry) -> str {
 
 pub fn query_log_dialog(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(h) = w.query_log else { return }
-    app.text_line(mut v, "title", "Query history: Enter opens one in a new tab, without running it", l.dim)
-    v.field("find", "Search what you ran", h.find, ui.FieldSpec { h: .Fixed(28.0) }, { move x => app.Act.QueryLogText { text: x } })
+    app.dialog_head(mut v, "Query history", "↩ opens one in a new tab, without running it.", l)
+    v.field("find", "Search what you ran", h.find, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.QueryLogText { text: x } })
     v.on_key(.Up, ui.Mods {}, app.Act.QueryLogMove { delta: -1 })
     v.on_key(.Down, ui.Mods {}, app.Act.QueryLogMove { delta: 1 })
     v.on_key(.Enter, ui.Mods {}, app.Act.QueryLogAccept)
@@ -59,9 +59,9 @@ pub fn query_log_dialog(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     for n in first..std.num.min(found.len(), first + HISTORY_SHOWN) {
         let e = h.entries[found[n]]
         let failed = if e.error.is_empty() { "" } else { "(failed) " }
-        app.wide(mut v, "q$n", "$failed${grid.display_text(e.sql, 100)}    ${e.connection}", if n == h.cursor { l.on } else { l.item }, .UseQuery { index: n })
+        app.list_row(mut v, "q$n", if e.error.is_empty() { .FileCode } else { .CircleAlert }, "$failed${grid.display_text(e.sql, 80)}", e.connection, n == h.cursor, l, .UseQuery { index: n })
     }
-    if h.loading { app.text_line(mut v, "none", "Reading…", l.dim) }
-    else if found.is_empty() { app.text_line(mut v, "none", "Nothing matches", l.dim) }
-    app.button(mut v, "close", "Close", l.item, .CloseDialog)
+    if h.loading { app.text_line(mut v, "none", "Reading…", l.note) }
+    else if found.is_empty() { app.text_line(mut v, "none", "Nothing matches", l.note) }
+    app.dialog_actions(mut v) { mut v => app.button(mut v, "close", "Close", l.outline, .CloseDialog) }
 }

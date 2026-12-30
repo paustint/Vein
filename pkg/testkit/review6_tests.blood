@@ -73,7 +73,7 @@ test "[EDIT-02] U2 only rows picked as rows are deleted, and never by Backspace 
         t.key(.Backspace)
         t.key(.Delete)
         u_delete(mut t)
-        t.click(testkit.action("delete"))
+        t.more("delete")
         t.run_command("delete rows")
         assert r4_staged(t) == 0 && t.shows("Select whole rows to delete them")
         // The keyboard's way to pick them.
@@ -96,7 +96,7 @@ test "[EDIT-03] U3 the review shows every statement once, the last one too" {
         t.edit_cell(0, 1, "ERROR text")
         t.cmd('s')
         assert std.text.split(t.screen(), "ERROR text").len() == 2 && t.shows("1 statement")
-        t.click(testkit.in_body("dialog").child("actions").child("close"))
+        t.click(testkit.sheet().child("actions").child("close"))
         t.run_command("undo the last staged change")
         t.cmd('a')
         u_delete(mut t)
@@ -104,7 +104,7 @@ test "[EDIT-03] U3 the review shows every statement once, the last one too" {
         assert t.shows("90 statements") && t.shows("'90'") && !t.shows("'1'")
         scroll_text(mut t, 0.0, 100000.0)
         assert t.shows("'1'") && !t.shows("'90'")
-        t.click(testkit.in_body("dialog").child("actions").child("close"))
+        t.click(testkit.sheet().child("actions").child("close"))
         r4_drop("dbx_r5_u3")
     }
 }
@@ -125,9 +125,9 @@ test "[EDIT-02] U4 what is typed in a new row never lands in its neighbour" {
         if t.s.app.windows[0].tabs[0].grid.editing is .None { t.key(.Enter) }
         t.cmd('a')
         t.type_text("wrong neighbour")
-        t.click(testkit.action("delete"))
+        t.more("delete")
         u_click(mut t, 3, 1)
-        t.click(testkit.action("delete"))
+        t.more("delete")
         assert r4_staged(t) == 1
         u_click(mut t, 0, 1)
         r4_apply(mut t)
@@ -175,7 +175,7 @@ test "[EDIT-02] U6 a reload keeps the selection on its rows, and drops it when t
         testkit.exec("dbx_r5_u6", "delete from shop.item where id = 1")
         t.run_command("reload page")
         u_delete(mut t)
-        t.click(testkit.action("delete"))
+        t.more("delete")
         assert r4_staged(t) == 0
         // Its row moved up: still that row.
         u_click(mut t, 1, 1)
@@ -342,7 +342,7 @@ test "[EDIT-02] U13 duplicating a row takes what is being typed in it" {
         t.key(.Enter)
         t.cmd('a')
         t.type_text("unsaved")
-        t.click(testkit.action("duplicate"))
+        t.more("duplicate")
         r4_apply(mut t)
         assert r4_value("dbx_r5_u13", "select count(*) from shop.item where x = 'unsaved'") == "2"
         r4_drop("dbx_r5_u13")
@@ -401,7 +401,7 @@ test "[EDIT-02] U17 cmd-Z works right after the Delete button" {
         defer t.close()
         u_open(mut t, "dbx_r5_u17", U_ITEM)
         u_click(mut t, 0, 1)
-        t.click(testkit.action("delete"))
+        t.more("delete")
         assert r4_staged(t) == 1
         t.cmd('z')
         assert r4_staged(t) == 0

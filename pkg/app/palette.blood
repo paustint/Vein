@@ -24,7 +24,7 @@ priv struct Ranked {
     order: u64
 }
 
-pub fn palette_field_id() -> ui.Id { ui.key("win").child("all").child("float").child("palette").child("query") }
+pub fn palette_field_id() -> ui.Id { ui.key("win").child("all").child("float").child("middle").child("palette").child("query") }
 
 pub fn copy_relation(r: model.Relation) -> model.Relation {
     model.Relation { oid: r.oid.clone(), schema: r.schema.clone(), name: r.name.clone(), kind: r.kind.clone() }
@@ -185,6 +185,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     for p in 0..s.profiles.len() {
         let name = s.profiles[p].name
         if !connected {
+            item(mut out, "Connect to $name", "", .ConnectProfile { index: p })
             item(mut out, "Use connection $name", "", .UseProfile { index: p })
             item(mut out, "Edit connection $name", "", .EditProfile { index: p })
             item(mut out, "Duplicate connection $name", "", .DuplicateProfile { index: p })

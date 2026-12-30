@@ -24,9 +24,9 @@ priv fn r5_text(t: testkit.Harness) -> str {
 
 /// Exports the table to a CSV file, replacing one that is there.
 priv fn r5_export(mut t: testkit.Harness, path: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    t.click(testkit.action("export"))
-    t.fill(testkit.in_body("dialog").child("path"), path)
-    let csv = testkit.in_body("dialog").child("actions").child("csv")
+    t.export()
+    t.fill(testkit.sheet().child("path"), path)
+    let csv = testkit.sheet().child("actions").child("csv")
     t.click(csv)
     if t.s.app.windows[0].dialog is .Export { .. } { t.click(csv) }
 }
@@ -100,7 +100,7 @@ test "[EDIT-08] R55 rows read from an unknown server are not taken for the next 
         assert r4_value("dbx_r5_unknown", "select name from shop.item where id = 1") == "same session"
         t.edit_cell(0, 1, "after a reconnect")
         t.run_command("disconnect")
-        t.click(testkit.status("reconnect"))
+        t.click(testkit.banner("reconnect"))
         t.pump()
         assert t.s.app.windows[0].conn is .Connected && r4_staged(t) == 1
         r4_apply(mut t)
@@ -272,8 +272,8 @@ test "[IO-04] R65 JSON columns take a JSON file's strings as JSON" {
         t.connect("dbx_r5_json")
         t.click_schema("shop")
         t.click_table("doc")
-        t.click(testkit.action("import"))
-        let dialog = testkit.in_body("dialog")
+        t.more("import")
+        let dialog = testkit.sheet()
         t.fill(dialog.child("path"), "$root/doc.json")
         t.key(.Enter)
         assert t.shows("body=\"123\"")
@@ -342,8 +342,8 @@ test "[SQL-03] R68 saving and exporting do not open files to others" {
         t.pump()
         r4_act(mut t, .ExportDialog)
         t.pump()
-        t.fill(testkit.in_body("dialog").child("path"), "$root/result.csv")
-        t.click(testkit.in_body("dialog").child("actions").child("csv"))
+        t.fill(testkit.sheet().child("path"), "$root/result.csv")
+        t.click(testkit.sheet().child("actions").child("csv"))
         assert r5_mode("$root/result.csv") == 384u16
         r4_act(mut t, .SelectTab { index: 0 })
         t.pump()
@@ -368,12 +368,12 @@ test "[EDIT-01] R70 deleting is not undone by a mixed selection, and an erased N
         r4_open(mut t, "dbx_r5_delete")
         let (x, y) = t.cell(1, 1)
         t.click_at(x, y)
-        t.click(testkit.action("delete"))
+        t.more("delete")
         r4_act(mut t, .Grid { tab: t.s.app.windows[0].tabs[0].id, msg: .SelectAll })
-        t.click(testkit.action("delete"))
+        t.more("delete")
         assert r4_staged(t) == 5
         // All of it marked: once more takes the marks away.
-        t.click(testkit.action("delete"))
+        t.more("delete")
         assert r4_staged(t) == 0
 
         // The record's field, and the grid's.
@@ -397,10 +397,10 @@ test "[EDIT-01] R70 deleting is not undone by a mixed selection, and an erased N
         t.key(.Enter)
         t.type_text("first new row")
         assert r5_table(t).staged.inserts.len() == 2
-        t.click(testkit.action("delete"))
+        t.more("delete")
         assert r5_table(t).staged.inserts.len() == 2 && t.shows("Select whole rows to delete them")
         t.click_at(t.cell(5, 2).0, t.cell(5, 2).1)
-        t.click(testkit.action("delete"))
+        t.more("delete")
         assert r5_table(t).staged.inserts.len() == 1
         r4_act(mut t, .Grid { tab: t.s.app.windows[0].tabs[0].id, msg: .CommitEdit { advance: false } })
         assert r4_staged(t) == 1 && r5_table(t).staged.inserts[0].is_empty()
@@ -419,10 +419,10 @@ test "[EDIT-08] R74 discarding staged changes is asked about first" {
         t.edit_cell(0, 1, "work")
         t.click(testkit.action("discard"))
         assert r4_staged(t) == 1 && t.shows("have not been applied")
-        t.click(testkit.in_body("dialog").child("actions").child("close"))
+        t.click(testkit.sheet().child("actions").child("close"))
         assert r4_staged(t) == 1 && r4_shown(t, 0, 1) == "work"
         t.click(testkit.action("discard"))
-        t.click(testkit.in_body("dialog").child("actions").child("discard"))
+        t.click(testkit.sheet().child("actions").child("discard"))
         // The tab stays.
         assert r4_staged(t) == 0 && r4_shown(t, 0, 1) == "item-1"
         r4_drop("dbx_r5_discard")
@@ -497,8 +497,8 @@ test "[IO-05] R75 a script that changes database is not restored" {
         defer t.close()
         t.connect("dbx_r5_here")
         t.run_command("restore a dump")
-        t.fill(testkit.in_body("dialog").child("path"), "$root/all.sql")
-        t.click(testkit.in_body("dialog").child("actions").child("run"))
+        t.fill(testkit.sheet().child("path"), "$root/all.sql")
+        t.click(testkit.sheet().child("actions").child("run"))
         assert r4_value("dbx_r5_there", "select to_regclass('shop.item')::text") == "shop.item"
         assert r4_value("dbx_r5_here", "select to_regclass('one')::text") == "NULL"
         assert t.shows("Failed") && t.shows("another database")
@@ -674,7 +674,7 @@ test "[EDIT-08] C17 the question about quitting is asked in the window in use" {
         t.pump()
         assert t.shows("Quit and lose this work?") && t.shows("Window 1: ")
         assert t.s.app.windows[0].dialog is .Closed && !t.s.app.ctx.quitting
-        t.click(testkit.root().child("body").child("dialog").child("actions").child("discard"))
+        t.click(testkit.sheet().child("actions").child("discard"))
         assert t.s.app.ctx.quitting
     }
 }
@@ -701,20 +701,20 @@ test "[IO-05] A1 a restored script cannot run programs through psql" {
             let sql = "create table made$n(n int);\n${bad[n]}"
             std.sys.write_text("$root/bad.sql", sql)?
             t.run_command("restore a dump")
-            t.fill(testkit.in_body("dialog").child("path"), "$root/bad.sql")
-            t.click(testkit.in_body("dialog").child("actions").child("run"))
+            t.fill(testkit.sheet().child("path"), "$root/bad.sql")
+            t.click(testkit.sheet().child("actions").child("run"))
             assert t.shows("Failed") && t.shows("holds a psql command")
             let leaked: Option<std.sys.Stat> = try std.sys.Fs.stat("$root/leak")
             assert leaked is .None
             assert r4_value("dbx_r5_meta", "select to_regclass('made$n')::text") == "NULL"
-            t.click(testkit.in_body("dialog").child("actions").child("close"))
+            t.click(testkit.sheet().child("actions").child("close"))
         }
         // What pg_dump writes, its own pair and COPY data with backslashes, goes in.
         std.sys.write_text("$root/good.sql", "--\n-- PostgreSQL database dump\n--\n\n\\restrict Ab3\n\ncreate table good(a text);\ncopy good from stdin;\n\\N\n\\\\! echo x\n\\.\n\n\\unrestrict Ab3\n")?
         t.run_command("restore a dump")
-        t.fill(testkit.in_body("dialog").child("path"), "$root/good.sql")
+        t.fill(testkit.sheet().child("path"), "$root/good.sql")
         assert t.shows("restrict")
-        t.click(testkit.in_body("dialog").child("actions").child("run"))
+        t.click(testkit.sheet().child("actions").child("run"))
         assert t.shows("Finished")
         assert r4_value("dbx_r5_meta", "select count(*) || ' ' || max(a) from good") == "2 \\! echo x"
         assert app.restrict_note("invalid command \\restrict").contains("too old")

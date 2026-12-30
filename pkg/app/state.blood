@@ -18,6 +18,27 @@ pub struct SchemaNode {
 @derive(Copy, Eq)
 pub enum FilterMenu { Closed, Column, Op }
 
+/// Menus that hang from the window's own bars. One is open at a time.
+@derive(Copy, Eq)
+pub enum Menu { Closed, Connection, Schemas, More, Tabs }
+
+/// The lists of the connection form.
+@derive(Copy, Eq)
+pub enum FormMenu { Closed, Ssl, Env }
+
+/// A trial connection made from the form (CONN-08).
+pub struct Trial {
+    /// Counts trials, so a late answer to an older one is ignored; 0 before any.
+    pub run: u64 = 0
+    pub running: bool = false
+    pub ok: bool = false
+    pub message: str = ""
+    pub tunnel: u64 = 0
+    /// Kept while the tunnel opens; never logged or saved.
+    priv profile: model.Profile = model.Profile {}
+    priv password: str = ""
+}
+
 /// The rows last copied, so that pasting them keeps NULL apart from empty text.
 pub struct RowClip {
     /// What was put on the clipboard: pasting uses these rows only while it is still there.
@@ -87,6 +108,9 @@ pub struct TableTab {
     pub filter_op: model.FilterOp = .Eq
     pub filter_value: str = ""
     pub filter_menu: app.FilterMenu = app.FilterMenu.Closed
+    /// The filter row is showing, and whether it takes SQL instead of a column.
+    pub filter_open: bool = false
+    pub filter_sql: bool = false
     /// Narrows the column list.
     pub filter_find: str = ""
     pub where_draft: str = ""
@@ -180,6 +204,8 @@ pub struct ConnForm {
     pub error: str = ""
     /// Name of the saved connection being edited; saving replaces it.
     pub editing: str = ""
+    /// The rarely needed fields are showing.
+    pub advanced: bool = false
 }
 
 pub enum Dialog {
@@ -248,6 +274,9 @@ pub struct Win {
     pub meta_retried: bool = false
     pub meta_down: bool = false
     pub form: app.ConnForm = app.ConnForm {}
+    pub form_menu: app.FormMenu = app.FormMenu.Closed
+    pub trial: app.Trial = app.Trial {}
+    pub menu: app.Menu = app.Menu.Closed
     pub sidebar: app.Sidebar = app.Sidebar {}
     pub tabs: Vec<app.Tab> = []
     pub active: u64 = 0
@@ -265,8 +294,8 @@ pub struct Win {
     /// Names offered while typing (SQL-09); shown only while the caret stays put.
     pub suggest: Option<app.Completion> = .None
     /// The size the window was last seen at, for the next run.
-    pub width: f32 = 1200.0
-    pub height: f32 = 800.0
+    pub width: f32 = 1280.0
+    pub height: f32 = 820.0
     pub show_log: bool = false
     /// Origin shown in the log panel; empty for all (LOG-02).
     pub log_origin: str = ""
@@ -439,7 +468,17 @@ pub enum Act {
     SaveProfile
     UseProfile { index: u64 }
     ForgetProfile { index: u64 }
+    /// Chosen in the list and connected at once.
+    ConnectProfile { index: u64 }
+    /// `account` says whose password it is: the form may have moved on.
     PasswordLoaded { account: str, password: str }
+    TestConnection
+    CancelConnect
+    FormMenu { menu: app.FormMenu }
+    ToggleAdvanced
+    PickSslmode { mode: str }
+    PickEnv { env: str }
+    PickColour { name: str }
     Disconnect
     // Windows and tabs
     NewWindow
@@ -453,6 +492,7 @@ pub enum Act {
     FocusGrid
     FocusEditor
     Quit
+    Menu { menu: app.Menu }
     // Palette (WIN-03)
     OpenPalette
     PaletteText { text: str }
@@ -496,6 +536,10 @@ pub enum Act {
     Reload
     CountRows
     ToggleStructure
+    ShowStructure { on: bool }
+    ToggleFilterRow
+    FilterMode { sql: bool }
+    ClearWhere
     FilterColumn { text: str }
     FilterMenu { menu: app.FilterMenu }
     FilterFind { text: str }
@@ -683,7 +727,11 @@ pub fn App.new(move profiles: Vec<model.Profile> = [], move prefs: model.Prefs =
 pub fn App.add_window(mut s: app.App) -> u64 {
     s.last_window += 1
     let w = app.Win { id: s.last_window }
-    if !s.profiles.is_empty() { w.form = app.form_of(s.profiles[0]) }
+    if !s.profiles.is_empty() {
+        w.form = app.form_of(s.profiles[0])
+        w.form.editing = s.profiles[0].name.clone()
+        s.ctx.outbox.push(app.Effect.LoadPassword { win: w.id, account: s.profiles[0].account() })
+    }
     s.windows.push(move w)
     s.last_window
 }
@@ -739,6 +787,7 @@ pub fn form_of(p: model.Profile) -> app.ConnForm {
         startup_sql: p.startup_sql.clone()
         colour: p.colour.clone(), ssh: p.ssh.clone()
         extra: model.copy_params(p.extra)
+        advanced: !p.ssh.is_empty() || !p.sslrootcert.is_empty() || !p.startup_sql.is_empty()
     }
 }
 
@@ -772,7 +821,16 @@ pub fn Win.tx_age(w: app.Win) -> str {
 pub fn window_title(w: app.Win) -> str {
     if w.conn is .Connected {
         let mark = if w.profile.production() { "PRODUCTION: " } else { "" }
-        return "$mark${w.profile.dbname} @ ${w.profile.host}"
+        // A name nobody chose already says the database and the host.
+        let plain = "${w.profile.dbname} @ ${w.profile.host}"
+        if w.profile.name.is_empty() || w.profile.name == plain { return "$mark$plain" }
+        return "$mark${w.profile.name} · ${w.profile.dbname}"
     }
-    "dbx"
+    "Vein"
 }
+
+/// Windows never get this many, so a trial's connection cannot be taken for a
+/// window's session.
+pub const TRIAL_BASE: u64 = 1_000_000_000
+
+pub fn Win.trial_key(w: app.Win) -> dbcore.ConnKey { dbcore.ConnKey { window: TRIAL_BASE + w.id, meta: false } }

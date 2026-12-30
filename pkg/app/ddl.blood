@@ -222,24 +222,23 @@ pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message
 
 pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
     let labels = d.labels()
-    let spec = ui.FieldSpec { h: .Fixed(28.0) }
-    app.text_line(mut v, "title", app.ddl_title(d.op), l.dim)
+    let spec = ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }
+    app.dialog_head(mut v, app.ddl_title(d.op), "The statement below is what runs.", l)
     if !labels.0.is_empty() { v.field("schema", labels.0, d.schema, spec, { move x => app.Act.DdlSchema { text: x } }) }
     if !labels.1.is_empty() { v.field("table", labels.1, d.table, spec, { move x => app.Act.DdlTable { text: x } }) }
     v.field("name", labels.2, d.name, spec, { move x => app.Act.DdlName { text: x } })
     if !labels.3.is_empty() { v.field("value", labels.3, d.value, spec, { move x => app.Act.DdlValue { text: x } }) }
     if !labels.4.is_empty() {
-        let mark = if d.flag { "[x]" } else { "[ ]" }
-        app.button(mut v, "flag", "$mark ${labels.4}", l.item, .DdlFlag)
+        app.check(mut v, "flag", labels.4, d.flag, l, .DdlFlag)
     }
     v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
     let made = d.sql()
     let preview = if made.1.is_empty() { made.0.clone() } else { "" }
     let lines = std.text.split(preview, "\n")
-    for n in 0..lines.len() { app.text_line(mut v, "sql$n", lines[n].clone(), l.item) }
+    for n in 0..lines.len() { app.text_line(mut v, "sql$n", lines[n].clone(), l.code) }
     if !d.message.is_empty() { app.text_line(mut v, "message", d.message, l.bad) }
-    app.bar(mut v, "actions", l.bar) { mut v =>
-        app.button(mut v, "run", "Run", if d.drops() { l.warn } else { l.primary }, .DdlRun)
-        app.button(mut v, "close", "Close", l.item, .CloseDialog)
+    app.dialog_actions(mut v) { mut v =>
+        app.button(mut v, "close", "Close", l.outline, .CloseDialog)
+        app.button(mut v, "run", "Run", if d.drops() { l.danger } else { l.primary }, .DdlRun)
     }
 }
