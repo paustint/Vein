@@ -145,6 +145,23 @@ pub fn edit_dump(mut x: app.Ctx, mut w: app.Win, body: |mut app.Dump| -> (), ans
     }
 }
 
+priv fn tool_variable(key: str) -> str {
+    match key {
+        "channel_binding" => "PGCHANNELBINDING"
+        "connect_timeout" => "PGCONNECT_TIMEOUT"
+        "gssencmode" => "PGGSSENCMODE"
+        "krbsrvname" => "PGKRBSRVNAME"
+        "options" => "PGOPTIONS"
+        "require_auth" => "PGREQUIREAUTH"
+        "sslcert" => "PGSSLCERT"
+        "sslcrl" => "PGSSLCRL"
+        "sslkey" => "PGSSLKEY"
+        "ssl_min_protocol_version" => "PGSSLMINPROTOCOLVERSION"
+        "target_session_attrs" => "PGTARGETSESSIONATTRS"
+        _ => ""
+    }
+}
+
 pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {
     let profile = w.tool_profile()
     let no_tunnel = !profile.ssh.is_empty() && w.tunnel_port == 0
@@ -172,6 +189,11 @@ pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {
             d.run = run
             let env: Vec<str> = ["PGSSLMODE=${profile.sslmode}"]
             if !profile.sslrootcert.is_empty() { env.push("PGSSLROOTCERT=${profile.sslrootcert}") }
+            // What the URL set for the session holds for the tools too.
+            for k in profile.extra {
+                let name = tool_variable(k.key)
+                if !name.is_empty() { env.push("$name=${k.value}") }
+            }
             // The port is the tunnel's; the name is still the server's, for TLS.
             if !profile.ssh.is_empty() { env.push("PGHOSTADDR=127.0.0.1") }
             let creates = if d.restore { "" } else { d.path.trim().clone() }

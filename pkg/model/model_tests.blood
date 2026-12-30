@@ -9,7 +9,7 @@ priv fn meta() -> model.TableMeta {
 test "[DATA-02] pages use keyset on the key, offset when sorted, and never count" {
     let q = model.Query {}
     let first = model.page_sql(table(), meta(), q)
-    assert first.text == "select xmin::text as \"__xmin\", * from \"Te nant\".\"t\"\"1\" order by \"id\" limit 301"
+    assert first.text == "select xmin::text as \"__xmin\", tableoid::text as \"__tableoid\", * from \"Te nant\".\"t\"\"1\" order by \"id\" limit 301"
     q.after = [["300"]]
     q.page = 1
     let second = model.page_sql(table(), meta(), q)

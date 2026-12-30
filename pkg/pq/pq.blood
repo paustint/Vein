@@ -28,6 +28,8 @@ pub extern service Libpq {
     fn sql_ascii(h: u64) -> i32 = "dbx_sql_ascii"
     fn cancel(h: u64, delay_ms: i32) -> i32 = "dbx_cancel"
     fn finish(h: u64) = "dbx_finish"
+    fn cancelling(h: u64) -> i32 = "dbx_cancelling"
+    fn client_encoding(h: u64, mut b: [u8]) -> u64 = "dbx_client_encoding"
     fn res_status(r: u64) -> i32 = "dbx_res_status"
     fn res_nrows(r: u64) -> i32 = "dbx_res_nrows"
     fn res_ncols(r: u64) -> i32 = "dbx_res_ncols"
@@ -177,6 +179,15 @@ pub fn Conn.tx_state(c: pq.Conn) -> dbcore.TxState needs { pq.Libpq } {
 
 /// Asks the server to stop the statement, without waiting for it to answer.
 pub fn Conn.cancel(c: pq.Conn, delay_ms: i32 = 0) -> bool needs { pq.Libpq } { Libpq.cancel(c.handle, delay_ms) == 1 }
+
+/// A cancel request is still on its way: whatever is sent now could be what it hits.
+pub fn Conn.cancelling(c: pq.Conn) -> bool needs { pq.Libpq } { Libpq.cancelling(c.handle) == 1 }
+
+/// The encoding the server reports for this session, which a `set` may change.
+pub fn Conn.client_encoding(c: pq.Conn) -> str needs { pq.Libpq } {
+    let h = c.handle
+    read_text({ mut b => Libpq.client_encoding(h, mut b) })
+}
 
 pub fn Conn.close(move c: pq.Conn) needs { pq.Libpq } { Libpq.finish(c.handle) }
 

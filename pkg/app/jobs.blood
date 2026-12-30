@@ -8,9 +8,17 @@ pub fn Win.session_key(w: app.Win) -> dbcore.ConnKey { session(w) }
 pub fn Win.meta_key(w: app.Win) -> dbcore.ConnKey { metadata(w) }
 
 /// Queues one statement and returns its job id.
-pub fn send(mut x: app.Ctx, win: u64, key: dbcore.ConnKey, origin: dbcore.Origin, move statement: dbcore.Statement, move purpose: app.Purpose) -> u64 {
+pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Origin, move statement: dbcore.Statement, move purpose: app.Purpose) -> u64 {
     let job = x.new_job()
-    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta })
+    let win = w.id
+    let opens: Option<bool> = if key.meta { .None } else { app.tx_effect(statement.sql) }
+    if !key.meta {
+        // Reads change nothing wherever they run, and these two are how one starts over.
+        statement.in_tx = !(origin is .Data) && !app.leaves_tx_alone(statement.sql) && x.expects_tx(w)
+        let lower = std.text.ascii_lower_str(statement.sql.clone())
+        statement.no_cancel = (origin is .Edit && statement.params is .None) || lower == "begin" || lower == "rollback"
+    }
+    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta, opens })
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Run { key, job, origin, statement: move statement } })
     job
 }
@@ -21,19 +29,29 @@ pub fn Ctx.session_busy(c: app.Ctx, win: u64) -> bool {
     false
 }
 
+/// Whether the next statement of the window's session is meant to run inside a
+/// transaction: one is open, or what is queued before it opens one.
+pub fn Ctx.expects_tx(c: app.Ctx, w: app.Win) -> bool {
+    let open = w.in_transaction()
+    for p in c.pending {
+        if p.win == w.id && !p.meta && p.opens is .Some(v) { open = v }
+    }
+    open
+}
+
 /// A catalog query on the metadata connection.
 pub fn catalog(mut x: app.Ctx, w: app.Win, sql: str, move params: Vec<Option<str>>, move purpose: app.Purpose) -> u64 {
-    app.send(mut x, w.id, w.meta_key(), .Catalog, dbcore.Statement { sql: sql.clone(), params: .Some(move params) }, move purpose)
+    app.send(mut x, w, w.meta_key(), .Catalog, dbcore.Statement { sql: sql.clone(), params: .Some(move params) }, move purpose)
 }
 
 /// A statement without parameters on the session connection.
 pub fn command(mut x: app.Ctx, w: app.Win, origin: dbcore.Origin, sql: str, move purpose: app.Purpose) -> u64 {
-    app.send(mut x, w.id, w.session_key(), origin, dbcore.Statement { sql: sql.clone() }, move purpose)
+    app.send(mut x, w, w.session_key(), origin, dbcore.Statement { sql: sql.clone() }, move purpose)
 }
 
 /// A parameterized statement on the session connection.
 pub fn bound(mut x: app.Ctx, w: app.Win, origin: dbcore.Origin, move sql: model.Sql, move purpose: app.Purpose, read_only: bool = false) -> u64 {
     match move sql {
-        model.Sql { text, params } => app.send(mut x, w.id, w.session_key(), origin, dbcore.Statement { sql: move text, params: .Some(move params), read_only }, move purpose)
+        model.Sql { text, params } => app.send(mut x, w, w.session_key(), origin, dbcore.Statement { sql: move text, params: .Some(move params), read_only }, move purpose)
     }
 }

@@ -214,7 +214,8 @@ test "[PERF-05] catalog queries on connect do not grow with the number of schema
         let small = catalog_on_connect(root, perf.SMALL)
         perf.note("PERF-05 statements on connect: ${big.len()} with 300 schemas, ${small.len()} with the '${perf.SMALL}' database")
         assert big == small
-        assert big == [model.SCHEMAS_SQL]
+        // Which server this is (one row, whatever its size), then the schemas.
+        assert big.len() == 2 && big[0].contains("pg_control_system") && big[1] == model.SCHEMAS_SQL
     }
 }
 

@@ -142,7 +142,9 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                 let tag = if value.is_none() { "  NULL" } else { "" }
                 app.text_line(mut v, "n$c", "${names[c]}$tag", l.dim)
                 let text = value ?? ""
-                if is_table && t.table.editable() && !text.contains("\n") && text.len() <= 2000 {
+                // A one-line field would rewrite line breaks, tabs and control
+                // characters: such a value is only shown.
+                if is_table && t.table.editable() && ui.field_single_line(text) == text && text.len() <= 2000 {
                     // A new page makes new fields, so the keyboard does not stay on another row.
                     let page = t.table.loaded
                     v.field("f$c-$page", names[c], text, ui.FieldSpec { h: .Fixed(26.0) }, { move x => app.Act.RecordField { row, col: c, page, text: x } })

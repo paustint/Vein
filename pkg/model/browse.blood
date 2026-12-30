@@ -114,6 +114,8 @@ pub fn page_sql(rel: model.Relation, meta: model.TableMeta, q: model.Query) -> m
         order.push("${ident(s.column)}$dir")
     }
     for k in meta.key { order.push(ident(k)) }
+    // Children of a table may repeat its keys: `tableoid` tells them apart.
+    if meta.inherited && !meta.key.is_empty() { order.push("tableoid") }
     let use_keyset = model.keyset(meta, q)
     if use_keyset && !q.after.is_empty() {
         let last = q.after[q.after.len() - 1].clone()
@@ -126,11 +128,17 @@ pub fn page_sql(rel: model.Relation, meta: model.TableMeta, q: model.Query) -> m
             places.push("$$$n")
             params.push(.Some(last[i].clone()))
         }
+        if meta.inherited && last.len() > meta.key.len() {
+            cols.push("tableoid")
+            let n = params.len() + 1
+            places.push("$$$n::oid")
+            params.push(.Some(last[meta.key.len()].clone()))
+        }
         let left = std.text.join(cols, ", ")
         let right = std.text.join(places, ", ")
         cond.push("($left) > ($right)")
     }
-    let select = if model.editable(rel, meta) { "xmin::text as \"__xmin\", *" } else { "*" }
+    let select = if model.editable(rel, meta) { "xmin::text as \"__xmin\", tableoid::text as \"__tableoid\", *" } else { "*" }
     let text = "select $select from ${model.relation_name(rel)}"
     if !cond.is_empty() {
         let all = std.text.join(cond, " and ")

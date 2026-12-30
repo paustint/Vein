@@ -530,15 +530,14 @@ test "[EDIT-04] R15 losing the connection during commit is reported as unknown" 
         t.pump()
         assert t.shows("UNKNOWN whether the changes were saved") && !t.shows("Not saved") && rv_staged(t) == 1
 
-        // The same when the window drops its connections with the commit on its way,
-        // as it does when the other (catalog) connection is lost.
+        // The same when the window drops its connections with the commit on its way.
         t.click(testkit.status("reconnect"))
         t.hold = true
         t.cmd('s')
         t.cmd('s')
         rv_until(mut t, "dbx_rv_lost", rv_running("dbx_rv_lost", "commit"))
         t.s.app.windows[0].tabs[0].table.notice = ""
-        rv_act(mut t, .Db { event: .Lost { key: t.s.app.windows[0].meta_key(), message: "gone" } })
+        rv_act(mut t, .Db { event: .Lost { key: t.s.app.windows[0].session_key(), message: "gone" } })
         t.hold = false
         t.pump()
         assert t.s.app.windows[0].conn is .Disconnected && t.s.app.windows[0].tabs[0].table.notice.starts_with("UNKNOWN")

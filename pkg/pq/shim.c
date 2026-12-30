@@ -17,6 +17,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Cancel requests still on their way, shared with the threads that send them.
+typedef struct { atomic_int pending, refs; } Cancels;
+static void release(Cancels *c) { if (atomic_fetch_sub(&c->refs, 1) == 1) free(c); }
+
 // `c` belongs to the lookup thread until `state` leaves RESOLVING.
 enum { RESOLVING, STARTED, ABANDONED };
 typedef struct {
@@ -26,6 +30,7 @@ typedef struct {
     int delay_ms;
     char notices[8192];
     size_t n_notices;
+    Cancels *cancel;
 } Conn;
 #define CONN Conn *h = (Conn *)(uintptr_t)p
 #define RES PGresult *r = (PGresult *)(uintptr_t)p
@@ -64,6 +69,7 @@ static void *connect_thread(void *arg) {
     int expected = RESOLVING;
     if (!atomic_compare_exchange_strong(&h->state, &expected, STARTED)) {
         PQfinish(h->c);  // closed while it was being looked up
+        release(h->cancel);
         free(h);
     }
     return NULL;
@@ -80,6 +86,8 @@ uint64_t dbx_connect_start(const uint8_t *info, size_t n, int32_t delay_ms) {
     Conn *h = calloc(1, sizeof *h);
     h->info = dupz(info, n);
     h->delay_ms = delay_ms;
+    h->cancel = calloc(1, sizeof *h->cancel);
+    atomic_init(&h->cancel->refs, 1);
     atomic_init(&h->state, RESOLVING);
     if (!detached(connect_thread, h)) connect_thread(h);
     return (uint64_t)(uintptr_t)h;
@@ -144,7 +152,7 @@ int32_t dbx_sql_ascii(uint64_t p) {
     return e && strcmp(e, "SQL_ASCII") == 0;
 }
 // PQcancel opens its own connection and waits for the server, so it gets a thread.
-typedef struct { PGcancel *k; int delay_ms; } CancelJob;
+typedef struct { PGcancel *k; int delay_ms; Cancels *of; } CancelJob;
 static atomic_int cancels;
 static void *cancel_thread(void *arg) {
     CancelJob *j = arg;
@@ -152,6 +160,9 @@ static void *cancel_thread(void *arg) {
     if (j->delay_ms) usleep((useconds_t)j->delay_ms * 1000);
     PQcancel(j->k, err, sizeof err);
     PQfreeCancel(j->k);
+    // PQcancel returns once the server has closed the request: the signal is sent.
+    atomic_fetch_sub(&j->of->pending, 1);
+    release(j->of);
     free(j);
     atomic_fetch_sub(&cancels, 1);
     return NULL;
@@ -164,6 +175,9 @@ int32_t dbx_cancel(uint64_t p, int32_t delay_ms) {
     CancelJob *j = malloc(sizeof *j);
     j->k = k;
     j->delay_ms = delay_ms;
+    j->of = h->cancel;
+    atomic_fetch_add(&j->of->refs, 1);
+    atomic_fetch_add(&j->of->pending, 1);
     atomic_fetch_add(&cancels, 1);
     if (!detached(cancel_thread, j)) cancel_thread(j);
     return 1;
@@ -177,7 +191,13 @@ void dbx_finish(uint64_t p) {
     int expected = RESOLVING;
     if (atomic_compare_exchange_strong(&h->state, &expected, ABANDONED)) return;
     PQfinish(h->c);
+    release(h->cancel);
     free(h);
+}
+int32_t dbx_cancelling(uint64_t p) { CONN; return atomic_load(&h->cancel->pending) > 0; }
+uint64_t dbx_client_encoding(uint64_t p, uint8_t *b, size_t cap) {
+    CONN;
+    return outz(PQparameterStatus(h->c, "client_encoding"), b, cap);
 }
 // Discards COPY TO STDOUT data; 0 while more is still to come.
 int32_t dbx_copy_skip(uint64_t p) {

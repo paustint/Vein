@@ -76,6 +76,11 @@ pub struct Statement {
     pub export: Option<dbcore.ExportTo> = .None
     /// Run so that the server refuses any write.
     pub read_only: bool = false
+    /// Meant to run inside a transaction: not sent when none is open, so that it
+    /// can never commit by itself.
+    pub in_tx: bool = false
+    /// Part of the bookkeeping of a transaction: a cancel must not interrupt it.
+    pub no_cancel: bool = false
 }
 
 /// What the model asks the runtime to do.

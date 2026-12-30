@@ -55,6 +55,30 @@ priv fn outside_transaction(sql: str) -> bool {
     w.contains("concurrently")
 }
 
+/// Whether a transaction is open after `sql`, when it says so itself. A
+/// procedure may commit, so it counts as ending one.
+pub fn tx_effect(sql: str) -> Option<bool> {
+    let out: Option<bool> = .None
+    for s in sqltext.split_statements(sql) {
+        let w = words(sql[s.start..s.end].clone())
+        if w.is_empty() { continue }
+        if w[0] == "begin" || w[0] == "start" {
+            out = .Some(true)
+        } else if w[0] == "commit" || w[0] == "end" || w[0] == "abort" || w[0] == "rollback" {
+            if !w.contains("to") && !w.contains("chain") { out = .Some(false) }
+        } else if w[0] == "do" || w[0] == "call" {
+            out = .Some(false)
+        }
+    }
+    out
+}
+
+/// Statements that make sense whether or not a transaction is open.
+pub fn leaves_tx_alone(sql: str) -> bool {
+    let w = words(sql)
+    !w.is_empty() && (w[0] == "begin" || w[0] == "start" || w[0] == "rollback" || w[0] == "abort")
+}
+
 /// In manual-commit mode, opens the transaction the statement will run in (SAFE-02).
 pub fn begin_if_manual(mut x: app.Ctx, mut w: app.Win, sql: str) {
     if !w.manual || outside_transaction(sql) { return }
@@ -78,7 +102,7 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
     if w.tabs[i].query.running { return }
     app.begin_if_manual(mut x, mut w, sql)
     let statement = dbcore.Statement { sql: sql.clone(), row_cap: app.QUERY_ROW_CAP }
-    let job = app.send(mut x, w.id, w.session_key(), .User, move statement, .Query { tab: w.tabs[i].id })
+    let job = app.send(mut x, w, w.session_key(), .User, move statement, .Query { tab: w.tabs[i].id })
     w.tabs[i].query.running = true
     w.tabs[i].query.job = job
     w.tabs[i].query.ran_at = at

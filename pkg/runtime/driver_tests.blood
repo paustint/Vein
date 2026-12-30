@@ -233,3 +233,113 @@ test "[LOG-01] a password under another name is kept out of the log too" {
     }
     assert runtime.redact("select 'plain' from t") == "select 'plain' from t"
 }
+
+priv fn guarded(job: u64, sql: str) -> dbcore.Command {
+    dbcore.Command.Run { key: key(1), job, origin: .Data, statement: dbcore.Statement { sql: sql.clone(), params: .Some([.Some("1")]) } }
+}
+
+priv fn in_tx(job: u64, sql: str) -> dbcore.Command {
+    dbcore.Command.Run { key: key(1), job, origin: .User, statement: dbcore.Statement { sql: sql.clone(), in_tx: true } }
+}
+
+/// The SQLSTATE each finished job reported, "" for success, and the state after it.
+priv fn outcome(events: Vec<dbcore.Event>, wanted: u64) -> (str, dbcore.TxState) {
+    for e in events {
+        if e is .Finished { job, results, tx, .. } && job == wanted {
+            let code = match dbcore.first_error(results) { .Some(x) => x.sqlstate.clone(), .None => "" }
+            return (code, tx)
+        }
+    }
+    ("no answer", .Unknown)
+}
+
+priv fn scalar(mut d: runtime.Driver, job: u64, sql: str) -> str needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+    let events: Vec<dbcore.Event> = []
+    d.execute(run(1, job, sql), mut events)
+    d.run_until_idle(mut events)
+    for e in events {
+        if e is .Finished { results, .. } {
+            for r in results { for row in r.rows { match row[0] { .Some(v) => return v.clone(), .None => {} } } }
+        }
+    }
+    ""
+}
+
+test "[SQL-06] R42 a cancel that arrives late hits nothing sent after it" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver { cancel_delay_ms: 300 }
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.run_until_idle(mut events)
+        d.execute(run(1, 1, "select pg_sleep(0.1)"), mut events)
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        d.execute(run(1, 2, "select pg_sleep(0.6)"), mut events)
+        d.run_until_idle(mut events)
+        assert outcome(events, 2).0 == ""
+        d.shutdown()
+    }
+}
+
+test "[EDIT-04] R42 what belongs in a transaction is not sent when its begin failed" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "create temp table written(n int)"), mut events)
+        d.execute(run(1, 2, "begin bogus"), mut events)
+        d.execute(in_tx(3, "insert into written values (1)"), mut events)
+        d.run_until_idle(mut events)
+        assert outcome(events, 3).0 == "25P01"
+        assert scalar(mut d, 4, "select count(*) from written") == "0"
+        // Cancel after cancel right behind a begin: the write never commits by itself.
+        for i in 0..300 {
+            let base: u64 = 100 + i * 10
+            d.execute(run(1, base, "begin"), mut events)
+            d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+            d.execute(in_tx(base + 1, "insert into written values (1)"), mut events)
+            d.execute(run(1, base + 2, "rollback"), mut events)
+            d.run_until_idle(mut events)
+            events.clear()
+        }
+        assert scalar(mut d, 5, "select count(*) from written") == "0"
+        d.shutdown()
+    }
+}
+
+test "[SQL-06] R43 cancelling never aborts the transaction through a guard" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver { cancel_delay_ms: 200 }
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "create temp sequence counted"), mut events)
+        d.execute(run(1, 2, "begin"), mut events)
+        d.run_until_idle(mut events)
+        // Cancelled while its savepoint is being taken: it is not run.
+        d.execute(guarded(3, "select nextval('counted') where $$1::int = 1"), mut events)
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        d.run_until_idle(mut events)
+        assert outcome(events, 3).0 == "57014" && outcome(events, 3).1 is .InTransaction
+        assert scalar(mut d, 4, "select nextval('counted')") == "1"
+        d.cancel_delay_ms = 0
+        for i in 0..300 {
+            let base: u64 = 100 + i * 10
+            d.execute(guarded(base, "select $$1::int"), mut events)
+            // At any of the three steps.
+            for _ in 0..(i % 5) {
+                d.tick(mut events)
+                std.time.sleep(std.time.millis(1))
+            }
+            d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+            d.execute(run(1, base + 1, "select 1"), mut events)
+            d.run_until_idle(mut events)
+            assert outcome(events, base + 1).1 is .InTransaction
+            events.clear()
+        }
+        // Bookkeeping statements are left to finish.
+        d.execute(dbcore.Command.Run { key: key(1), job: 9, origin: .Edit, statement: dbcore.Statement { sql: "select pg_sleep(0.3)", no_cancel: true } }, mut events)
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        d.run_until_idle(mut events)
+        assert outcome(events, 9).0 == ""
+        d.shutdown()
+    }
+}

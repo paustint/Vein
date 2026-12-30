@@ -1,6 +1,19 @@
 /// Saved connections (CONN-01). Passwords are never part of a profile.
 namespace model
 
+/// A libpq setting from a URL that the form has no field for.
+@derive(std.Json)
+pub struct ProfileParam {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+/// The settings kept from a URL; passwords and what the app must decide itself
+/// (the address, the encoding) are not among them.
+priv const KEPT_PARAMS: str = "application_name channel_binding connect_timeout gssdelegation gssencmode gsslib keepalives keepalives_count keepalives_idle keepalives_interval krbsrvname load_balance_hosts options require_auth sslcert sslcertmode sslcrl sslcrldir sslkey ssl_max_protocol_version ssl_min_protocol_version sslsni target_session_attrs tcp_user_timeout"
+
+priv fn kept_param(key: str) -> bool { std.text.split(model.KEPT_PARAMS, " ").contains(key) }
+
 @derive(std.Json)
 pub struct Profile {
     pub name: str = ""
@@ -24,6 +37,8 @@ pub struct Profile {
     pub colour: str = ""
     /// Where to reach the server through: an ssh destination, or empty for none.
     pub ssh: str = ""
+    /// Other libpq settings, as a URL gave them.
+    pub extra: Vec<model.ProfileParam> = []
     /// What older files said instead of `env`; read, never written.
     @std.Json(omit_empty)
     pub production: Option<bool> = .None
@@ -56,8 +71,19 @@ pub fn Profile.duplicate(p: model.Profile) -> model.Profile {
         name: p.name.clone(), host: p.host.clone(), port: p.port, user: p.user.clone(), dbname: p.dbname.clone()
         sslmode: p.sslmode.clone(), sslrootcert: p.sslrootcert.clone(), env: p.env.clone(), read_only: p.read_only
         folder: p.folder.clone(), startup_sql: p.startup_sql.clone(), colour: p.colour.clone(), ssh: p.ssh.clone()
+        extra: model.copy_params(p.extra)
     }
 }
+
+pub fn copy_params(params: Vec<model.ProfileParam>) -> Vec<model.ProfileParam> {
+    [model.ProfileParam { key: k.key.clone(), value: k.value.clone() } for k in params]
+}
+
+pub fn Profile.extra_text(p: model.Profile) -> str {
+    std.text.join(["${k.key}=${k.value}" for k in p.extra], ", ")
+}
+
+priv fn Profile.has_extra(p: model.Profile, key: str) -> bool { p.extra.any({ k => k.key == key }) }
 
 /// Where this connection's password and preferences are filed.
 pub fn Profile.account(p: model.Profile) -> str {
@@ -76,7 +102,21 @@ pub fn Profile.params(p: model.Profile, password: str, tunnel: u64 = 0) -> sqlte
         sqltext.ConnParam { key: "client_encoding", value: "UTF8" }
     ]
     if !p.sslrootcert.is_empty() { params.push(sqltext.ConnParam { key: "sslrootcert", value: p.sslrootcert.clone() }) }
-    if p.read_only { params.push(sqltext.ConnParam { key: "options", value: "-c default_transaction_read_only=on" }) }
+    // A dead link must fail rather than hang a statement, an apply included.
+    let alive: Vec<(str, str)> = [("keepalives", "1"), ("keepalives_idle", "30"), ("keepalives_interval", "10"), ("keepalives_count", "4"), ("tcp_user_timeout", "60000")]
+    for pair in alive {
+        if !p.has_extra(pair.0) { params.push(sqltext.ConnParam { key: pair.0.clone(), value: pair.1.clone() }) }
+    }
+    let options = ""
+    for k in p.extra {
+        if k.key == "options" { options = k.value.clone() } else { params.push(sqltext.ConnParam { key: k.key.clone(), value: k.value.clone() }) }
+    }
+    // Ours comes last, so that it wins over what the URL said.
+    if p.read_only {
+        if !options.is_empty() { options.push(" ") }
+        options.push("-c default_transaction_read_only=on")
+    }
+    if !options.is_empty() { params.push(sqltext.ConnParam { key: "options", value: move options }) }
     if tunnel > 0 { params.push(sqltext.ConnParam { key: "hostaddr", value: "127.0.0.1" }) }
     let port = if tunnel > 0 { tunnel } else { p.port }
     sqltext.ConnParams {
@@ -99,6 +139,7 @@ pub fn Profile.url(p: model.Profile) -> str {
     let params = p.params("")
     let kept: Vec<sqltext.ConnParam> = [sqltext.ConnParam { key: "sslmode", value: p.sslmode.clone() }]
     if !p.sslrootcert.is_empty() { kept.push(sqltext.ConnParam { key: "sslrootcert", value: p.sslrootcert.clone() }) }
+    for k in p.extra { kept.push(sqltext.ConnParam { key: k.key.clone(), value: k.value.clone() }) }
     params.params = move kept
     sqltext.format_postgres_url(params)
 }
@@ -115,10 +156,18 @@ pub fn profile_from_url(url: str) -> Option<(model.Profile, str)> {
     for param in c.params {
         if param.key == "sslmode" { profile.sslmode = param.value.clone() }
         if param.key == "sslrootcert" { profile.sslrootcert = param.value.clone() }
+        if kept_param(param.key) { profile.extra.push(model.ProfileParam { key: param.key.clone(), value: param.value.clone() }) }
     }
     profile.name = "${profile.dbname} @ ${profile.host}"
     let password = match c.password { .Some(s) => s.clone(), .None => "" }
     .Some((profile, password))
+}
+
+/// The names of the URL's settings that are not used.
+pub fn ignored_url_params(url: str) -> Vec<str> {
+    let parsed: Option<sqltext.ConnParams> = try sqltext.parse_postgres_url(url.trim().clone())
+    let .Some(c) = parsed else { return [] }
+    [k.key.clone() for k in c.params if k.key != "sslmode" && k.key != "sslrootcert" && !kept_param(k.key)]
 }
 
 pub fn encode_profiles(profiles: Vec<model.Profile>) -> str {

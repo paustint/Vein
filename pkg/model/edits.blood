@@ -6,7 +6,8 @@ pub struct CellEdit {
     pub value: Option<str>
 }
 
-/// An existing row, identified by its key values and the xmin it was read at.
+/// An existing row, identified by its key values, after them the oid of the table
+/// that holds it, and the xmin it was read at.
 pub struct RowRef {
     pub key: Vec<str>
     pub xmin: str
@@ -109,6 +110,12 @@ priv fn key_clause(meta: model.TableMeta, row: model.RowRef, mut params: Vec<Opt
         let col = sqltext.quote_ident(meta.key[i]) ?? "\"\""
         parts.push("$col = $$$n")
         params.push(.Some(row.key[i].clone()))
+    }
+    // An inherited table may hold a row with the same key.
+    if row.key.len() > meta.key.len() {
+        let n = params.len() + 1
+        parts.push("tableoid = $$$n::oid")
+        params.push(.Some(row.key[meta.key.len()].clone()))
     }
     let n = params.len() + 1
     parts.push("xmin = $$$n::text::xid")

@@ -37,8 +37,8 @@ test "[DATA-02] keyset pages walk a composite key without gaps" {
             seen += take
             if !more { break }
             let last = r.rows[take - 1].clone()
-            let a = match last[1] { .Some(s) => s.clone(), .None => "" }
-            let b = match last[2] { .Some(s) => s.clone(), .None => "" }
+            let a = match last[2] { .Some(s) => s.clone(), .None => "" }
+            let b = match last[3] { .Some(s) => s.clone(), .None => "" }
             q.after.push([a, b])
             q.page += 1
         }

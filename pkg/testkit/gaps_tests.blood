@@ -158,7 +158,7 @@ test "[SQL-09] names are offered while typing, without taking Enter, Tab or the 
 priv const GP_ROUTES: str = """
 FormName=field;FormHost=field;FormPort=field;FormUser=field;FormPassword=field;FormDbname=field;FormSslmode=field;FormUrl=field
 FormFolder=field;FormRootCert=field;FormStartup=field;FormSsh=field;ConnSearch=field
-ApplyUrl=Fill form from URL;CycleEnv=Change environment;ToggleReadOnly=Toggle read-only;CycleColour=Change connection colour
+ApplyUrl=Fill form from URL;DropUrlSettings=tab;CycleEnv=Change environment;ToggleReadOnly=Toggle read-only;CycleColour=Change connection colour
 NewConnection=New connection form;SaveProfile=Save connection;Connect=Connect;UseProfile=Use connection
 EditProfile=Edit connection ;DuplicateProfile=Duplicate connection;CopyProfileUrl=Copy URL of connection;AskForgetProfile=Delete connection
 EditConnection=Edit connection;Disconnect=Disconnect;NewWindow=New window;NewQueryTab=New query tab

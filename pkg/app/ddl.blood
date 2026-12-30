@@ -174,7 +174,7 @@ pub fn run_ddl(mut x: app.Ctx, mut w: app.Win) {
         // Parameters or not, this protocol takes one statement and no more.
         let statement = dbcore.Statement { sql: made.0.clone(), params: .Some([]) }
         let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone() }
-        d.job = app.send(mut x, w.id, w.session_key(), .User, move statement, move purpose)
+        d.job = app.send(mut x, w, w.session_key(), .User, move statement, move purpose)
         d.running = true
         d.message = "Running…"
     }

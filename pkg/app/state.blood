@@ -51,6 +51,7 @@ pub struct TableTab {
     /// Server values of the page on screen, without the hidden xmin column.
     pub base: Vec<Vec<Option<str>>> = []
     pub xmins: Vec<str> = []
+    pub tables: Vec<str> = []
     /// Cells of `base` whose bytes are not text: what is shown for them
     /// describes the bytes and must never be written anywhere.
     pub bad: Vec<dbcore.CellPos> = []
@@ -69,6 +70,8 @@ pub struct TableTab {
     pub where_draft: str = ""
     /// Position while stepping through the WHERE history with the arrows.
     pub history_at: Option<u64> = .None
+    /// The server the staged changes were made against.
+    pub staged_on: str = ""
     /// The connection is read-only, whatever the table allows (SAFE-01).
     pub locked: bool = false
     pub show_hidden_columns: bool = false
@@ -143,6 +146,8 @@ pub struct ConnForm {
     pub startup_sql: str = ""
     pub colour: str = ""
     pub ssh: str = ""
+    /// Settings from a URL that have no field here.
+    pub extra: Vec<model.ProfileParam> = []
     pub url: str = ""
     pub error: str = ""
     /// Name of the saved connection being edited; saving replaces it.
@@ -190,6 +195,8 @@ pub struct Apply {
     /// Inside a transaction the user opened: use a savepoint and leave it open.
     pub nested: bool = false
     pub failure: str = ""
+    /// The user asked for it to stop before the commit.
+    pub cancelled: bool = false
     /// How to name the row each step touches, for conflict messages (EDIT-04).
     pub rows: Vec<model.StepRow> = []
 }
@@ -204,6 +211,14 @@ pub struct Win {
     /// The connection form is showing over a disconnected window's tabs.
     pub editing_connection: bool = false,
     pub server_version: i32 = 0
+    /// Which server and database the session reaches, as the server itself says;
+    /// empty when it will not say.
+    pub server: str = ""
+    /// Connected or connecting, and `server` is not known yet.
+    pub server_pending: bool = false
+    /// The metadata connection was lost: whether it was retried, and given up.
+    pub meta_retried: bool = false
+    pub meta_down: bool = false
     pub form: app.ConnForm = app.ConnForm {}
     pub sidebar: app.Sidebar = app.Sidebar {}
     pub tabs: Vec<app.Tab> = []
@@ -260,6 +275,8 @@ pub enum Purpose {
     /// The oid of a table known by name.
     Resolve { tab: u64 }
     Startup
+    /// Which server and database this is.
+    Identity
     Objects { schema: str, kind: str }
     FunctionSource { name: str }
     /// What the statement was, whatever dialog is open by the time it answers.
@@ -272,6 +289,8 @@ pub struct Pending {
     pub purpose: app.Purpose
     /// Sent on the metadata connection, so it does not touch the user's session.
     pub meta: bool = false
+    /// Whether a transaction is open once it has run, when it says so.
+    pub opens: Option<bool> = .None
 }
 
 /// Side effects, performed by the host and never by `update`.
@@ -363,6 +382,7 @@ pub enum Act {
     FormSslmode { text: str }
     FormUrl { text: str }
     ApplyUrl
+    DropUrlSettings
     CycleEnv
     ToggleReadOnly
     CycleColour
@@ -663,6 +683,7 @@ pub fn form_of(p: model.Profile) -> app.ConnForm {
         folder: p.folder.clone()
         startup_sql: p.startup_sql.clone()
         colour: p.colour.clone(), ssh: p.ssh.clone()
+        extra: model.copy_params(p.extra)
     }
 }
 

@@ -237,5 +237,7 @@ pub fn record_field(mut t: app.TableTab, row: u64, col: u64, page: u64, text: st
     if page != t.loaded { return }
     if !t.editable() || row >= t.data.rows.len() || col >= t.data.columns.len() { return }
     if t.data.value(row, col) is .None && text.is_empty() { return }
+    // The field rewrites some characters: what it sends back for such a value is not an edit.
+    if t.data.value(row, col) is .Some(v) && ui.field_single_line(v) != v { return }
     app.stage_cell(mut t, row, col, .Some(text.clone()))
 }

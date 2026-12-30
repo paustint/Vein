@@ -230,6 +230,11 @@ priv fn connect_screen(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>)
             v.field("url", "postgres:// URL", w.form.url, ui.FieldSpec { h: .Fixed(28.0) }, { move t => app.Act.FormUrl { text: t } })
             button(mut v, "apply_url", "Fill from URL", l.item, .ApplyUrl)
             let spec = ui.FieldSpec { h: .Fixed(28.0) }
+            if !w.form.extra.is_empty() {
+                let kept = app.form_profile(w.form, 0).extra_text()
+                text_line(mut v, "extra", "Also set by the URL: $kept", l.dim)
+                button(mut v, "drop_extra", "Drop those settings", l.item, .DropUrlSettings)
+            }
             if !w.form.editing.is_empty() { text_line(mut v, "editing", "Editing ${w.form.editing}", l.dim) }
             v.field("name", "Name", w.form.name, spec, { move t => app.Act.FormName { text: t } })
             v.field("folder", "Folder", w.form.folder, spec, { move t => app.Act.FormFolder { text: t } })

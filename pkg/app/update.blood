@@ -232,12 +232,20 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
         w.form.error = "A setting contains a NUL byte"
         return
     }
+    // Connecting again drops the session, and a transaction with it.
+    if w.conn is .Connected && w.in_transaction() {
+        w.form.error = "Commit or roll back the open transaction before connecting"
+        w.status = w.form.error.clone()
+        return
+    }
     let other = next.account() != w.profile.account()
+    // The same address under another name or environment may be another server.
+    let relabelled = !other && (next.name != w.profile.name || next.env != w.profile.env || next.extra_text() != w.profile.extra_text())
     // Staged rows and open tables belong to the database they were read from.
-    if other && w.tabs.len() > 0 {
+    if (other || relabelled) && w.tabs.len() > 0 {
         for t in w.tabs {
             if t.kind is .Table && !t.table.staged.is_empty() {
-                w.form.error = "Apply or discard the staged changes before connecting to another database"
+                w.form.error = "Apply or discard the staged changes before connecting to another database or saved connection"
                 w.status = w.form.error.clone()
                 return
             }
@@ -258,6 +266,10 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
     w.conn = .Connecting
     w.editing_connection = false
     w.tx = .Idle
+    w.server = ""
+    w.server_pending = true
+    w.meta_retried = false
+    w.meta_down = false
     if w.sidebar.schemas.is_empty() { x.outbox.push(app.Effect.LoadCatalog { win: w.id, account: w.profile.account() }) }
     close_tunnel(mut x, mut w)
     if w.profile.ssh.is_empty() {
@@ -306,8 +318,15 @@ priv fn forget_database(mut w: app.Win) {
 priv fn disconnect(mut x: app.Ctx, mut w: app.Win) {
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Disconnect { key: w.session_key() } })
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Disconnect { key: w.meta_key() } })
+    // With a commit on its way, which of the two happened is not known.
+    let lost = w.in_transaction() && !x.pending.any({ p => p.win == w.id && !p.meta && p.opens is .Some(false) })
     drop_work(mut x, mut w, "disconnected")
     close_tunnel(mut x, mut w)
+    if lost {
+        for t in 0..w.tabs.len() {
+            if w.tabs[t].kind is .Table && w.tabs[t].table.notice.is_empty() { w.tabs[t].table.notice = app.ROLLED_BACK }
+        }
+    }
     w.conn = .Disconnected
     w.tx = .Idle
     w.tx_since = 0
@@ -354,6 +373,11 @@ priv fn apply_url(mut w: app.Win) {
     let form = app.form_of(pair.0)
     form.editing = w.form.editing.clone()
     form.password = move password
+    let ignored = model.ignored_url_params(w.form.url)
+    if !ignored.is_empty() {
+        let names = std.text.join(ignored, ", ")
+        form.error = "Ignored from the URL: $names"
+    }
     w.form = move form
 }
 
@@ -361,6 +385,11 @@ priv fn cancel(mut x: app.Ctx, mut w: app.Win) {
     // A statement of an apply can be stopped (it may be waiting on a lock), which
     // rolls the whole apply back. The commit and the rollback are left to finish.
     if w.apply is .Some(a) && (a.stage is .Commit || a.stage is .Rollback) { return }
+    if std.mem.replace(mut w.apply, .None) is .Some(a) {
+        let next = move a
+        next.cancelled = true
+        w.apply = .Some(move next)
+    }
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Cancel { key: w.session_key() } })
 }
 
@@ -515,6 +544,10 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 w.status = move message
             }
         }
+        .Identity => {
+            w.server_pending = false
+            w.server = if message.is_empty() && !results.is_empty() && !results[0].rows.is_empty() { model.cell(results[0].rows[0], 0) } else { "" }
+        }
         .Startup => {
             if !message.is_empty() { w.status = "Startup SQL failed: $message" }
         }
@@ -548,6 +581,70 @@ priv fn close_copy(mut w: app.Win, tab: u64) {
     if w.dialog is .CopyAs { tab: t, .. } && t == tab { w.dialog = .Closed }
 }
 
+/// Tells servers apart, and databases on one.
+priv const IDENTITY_SQL: str = "select s.system_identifier::text || '/' || d.oid::text from pg_catalog.pg_control_system() s, pg_catalog.pg_database d where d.datname = pg_catalog.current_database()"
+
+priv fn reload_tables(mut x: app.Ctx, mut w: app.Win) {
+    for t in 0..w.tabs.len() {
+        if !(w.tabs[t].kind is .Table) || w.tabs[t].table.meta is .None { continue }
+        w.tabs[t].table.count = ""
+        app.load_page(mut x, mut w, t)
+    }
+}
+
+/// Forgets what was asked of the metadata connection, and names the table tabs
+/// that were waiting on it.
+priv fn drop_meta_work(mut x: app.Ctx, mut w: app.Win) -> Vec<u64> {
+    let waiting: Vec<u64> = []
+    let k: u64 = 0
+    while k < x.pending.len() {
+        if x.pending[k].win != w.id || !x.pending[k].meta {
+            k += 1
+            continue
+        }
+        let tab: u64 = match x.pending[k].purpose {
+            .Columns { tab } => tab
+            .Keys { tab } => tab
+            .Resolve { tab } => tab
+            _ => 0
+        }
+        if tab != 0 && !waiting.contains(tab) { waiting.push(tab) }
+        let _ = try x.pending.remove(k)
+    }
+    // No answer about which server this is will come now.
+    w.server_pending = false
+    w.sidebar.loading = false
+    for n in 0..w.sidebar.open.len() { w.sidebar.open[n].loading = false }
+    for n in 0..w.sidebar.objects.len() { w.sidebar.objects[n].loading = false }
+    for t in 0..w.tabs.len() {
+        w.tabs[t].table.parts_loading = false
+        if waiting.contains(w.tabs[t].id) { w.tabs[t].table.loading = false }
+    }
+    waiting
+}
+
+priv fn open_meta(mut x: app.Ctx, mut w: app.Win) {
+    w.meta_down = false
+    w.server_pending = true
+    x.outbox.push(app.Effect.Db { command: dbcore.Command.Connect { key: w.meta_key(), conninfo: w.conninfo(), label: w.profile.name.clone() } })
+}
+
+/// Only the catalog's connection went: the session and its transaction stay.
+priv fn reconnect_meta(mut x: app.Ctx, mut w: app.Win, message: str) {
+    let waiting = drop_meta_work(mut x, mut w)
+    if w.meta_retried {
+        w.meta_down = true
+        w.status = "Catalog connection lost: $message. Refresh to reconnect"
+        return
+    }
+    w.meta_retried = true
+    w.status = "Catalog connection lost; reconnecting"
+    open_meta(mut x, mut w)
+    for t in 0..w.tabs.len() {
+        if waiting.contains(w.tabs[t].id) { load_table(mut x, mut w, t) }
+    }
+}
+
 priv fn database(mut s: app.App, move event: dbcore.Event) {
     let key = match event {
         .Connected { key, .. } => key
@@ -564,6 +661,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
     match move event {
         .Connected { server_version, .. } => {
             if key.meta {
+                let _ = app.catalog(mut s.ctx, s.windows[i], IDENTITY_SQL, [], .Identity)
                 refresh_catalog(mut s.ctx, mut s.windows[i])
             } else {
                 s.windows[i].conn = .Connected
@@ -582,6 +680,13 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
         }
         .ConnectFailed { message, .. } => {
             if s.windows[i].conn is .Failed { return }
+            // The session, and what it holds open, outlives the catalog's connection.
+            if key.meta && s.windows[i].conn is .Connected {
+                let _ = drop_meta_work(mut s.ctx, mut s.windows[i])
+                s.windows[i].meta_down = true
+                s.windows[i].status = "Catalog connection lost: $message. Refresh to reconnect"
+                return
+            }
             disconnect(mut s.ctx, mut s.windows[i])
             if s.windows[i].sidebar.stale { s.windows[i].sidebar = app.Sidebar {} }
             s.windows[i].conn = .Failed
@@ -590,16 +695,27 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             s.windows[i].conn_error = move message
         }
         .Lost { message, .. } => {
+            if key.meta && s.windows[i].conn is .Connected {
+                reconnect_meta(mut s.ctx, mut s.windows[i], message)
+                return
+            }
             disconnect(mut s.ctx, mut s.windows[i])
             s.windows[i].conn_error = "Connection lost: $message"
         }
         .Finished { job, results, tx, notices, ms, .. } => {
+            let was_open = s.windows[i].in_transaction()
+            let rolled_back = !key.meta && results.any({ r => r.tag == "ROLLBACK" })
             if !key.meta {
                 s.windows[i].tx = tx
                 track_tx(mut s.ctx, mut s.windows[i])
+            } else if dbcore.first_error(results).is_none() {
+                s.windows[i].meta_retried = false
             }
             let .Some(p) = take_pending(mut s.ctx, job) else { return }
+            // What a transaction showed may be gone with it (an apply reloads for itself).
+            let stale = !key.meta && !(p.purpose is .Apply) && ((was_open && tx is .Idle) || rolled_back)
             match move p { app.Pending { purpose, .. } => finished(mut s.ctx, mut s.windows[i], move purpose, job, move results, notices, ms) }
+            if stale { reload_tables(mut s.ctx, mut s.windows[i]) }
         }
         .Logged { .. } => {}
     }
@@ -824,7 +940,7 @@ priv fn export(mut x: app.Ctx, mut w: app.Win, format: dbcore.ExportFormat) {
         match app.export_sql(w.tabs[i].table) {
             model.Sql { text, params } => {
                 let statement = dbcore.Statement { sql: move text, params: .Some(move params), export: .Some(move to), read_only: w.tabs[i].table.guarded() }
-                let _ = app.send(mut x, w.id, w.session_key(), .Data, move statement, .Export { tab: pair.0, path: move path })
+                let _ = app.send(mut x, w, w.session_key(), .Data, move statement, .Export { tab: pair.0, path: move path })
                 w.status = "Exporting… (cmd-. cancels)"
             }
         }
@@ -839,7 +955,7 @@ priv fn export(mut x: app.Ctx, mut w: app.Win, format: dbcore.ExportFormat) {
             }
             let to = dbcore.ExportTo { path: path.clone(), format, replace }
             let statement = dbcore.Statement { sql: sql.clone(), params: .Some([]), export: .Some(move to), read_only: true }
-            let _ = app.send(mut x, w.id, w.session_key(), .User, move statement, .Export { tab: pair.0, path: move path })
+            let _ = app.send(mut x, w, w.session_key(), .User, move statement, .Export { tab: pair.0, path: move path })
             w.status = "Exporting… (cmd-. cancels)"
         } else {
             if !w.tabs[i].query.results[shown].invalid.is_empty() {
@@ -907,6 +1023,19 @@ priv fn copy_as(mut s: app.App, i: u64, format: app.CopyFormat) {
     s.windows[i].dialog = .Closed
 }
 
+/// Notes which server each table's staged changes were first made against.
+priv fn stamp_staged(mut s: app.App) {
+    for i in 0..s.windows.len() {
+        for t in 0..s.windows[i].tabs.len() {
+            if s.windows[i].tabs[t].table.staged.is_empty() {
+                s.windows[i].tabs[t].table.staged_on = ""
+            } else if s.windows[i].tabs[t].table.staged_on.is_empty() && !s.windows[i].server_pending {
+                s.windows[i].tabs[t].table.staged_on = s.windows[i].server.clone()
+            }
+        }
+    }
+}
+
 /// The one place state changes. Pure: anything external leaves as an `app.Effect`.
 pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
     match move msg {
@@ -919,6 +1048,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                     .ScratchFolders { folders } => s.ctx.scratch_folders = move folders
                     _ => {}
                 }
+                stamp_staged(mut s)
                 app.save_session(mut s)
                 return
             }
@@ -926,6 +1056,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
             let found = if win == 0 && s.windows.len() > 0 { Option<u64>.Some(0) } else { s.find_window(win) }
             let .Some(i) = found else { return }
             act_on(mut s, i, move act, mut cmds)
+            stamp_staged(mut s)
             app.save_session(mut s)
         }
     }
@@ -1140,6 +1271,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .FormUrl { text } => s.windows[i].form.url = move text
         .ApplyUrl => apply_url(mut s.windows[i])
+        .DropUrlSettings => s.windows[i].form.extra = []
         .CycleEnv => {
             let next = if s.windows[i].form.env == "dev" { "staging" } else if s.windows[i].form.env == "staging" { "prod" } else { "dev" }
             s.windows[i].form.env = next
@@ -1255,6 +1387,12 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
         }
         .Refresh => {
+            if s.windows[i].meta_down && s.windows[i].conn is .Connected {
+                open_meta(mut s.ctx, mut s.windows[i])
+                for t in 0..s.windows[i].tabs.len() {
+                    if s.windows[i].tabs[t].kind is .Table && s.windows[i].tabs[t].table.meta is .None { load_table(mut s.ctx, mut s.windows[i], t) }
+                }
+            }
             refresh_catalog(mut s.ctx, mut s.windows[i])
             if active_tab(s.windows[i]) is .Some(t) {
                 s.windows[i].tabs[t].table.parts = .None

@@ -65,8 +65,13 @@ priv struct ToolJob {
     run: u64
 }
 
-pub fn open(config_dir: str, scratch_dir: str) -> host.Host needs { std.sys.Fs, std.sys.Env } {
+pub fn open(config_dir: str, scratch_dir: str) -> host.Host needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     make_dirs(config_dir)
+    // Closes the folder, and what an earlier version left readable in it.
+    let chmod = std.sys.command("/bin/chmod")
+    chmod.args = ["-R", "go-rwx", config_dir.clone()]
+    chmod.timeout_ns = 10000000000
+    let _: Option<std.sys.Output> = try std.sys.Process.run(chmod)
     make_dirs(scratch_dir)
     let tool_dirs: Vec<str> = ["/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin", "/opt/homebrew/bin", "/usr/local/bin", "/Applications/Postgres.app/Contents/Versions/latest/bin"]
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
@@ -94,6 +99,49 @@ priv fn read(path: str) -> Option<str> needs { std.sys.Fs } {
 priv fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
     let r = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())
     r is .Ok(_)
+}
+
+/// Readable by the user alone: the app's own files quote their data and servers.
+priv const PRIVATE: u32 = 384u32
+
+priv fn write_private(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let made: Option<std.sys.AtomicFile> = try std.sys.AtomicFile.create(path, host.PRIVATE)
+    let .Some(f) = made else { return false }
+    let file = move f
+    let put = try std.sys.AtomicFile.write_all(file, std.bytes.of_str(text).view_of())
+    if put is .Err(_) {
+        std.sys.AtomicFile.abort(move file)
+        return false
+    }
+    let done = try std.sys.AtomicFile.commit(move file)
+    done is .Ok(_)
+}
+
+/// The file a symbolic link leads to, so that writing it keeps the link.
+priv fn follow(path: str) -> str needs { std.sys.Fs } {
+    let at = path.clone()
+    for _ in 0..16 {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(at)
+        let .Some(st) = found else { break }
+        if !(st.kind is .Symlink) { break }
+        let link: Option<str> = try std.sys.Fs.read_link(at)
+        let .Some(target) = link else { break }
+        if target.starts_with("/") {
+            at = target.clone()
+        } else {
+            let parts = std.text.split(at, "/")
+            let dir = ""
+            for i in 0..parts.len() {
+                if i + 1 < parts.len() {
+                    dir.push(parts[i])
+                    dir.push("/")
+                }
+            }
+            dir.push(target)
+            at = move dir
+        }
+    }
+    at
 }
 
 priv fn exists(path: str) -> bool needs { std.sys.Fs } {
@@ -255,7 +303,7 @@ priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str,
     // A scratch file's folder may have been removed meanwhile.
     let folder = app.folder_of(name)
     if !app.is_path(name) && !folder.is_empty() { make_dirs("${h.scratch_dir}/${folder[0..folder.len() - 1]}") }
-    if write(path, text) {
+    if write(follow(path), text) {
         saved(mut h, win, tab, mut out)
     } else {
         h.failed.push(Failed { win, tab })
@@ -378,7 +426,7 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
             deliver(move events, mut out)
         }
         .SaveProfiles { json } => {
-            if !write("${h.config_dir}/connections.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save connections" } }) }
+            if !write_private("${h.config_dir}/connections.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save connections" } }) }
         }
         .SaveScratch { win, tab, file, base, text, fresh } => save_scratch(mut h, win, tab, file, base, text, fresh, mut out)
         .CheckScratch { win, tab, file, text } => check_scratch(h, win, tab, file, text, mut out)
@@ -397,9 +445,9 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
                 if parsed is .Some(cache) && cache.account == account { out.push(app.Msg { win, act: .CatalogLoaded { cache: cache.with_schemas(account, [model.Schema { oid: c.oid.clone(), name: c.name.clone(), system: c.system } for c in cache.schemas]) } }) }
             }
         }
-        .SaveCatalog { account, json } => { let _ = write(catalog_path(h, account), json) }
+        .SaveCatalog { account, json } => { let _ = write_private(catalog_path(h, account), json) }
         .SaveSession { json } => {
-            if !write("${h.config_dir}/session.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save the open windows" } }) }
+            if !write_private("${h.config_dir}/session.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save the open windows" } }) }
         }
         .RestoreScratch { win, tab, file } => {
             let text: Option<str> = match path_of(h, file) { .Some(path) => read(path), .None => .None }
@@ -421,7 +469,7 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
             }
         }
         .SavePrefs { json } => {
-            if !write("${h.config_dir}/prefs.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save preferences" } }) }
+            if !write_private("${h.config_dir}/prefs.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save preferences" } }) }
         }
         .FindTool { win, name } => {
             if !find_tool(mut h, win, name) { out.push(app.Msg { win, act: .ToolFound { name: name.clone(), path: "", version: "" } }) }
@@ -431,7 +479,8 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
                 out.push(app.Msg { win, act: .DumpExists { run } })
                 return
             }
-            if !start_tool(mut h, win, run, program, expand_args(h, args), password, env) {
+            let target = if creates.is_empty() { "" } else { follow(expand(h, creates)) }
+            if !start_tool(mut h, win, run, program, expand_args(h, args), password, env, target, replace) {
                 out.push(app.Msg { win, act: .ToolDone { run, ok: false, output: "Could not start $program" } })
             }
         }
@@ -472,6 +521,16 @@ pub fn Host.settle(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, st
     let events: Vec<dbcore.Event> = []
     h.driver.run_until_idle(mut events)
     deliver(move events, mut out)
+}
+
+/// Performs what is still queued when the app is leaving, the last saves among
+/// it; effects only the platform can perform are handed back.
+pub fn Host.drain(mut h: host.Host, mut s: app.App) -> Vec<app.Effect> needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let msgs: Vec<app.Msg> = []
+    let platform: Vec<app.Effect> = []
+    let effects = s.take_effects()
+    for e in move effects { h.perform(move e, mut msgs, mut platform) }
+    platform
 }
 
 pub fn Host.shutdown(mut h: host.Host) needs { pq.Libpq, std.sys.Fs } {
@@ -556,15 +615,34 @@ priv fn find_tool(mut h: host.Host, win: u64, name: str) -> bool needs { std.sys
 
 /// Runs a program in the background. The arguments are passed as they are, never
 /// through a shell's parser, and the password only in the environment.
-priv fn start_tool(mut h: host.Host, win: u64, run: u64, program: str, args: Vec<str>, password: str, extra: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+/// With a `target`, the program writes beside it, and the file takes its place
+/// only when the program succeeds: a failed dump must not cost the last good one.
+priv fn start_tool(mut h: host.Host, win: u64, run: u64, program: str, args: Vec<str>, password: str, extra: Vec<str>, target: str, replace: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     h.last_tool += 1
     let prefix = "${h.config_dir}/tool-${h.last_tool}"
     let env = base_env()
     for e in extra { env.push(e.clone()) }
     if !password.is_empty() { env.push("PGPASSWORD=$password") }
+    let script = "\"$$@\""
     let words: Vec<str> = [program.clone()]
-    for a in args { words.push(a.clone()) }
-    if !start_script(prefix, "\"$$@\"", words, move env) { return false }
+    if target.is_empty() {
+        for a in args { words.push(a.clone()) }
+    } else {
+        let partial = "$target.dbx-partial-$run-${std.sys.Process.pid()}"
+        // Made first so that the dump, which may hold anything, is the user's alone.
+        let made: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(partial), std.sys.OpenHow.CreateNew, host.PRIVATE)
+        let .Some(fd) = made else { return false }
+        std.sys.Fs.close_quiet(move fd)
+        for a in args {
+            if a.starts_with("--file=") { words.push("--file=$partial") } else { words.push(a.clone()) }
+        }
+        // The shell does the rename, so that quitting the app does not lose it.
+        script = " (t=$$1; f=$$2; r=$$3; shift 3; \"$$@\"; s=$$?; if [ $$s = 0 ] && [ $$r = 0 ] && [ -e \"$$f\" ]; then echo \"$$f appeared while dumping: not replaced\"; s=1; fi; if [ $$s = 0 ]; then mv -f \"$$t\" \"$$f\" || s=1; fi; rm -f \"$$t\"; exit $$s)"
+        let lead: Vec<str> = [move partial, target.clone(), if replace { "1" } else { "0" }]
+        for w in words { lead.push(w.clone()) }
+        words = move lead
+    }
+    if !start_script(prefix, script, words, move env) { return false }
     h.jobs.push(ToolJob { win, prefix: move prefix, run })
     true
 }

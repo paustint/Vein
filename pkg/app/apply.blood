@@ -11,6 +11,21 @@ pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
         w.tabs[i].table.notice = "Not connected"
         return
     }
+    let was = w.tabs[i].table.staged_on.clone()
+    if !was.is_empty() {
+        if w.server_pending {
+            w.tabs[i].table.notice = "Still checking which server this is: try again"
+            return
+        }
+        if w.meta_down && w.server.is_empty() {
+            w.tabs[i].table.notice = "Which server this is could not be checked: refresh, then apply"
+            return
+        }
+        if !w.server.is_empty() && w.server != was {
+            w.tabs[i].table.notice = "Not applied: these changes were made against another server or database. Discard them"
+            return
+        }
+    }
     // What the statement in flight does to the transaction is not yet known.
     if x.session_busy(w.id) {
         w.tabs[i].table.notice = "Wait for the running statement to finish, then apply"
@@ -37,6 +52,15 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
     let .Some(a) = std.mem.replace(mut w.apply, .None) else { return }
     let failure = dbcore.first_error(results)
     let a = move a
+    // A cancel that found nothing running still stops the apply short of the commit.
+    if a.cancelled && failure is .None && (a.stage is .Begin || a.stage is .Statement) {
+        a.failure = "cancelled"
+        a.stage = .Rollback
+        let sql = if a.nested { "rollback to savepoint dbx_apply; release savepoint dbx_apply" } else { "rollback" }
+        let _ = app.command(mut x, w, .Edit, sql, .Apply)
+        w.apply = .Some(move a)
+        return
+    }
     match a.stage {
         .Begin => {
             if failure is .Some(e) {

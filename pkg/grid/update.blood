@@ -480,7 +480,9 @@ priv fn begin_edit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
     let original = d.value(row, col)
     let draft = ""
     if original is .Some(t) {
-        if t.len() > MAX_INLINE_BYTES || t.contains("\n") || t.contains("\r") {
+        // The one-line field rewrites tabs and line separators and drops control
+        // characters: a value it would change is shown instead.
+        if t.len() > MAX_INLINE_BYTES || ui.field_single_line(t) != t {
             out.push(.ViewRequested { row, col })
             return
         }
