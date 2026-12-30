@@ -7,7 +7,7 @@ pub fn form_profile(form: app.ConnForm, port: u64) -> model.Profile {
         host: form.host.trim().clone()
         port
         user: form.user.trim().clone()
-        dbname: form.dbname.trim().clone()
+        dbname: if form.dbname == form.db_exact { form.dbname.clone() } else { form.dbname.trim().clone() }
         sslmode: form.sslmode.trim().clone()
         sslrootcert: form.sslrootcert.trim().clone()
         env: form.env.clone()

@@ -501,6 +501,9 @@ priv fn toggle_comment(mut s: editor.State) {
     let anchor = s.sel.anchor
     let caret = s.sel.caret
     let lone = anchor == caret
+    // Where the first mark went. A selection that began behind it takes it in: what is
+    // selected is what Run sends.
+    let mark: Option<u64> = .None
     for n in first..=last {
         let at = s.lines[n]
         let end = line_end(s.lines, text.len(), n)
@@ -518,12 +521,16 @@ priv fn toggle_comment(mut s: editor.State) {
             caret = drawn_back(s.sel.caret, i, gone, caret)
         } else {
             let p = at + least
+            if n == first { mark = .Some(p) }
             next.push(text[at..p])
             next.push("-- ")
             next.push(text[p..end])
             if s.sel.anchor > p || (lone && s.sel.anchor == p) { anchor += 3 }
             if s.sel.caret > p || (lone && s.sel.caret == p) { caret += 3 }
         }
+    }
+    if mark is .Some(m) && !lone {
+        if anchor < caret { anchor = std.num.min(anchor, m) } else { caret = std.num.min(caret, m) }
     }
     let ends: Vec<u8> = []
     if s.mixed { for n in first..last { ends.push(s.ends[n]) } }

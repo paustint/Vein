@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 543 tests, trace ok)
+## Works (`scripts/check.sh`: 552 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -18,6 +18,7 @@ and the five of the fifth (`reviews/2026-12-29-codex-fifth.md`, tests in `testki
 and the three of the sixth (`reviews/2026-12-29-codex-sixth.md`, tests in `testkit/review9_tests.blood`). The 14 of the bug hunt are fixed too, with most of its security recheck (`reviews/2026-12-30-codex-bug-hunt.md`, Outcome at its end; tests in `testkit/review10_tests.blood`),
 and so are the ten of the review of those fixes (`reviews/2026-12-30-codex-fix-review.md`, tests in `testkit/review11_tests.blood`).
 The six of the guard review are fixed as well (`reviews/2026-12-30-codex-guard-review.md`, tests in `testkit/review13_tests.blood`).
+The eight of the review of the Postico batch are fixed too (`reviews/2026-12-30-codex-features-review.md`, tests in `testkit/review14_tests.blood`).
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 

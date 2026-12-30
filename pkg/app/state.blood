@@ -268,6 +268,14 @@ pub struct ConnForm {
     pub password_seen: u64 = 0
     /// Another account of the same role on the same server, whose password this uses.
     pub password_from: str = ""
+    /// The account the password came with, when this is another database of its server.
+    pub password_of: str = ""
+    /// The database's name to the byte, blanks at its ends included: used for as long as
+    /// the field shows it. What is typed is trimmed.
+    pub db_exact: str = ""
+    /// Picked from the server's list by that name. Where the connection arrives is
+    /// compared with it before anything is run there.
+    pub db_listed: bool = false
     /// The saved connection of this name that saving again may replace (`Profile.mark`).
     pub replacing: str = ""
     /// The rarely needed fields are showing.
@@ -351,6 +359,10 @@ pub struct Win {
     pub databases: Vec<str> = []
     /// The database to go on to once leaving this one has been agreed to.
     pub next_database: str = ""
+    /// The database picked from the server's list, until it is known to be the one connected to.
+    pub db_awaited: Option<str> = .None
+    /// The account of the server whose password this window uses, if not its own.
+    pub password_of: str = ""
     /// Which server and database the session reaches, as the session itself says;
     /// empty until it has answered. One that will not say is `?` and a number that
     /// holds for this connection only, so it never matches the next one's.
@@ -459,6 +471,8 @@ pub enum Purpose {
     Startup
     /// Which server and database this is.
     Identity
+    /// Whether the database is the one that was picked.
+    Arrival
     Objects { schema: str, kind: str }
     /// `edit`: for a query tab, not only to be read.
     FunctionSource { name: str, edit: bool = false }
@@ -486,8 +500,8 @@ pub struct Pending {
     pub commit: bool = false
     /// A Stop does not reach it.
     pub no_cancel: bool = false
-    /// Several statements, one of which opens a transaction: one may be open while
-    /// they run, though the window cannot tell yet.
+    /// It opens a transaction, alone or among others: one may be open by now, though the
+    /// window cannot tell yet.
     pub opens_inside: bool = false
     /// It may change whether the session can write.
     pub settings: bool = false
@@ -1045,6 +1059,9 @@ pub fn Win.form_for(w: app.Win, name: str) -> app.ConnForm {
     let form = app.form_of(w.profile)
     if w.profile.name == "${w.profile.dbname} @ ${w.profile.host}" { form.name = "" }
     form.dbname = name.clone()
+    form.db_exact = name.clone()
+    form.db_listed = true
+    form.password_of = if w.password_of.is_empty() { w.profile.account() } else { w.password_of.clone() }
     form.password = w.password.clone()
     move form
 }
@@ -1065,7 +1082,7 @@ pub fn form_of(p: model.Profile) -> app.ConnForm {
         host: p.host.clone()
         port: "${p.port}"
         user: p.user.clone()
-        dbname: p.dbname.clone()
+        dbname: p.dbname.clone(), db_exact: p.dbname.clone()
         sslmode: p.sslmode.clone()
         sslrootcert: p.sslrootcert.clone()
         env: p.env.clone()

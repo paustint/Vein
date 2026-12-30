@@ -4,6 +4,9 @@ namespace app
 pub struct Palette {
     pub query: str = ""
     pub selected: u64 = 0
+    /// The entry the arrows went to (`item_key`), empty while it is just the first. What
+    /// arrives meanwhile may move it, and never puts another in its place.
+    pub at: str = ""
     pub scroll: app.Scroller = app.Scroller {}
     /// Server-side table matches for `query`.
     pub matches: Vec<model.Relation> = []
@@ -321,6 +324,38 @@ pub fn palette_items(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     out
 }
 
+/// What an entry is, wherever in the list it stands.
+priv fn item_key(item: app.PaletteItem) -> str {
+    let of = match item.act { .OpenRelation { rel } => rel.oid.clone(), _ => "" }
+    "$of\n${item.hint}\n${item.label}"
+}
+
+/// Keeps the entry the arrows went to lit after the lists have changed. When it is gone
+/// none is lit, and Return does nothing.
+pub fn settle_palettes(mut s: app.App) {
+    for i in 0..s.windows.len() {
+        let .Some(p) = s.windows[i].palette else { continue }
+        if p.at.is_empty() { continue }
+        let key = p.at.clone()
+        let was = p.selected
+        let items = app.palette_items(s, i)
+        let now = items.len()
+        for n in 0..items.len() { if item_key(items[n]) == key { now = n } }
+        if now == was { continue }
+        let .Some(old) = std.mem.replace(mut s.windows[i].palette, .None) else { continue }
+        let p = move old
+        p.selected = now
+        if now < items.len() { p.scroll = p.scroll.showing(now, app.PALETTE_ROWS) }
+        s.windows[i].palette = .Some(move p)
+    }
+}
+
+/// Whether what is typed asks for a database or a connection: no table is meant.
+priv fn names_a_place(text: str) -> bool {
+    let term = std.text.ascii_lower_str(text.trim_start().clone())
+    term.starts_with("switch to database ") || term.starts_with("open database ") || term.starts_with("open connection ")
+}
+
 pub fn open_palette(mut w: app.Win, mut cmds: ui.Cmds<app.Msg>) {
     w.palette = .Some(app.Palette {})
     cmds.focus(app.palette_field_id())
@@ -331,10 +366,11 @@ pub fn palette_text(mut x: app.Ctx, mut w: app.Win, text: str) {
     let p = move p
     p.query = text.clone()
     p.selected = 0
+    p.at = ""
     p.scroll = app.Scroller {}
     p.matches = []
     p.job = 0
-    if !text.trim().is_empty() && w.conn is .Connected {
+    if !text.trim().is_empty() && !names_a_place(text) && w.conn is .Connected {
         p.job = app.catalog(mut x, w, model.SEARCH_SQL, model.search_params(text), .PaletteSearch)
     }
     w.palette = .Some(move p)
@@ -345,8 +381,10 @@ pub fn palette_found(mut w: app.Win, job: u64, result: dbcore.ResultSet) {
     let p = move p
     if p.job == job {
         p.matches = model.parse_search(result)
-        p.selected = 0
-        p.scroll = app.Scroller {}
+        if p.at.is_empty() {
+            p.selected = 0
+            p.scroll = app.Scroller {}
+        }
     }
     w.palette = .Some(move p)
 }
@@ -358,10 +396,12 @@ pub fn palette_scroll(mut w: app.Win, to: app.Scroller) {
     w.palette = .Some(move p)
 }
 
-pub fn palette_select(mut w: app.Win, selected: u64) {
-    let .Some(p) = std.mem.replace(mut w.palette, .None) else { return }
+pub fn palette_select(mut s: app.App, i: u64, selected: u64) {
+    let items = app.palette_items(s, i)
+    let .Some(p) = std.mem.replace(mut s.windows[i].palette, .None) else { return }
     let p = move p
     p.selected = selected
+    p.at = if selected < items.len() { item_key(items[selected]) } else { "" }
     p.scroll = p.scroll.showing(selected, app.PALETTE_ROWS)
-    w.palette = .Some(move p)
+    s.windows[i].palette = .Some(move p)
 }

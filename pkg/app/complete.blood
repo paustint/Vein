@@ -123,21 +123,39 @@ priv fn columns_of(side: app.Sidebar, schema: str, name: str, mut out: Vec<app.C
     }
 }
 
-/// Every relation read so far, expanded now or earlier.
-priv fn known_relations(side: app.Sidebar) -> Vec<model.Relation> {
-    let out: Vec<model.Relation> = []
+/// Whether `text` starts with `term`, which is in lower case.
+priv fn begins(text: str, term: str) -> bool {
+    if term.len() > text.len() { return false }
+    for i in 0..term.len() {
+        let b = text.byte(i)
+        if (if b >= 'A' && b <= 'Z' { b + 32 } else { b }) != term.byte(i) { return false }
+    }
+    true
+}
+
+/// Whether `schema.name` can be meant by `term`: a coarse look, before anything is copied.
+priv fn may_fit(schema: str, name: str, term: str) -> bool {
+    begins(name, term) || begins(schema, term) || name.contains(".") || schema.contains(".")
+}
+
+priv fn keep_relation(mut out: Vec<(str, str)>, mut seen: Set<str>, schema: str, name: str, term: str) {
+    if may_fit(schema, name, term) && seen.insert("$schema.$name") { out.push((schema.clone(), name.clone())) }
+}
+
+/// The relations read so far, expanded now or earlier, as schema and name: those of schema
+/// `of` unless that is empty, which `term` may mean. One look at each: it is asked at
+/// every key, and there may be thousands of schemas.
+priv fn known_relations(side: app.Sidebar, of: str, term: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
     let seen: Set<str> = Set.new()
-    for n in side.open {
-        for r in n.relations { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
-    }
+    for n in side.open { for r in n.relations { if of.is_empty() || r.schema == of { keep_relation(mut out, mut seen, r.schema, r.name, term) } } }
     for s in side.cache.schemas {
-        for r in side.cache.relations_of(s.name) { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
+        if !of.is_empty() && s.name != of { continue }
+        for r in s.relations { keep_relation(mut out, mut seen, s.name, r.name, term) }
     }
-    for r in side.found { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
-    for r in side.matches { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
-    for t in side.columns {
-        if seen.insert("${t.schema}.${t.name}") { out.push(model.Relation { oid: "", schema: t.schema.clone(), name: t.name.clone(), kind: "r" }) }
-    }
+    for r in side.found { if of.is_empty() || r.schema == of { keep_relation(mut out, mut seen, r.schema, r.name, term) } }
+    for r in side.matches { if of.is_empty() || r.schema == of { keep_relation(mut out, mut seen, r.schema, r.name, term) } }
+    for t in side.columns { if of.is_empty() || t.schema == of { keep_relation(mut out, mut seen, t.schema, t.name, term) } }
     out
 }
 
@@ -226,8 +244,9 @@ priv fn in_quotes(text: str, caret: u64) -> bool {
     false
 }
 
-/// What could stand at byte `caret` of `text`, and where the word there starts.
-pub fn completions(side: app.Sidebar, text: str, caret: u64) -> (u64, str, Vec<app.Candidate>) {
+/// What could stand at byte `caret` of `text`, and where the word there starts. With
+/// `begun` only what may start with the word, not all there is to search.
+pub fn completions(side: app.Sidebar, text: str, caret: u64, begun: bool = false) -> (u64, str, Vec<app.Candidate>) {
     let from = word_start(text, caret)
     let typed = text[from..caret].clone()
     let qualifier = ""
@@ -237,10 +256,11 @@ pub fn completions(side: app.Sidebar, text: str, caret: u64) -> (u64, str, Vec<a
         qualifier = unwritten(written)
     }
     let (tables, table) = tables_around(text, caret, from)
-    let relations = known_relations(side)
+    let term = if begun { std.text.ascii_lower_str(typed.clone()) } else { "" }
+    let relations = known_relations(side, qualifier, term)
     let out: Vec<app.Candidate> = []
     if !qualifier.is_empty() {
-        for r in relations { if r.schema == qualifier { out.push(app.Candidate { text: written_name(r.name), kind: "table" }) } }
+        for r in relations { out.push(app.Candidate { text: written_name(r.1), kind: "table" }) }
         for t in tables {
             if t.alias == qualifier || (t.alias.is_empty() && t.name == qualifier) { columns_of(side, t.schema, t.name, mut out) }
         }
@@ -248,8 +268,8 @@ pub fn completions(side: app.Sidebar, text: str, caret: u64) -> (u64, str, Vec<a
     } else {
         // Where a table goes, no column does.
         if !table { for t in tables { columns_of(side, t.schema, t.name, mut out) } }
-        for r in relations { out.push(app.Candidate { text: "${written_name(r.schema)}.${written_name(r.name)}", kind: "table" }) }
-        for s in side.schemas { if !s.system { out.push(app.Candidate { text: written_name(s.name), kind: "schema" }) } }
+        for r in relations { out.push(app.Candidate { text: "${written_name(r.0)}.${written_name(r.1)}", kind: "table" }) }
+        for s in side.schemas { if !s.system && begins(s.name, term) { out.push(app.Candidate { text: written_name(s.name), kind: "schema" }) } }
         for k in std.text.split(KEYWORDS, " ") { out.push(app.Candidate { text: k.clone(), kind: "keyword" }) }
     }
     (from, move typed, out)
@@ -285,7 +305,7 @@ pub fn suggestions(side: app.Sidebar, text: str, caret: u64) -> Option<app.Compl
     let qualified = from > 0 && text.byte(from - 1) == '.'
     if caret > from && text.byte(from) >= '0' && text.byte(from) <= '9' { return .None }
     if caret - from < 2 && !qualified { return .None }
-    let found = app.completions(side, text, caret)
+    let found = app.completions(side, text, caret, true)
     let term = std.text.ascii_lower_str(found.1.clone())
     let out: Vec<app.Candidate> = []
     let seen: Set<str> = Set.new()

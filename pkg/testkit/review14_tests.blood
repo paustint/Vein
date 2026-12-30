@@ -1,0 +1,341 @@
+/// The eight findings of docs/reviews/2026-12-30-codex-features-review.md (F1..F8).
+namespace testkit
+
+priv fn ff_win(t: testkit.Harness) -> view app.Win from t { t.s.app.windows[t.window()] }
+
+/// The lit entry of the palette, or nothing.
+priv fn ff_lit(t: testkit.Harness) -> str {
+    let .Some(p) = ff_win(t).palette else { return "closed" }
+    let items = app.palette_items(t.s.app, t.window())
+    if p.selected < items.len() { items[p.selected].label.clone() } else { "" }
+}
+
+priv fn ff_value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    if r.rows.is_empty() { return "none" }
+    r.rows[0][0].clone() ?? "NULL"
+}
+
+test "[CONN-09] F1 a database whose name ends in a blank is the one gone to, and the startup SQL runs there only" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ff_name", "")
+        testkit.exec("postgres", "drop database if exists \"dbx_ff_name \" with (force)")
+        testkit.exec("postgres", "create database \"dbx_ff_name \"")
+        dl_seed("dbx_ff_home", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.click(t.form("advanced"))
+        t.fill(t.form("startup"), "create table if not exists started(id int)")
+        t.connect("dbx_ff_home")
+        assert ff_value("dbx_ff_home", "select to_regclass('started')::text") == "started"
+        t.cmd('p')
+        t.type_text("switch to database dbx_ff_name")
+        t.key(.Down)
+        assert ff_lit(t) == "Switch to database dbx_ff_name "
+        t.key(.Enter)
+        assert ff_win(t).conn is .Connected && ff_win(t).profile.dbname == "dbx_ff_name "
+        assert ff_value("dbx_ff_name", "select coalesce(to_regclass('started')::text, 'no')") == "no"
+        assert ff_value("dbx_ff_name ", "select to_regclass('started')::text") == "started"
+        // In a window of its own as well.
+        testkit.exec("dbx_ff_name ", "drop table started")
+        t.run_command("switch to database dbx_ff_home")
+        t.cmd('p')
+        t.type_text("open database dbx_ff_name")
+        while ff_lit(t) != "Open database dbx_ff_name  in a new window" { t.key(.Down) }
+        t.key(.Enter)
+        assert t.s.app.windows.len() == 2 && t.s.app.windows[1].conn is .Connected
+        assert ff_value("dbx_ff_name", "select coalesce(to_regclass('started')::text, 'no')") == "no"
+        assert ff_value("dbx_ff_name ", "select to_regclass('started')::text") == "started"
+        t.close_window()
+        testkit.exec("postgres", "drop database if exists \"dbx_ff_name \" with (force)")
+        dl_drop("dbx_ff_name")
+        dl_drop("dbx_ff_home")
+    }
+}
+
+test "[CONN-09] F1 a server that gives another database than the one picked gets no startup SQL, and Run stays off" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ff_pool", "")
+        dl_seed("dbx_ff_pool2", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.click(t.form("advanced"))
+        t.fill(t.form("startup"), "create table if not exists started(id int)")
+        t.connect("dbx_ff_pool")
+        t.cmd('p')
+        t.type_text("switch to database dbx_ff_pool2")
+        t.hold = true
+        t.key(.Enter)
+        assert ff_win(t).conn is .Connecting && ff_win(t).db_awaited == .Some("dbx_ff_pool2")
+        // As behind a pooler that knows the name for another database.
+        t.s.app.windows[0].db_awaited = .Some("sales")
+        t.hold = false
+        t.pump()
+        assert ff_win(t).conn is .Failed && t.shows("\"sales\" was picked, and the server gave \"dbx_ff_pool2\"")
+        assert ff_value("dbx_ff_pool2", "select coalesce(to_regclass('started')::text, 'no')") == "no"
+        dl_drop("dbx_ff_pool")
+        dl_drop("dbx_ff_pool2")
+    }
+}
+
+test "[WIN-03] F2 what the arrows lit in the palette stays lit when a slow search answers, and is what Return does" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ff_pal", "create table dbx_ff_pal_hit(id int)")
+        dl_seed("dbx_ff_pal_x", "")
+        dl_seed("dbx_ff_pal_y", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_ff_pal")
+        // The databases are read once the palette opens.
+        t.cmd('p')
+        t.key(.Escape)
+        let asked = t.s.app.log.len()
+        t.run_command("switch to database nothing-of-this-name")
+        t.key(.Escape)
+        assert dl_asked(t, asked) == 0
+        let other = pq.connect_blocking(testkit.conninfo("dbx_ff_pal"))
+        defer other.close()
+        let _ = other.run("begin; lock table pg_catalog.pg_class in access exclusive mode")
+        t.hold = true
+        t.cmd('p')
+        t.type_text("dbx_ff_pal_")
+        assert ff_lit(t) == "Switch to database dbx_ff_pal_x"
+        while ff_lit(t) != "Switch to database dbx_ff_pal_y" { t.key(.Down) }
+        assert t.s.app.ctx.pending.any({ p => p.purpose is .PaletteSearch })
+        let _ = other.run("rollback")
+        t.hold = false
+        t.pump()
+        assert !t.s.app.ctx.pending.any({ p => p.purpose is .PaletteSearch }) && ff_lit(t) == "Switch to database dbx_ff_pal_y"
+        // The table it found stands above.
+        assert app.palette_items(t.s.app, 0)[0].label.contains("dbx_ff_pal_hit")
+        // Gone from the list, nothing else is lit in its place, and Return does nothing.
+        t.s.app.windows[0].databases = ["dbx_ff_pal", "dbx_ff_pal_x", "dbx_ff_pal_z"]
+        t.wait(1)
+        assert ff_lit(t) == ""
+        t.key(.Enter)
+        assert ff_lit(t) == "" && ff_win(t).profile.dbname == "dbx_ff_pal"
+        while ff_lit(t) != "Switch to database dbx_ff_pal_x" { t.key(.Down) }
+        t.key(.Enter)
+        assert ff_win(t).profile.dbname == "dbx_ff_pal_x"
+        for db in ["dbx_ff_pal", "dbx_ff_pal_x", "dbx_ff_pal_y"] { dl_drop(db) }
+    }
+}
+
+test "[CONN-09] F3 a restart does not take the password of a connection that goes another way now" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ff_way", "")
+        dl_seed("dbx_ff_way2", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        t.fill(t.form("name"), "Home")
+        t.connect("dbx_ff_way")
+        t.run_command("disconnect")
+        t.click(t.form("actions").child("save"))
+        t.click(t.form("actions").child("connect"))
+        t.run_command("switch to database dbx_ff_way2")
+        assert ff_win(t).conn is .Connected && ff_win(t).password_of == "postgres@127.0.0.1:54329/dbx_ff_way"
+        // The saved connection gets a jump host.
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        assert ff_win(t).form.editing == "Home"
+        if !t.s.app.windows[t.window()].form.advanced { t.click(t.form("advanced")) }
+        t.fill(t.form("ssh"), "jump.example")
+        t.click(t.form("actions").child("save"))
+        assert t.s.app.profiles[0].ssh == "jump.example" && t.s.app.windows[0].conn is .Connected
+        t.close()
+        let keychain: Map<str, str> = []
+        let _ = keychain.insert("postgres@127.0.0.1:54329/dbx_ff_way via jump.example", testkit.PASSWORD.clone())
+        let again = testkit.restart(root, move keychain)
+        defer again.close()
+        let w = again.s.app.windows[0]
+        assert w.profile.dbname == "dbx_ff_way2" && !(w.conn is .Connected) && w.form.password.is_empty()
+        assert again.shows("Not reconnected: Home was changed since")
+        // With its password it goes on from there.
+        again.fill(again.form("password"), testkit.PASSWORD)
+        again.click(again.form("actions").child("connect"))
+        assert again.s.app.windows[0].conn is .Connected && again.s.app.windows[0].profile.ssh.is_empty()
+        dl_drop("dbx_ff_way")
+        dl_drop("dbx_ff_way2")
+    }
+}
+
+test "[CONN-09] F4 a BEGIN that has not answered is asked about before switching, and an open transaction then stops it" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ff_begin", "create table t(id int)")
+        dl_seed("dbx_ff_begin2", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_ff_begin")
+        t.cmd('p')
+        t.key(.Escape)
+        t.cmd('t')
+        t.type_text("select pg_sleep(1)")
+        t.hold = true
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.run_command("begin transaction")
+        t.cmd('t')
+        t.type_text("insert into t values (1)")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert ff_win(t).tx is .Idle
+        t.run_command("switch to database dbx_ff_begin2")
+        assert t.shows("Disconnect while these statements run?") && ff_win(t).profile.dbname == "dbx_ff_begin"
+        // The first of them ends: the question goes, and what was asked for with it.
+        t.hold = false
+        t.pump()
+        assert ff_win(t).in_transaction() && ff_win(t).profile.dbname == "dbx_ff_begin" && !t.shows("Disconnect while these statements run?")
+        assert ff_win(t).next_database.is_empty()
+        t.run_command("switch to database dbx_ff_begin2")
+        assert ff_win(t).profile.dbname == "dbx_ff_begin"
+        t.run_command("commit")
+        assert ff_value("dbx_ff_begin", "select count(*)::text from t") == "1"
+        t.run_command("switch to database dbx_ff_begin2")
+        assert ff_win(t).profile.dbname == "dbx_ff_begin2"
+        dl_drop("dbx_ff_begin")
+        dl_drop("dbx_ff_begin2")
+    }
+}
+
+test "[SQL-13] F5 lines commented through a selection are not run by Run or Run all, whichever way it was made" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ff_note", "create table t(id int)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_ff_note")
+        t.cmd('t')
+        for back in [false, true] {
+            t.cmd('a')
+            t.type_text("  insert into t values (1);\nselect 1")
+            t.key(.Escape)
+            if back {
+                t.key(.Up, ui.Mods { shift: true })
+                t.key(.Left, ui.Mods { cmd: true, shift: true })
+                t.key(.Right, ui.Mods { shift: true })
+                t.key(.Right, ui.Mods { shift: true })
+            } else {
+                t.key(.Up, ui.Mods { cmd: true })
+                t.key(.Right)
+                t.key(.Right)
+                t.key(.Down, ui.Mods { shift: true })
+                t.key(.Right, ui.Mods { cmd: true, shift: true })
+            }
+            let e = dl_tab(t).query.editor
+            assert e.selected_text() == "insert into t values (1);\nselect 1" && (e.caret() < e.anchor()) == back
+            t.cmd('/')
+            let e = dl_tab(t).query.editor
+            assert e.selected_text() == "--   insert into t values (1);\n-- select 1" && (e.caret() < e.anchor()) == back
+            t.key(.Enter, ui.Mods { cmd: true })
+            t.key(.Enter, ui.Mods { cmd: true, shift: true })
+            assert ff_value("dbx_ff_note", "select count(*)::text from t") == "0"
+            // Taken away again, it is what it was.
+            t.cmd('/')
+            assert dl_text(t) == "  insert into t values (1);\nselect 1"
+        }
+        // Part of one line: the whole line is commented, so nothing of it is left to run.
+        t.cmd('a')
+        t.type_text("select 1; insert into t values (2)")
+        for _ in 0..24 { t.key(.Left, ui.Mods { shift: true }) }
+        assert dl_tab(t).query.editor.selected_text() == "insert into t values (2)"
+        t.cmd('/')
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert ff_value("dbx_ff_note", "select count(*)::text from t") == "0"
+        dl_drop("dbx_ff_note")
+    }
+}
+
+test "[EDIT-11] F6 a value copied from the right-click menu or Copy special is pasted as a value, whatever it looks like" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        dl_seed("dbx_ff_copy", "create table t(id int primary key, note text, other text); insert into t values (1, E'note\\nhello', 'x'), (2, E'a\\tb\\r\\n', 'y'), (3, 'three', 'z')")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_ff_copy")
+        t.click_schema("public")
+        t.click_table("t")
+        let (x, y) = t.cell(0, 1)
+        t.press_with(x, y, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("copy"))
+        assert t.clipboard == "note\nhello"
+        t.click_at(t.cell(2, 2).0, t.cell(2, 2).1)
+        t.cmd('v')
+        assert dl_tab(t).table.staged.inserts.is_empty() && dl_tab(t).table.data.value(2, 2) == .Some("note\nhello")
+        // Tabs and line ends come along as they are.
+        let (x, y) = t.cell(1, 1)
+        t.press_with(x, y, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("copy"))
+        t.click_at(t.cell(0, 2).0, t.cell(0, 2).1)
+        t.cmd('v')
+        assert dl_tab(t).table.data.value(0, 2) == .Some("a\tb\r\n") && dl_tab(t).table.staged.inserts.is_empty()
+        // By Copy special too.
+        t.click_at(t.cell(0, 1).0, t.cell(0, 1).1)
+        t.key(.Right)
+        t.key(.Left)
+        t.chord('c')
+        t.key(.Char { ch: '1' })
+        assert t.clipboard == "note\nhello"
+        t.click_at(t.cell(1, 2).0, t.cell(1, 2).1)
+        t.cmd('v')
+        assert dl_tab(t).table.data.value(1, 2) == .Some("note\nhello") && dl_tab(t).table.staged.inserts.is_empty()
+        // The same text copied since as a row is a row again.
+        t.run_command("query history")
+        t.key(.Escape)
+        t.s.app.ctx.copied_value = .Some("note\nhello")
+        t.click_at(t.cell(2, 1).0, t.cell(2, 1).1)
+        t.cmd('c')
+        assert t.s.app.ctx.copied_value.is_none() && t.clipboard.starts_with("id\tnote\tother\n")
+        dl_drop("dbx_ff_copy")
+    }
+}
+
+test "[SQL-14] F7 after sorting, the row that looks selected is the row that is copied" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ff_sorted", "")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_ff_sorted")
+        t.cmd('t')
+        dl_run(mut t, "select * from (values (3, 'c'), (1, 'a'), (2, 'b')) v(n, s)")
+        t.click_at(t.cell(0, 0).0, t.cell(0, 0).1)
+        dl_header(mut t, 0)
+        assert dl_column(t, 0) == "1,2,3" && dl_tab(t).grid.cursor.row == 2
+        t.cmd('c')
+        assert t.clipboard == "n\ts\n3\tc"
+        // Filtered away, it is no longer selected.
+        t.click(app.result_find_id(dl_tab(t).query))
+        t.type_text("a")
+        assert dl_column(t, 0) == "1" && dl_tab(t).grid.cleared && dl_tab(t).grid.top == 0
+        dl_drop("dbx_ff_sorted")
+    }
+}
+
+test "[SQL-09] F8 names are offered at once with thirty thousand schemas known" {
+    let side = app.Sidebar {}
+    for n in 0..30000 {
+        let name = "tenant_$n"
+        side.schemas.push(model.Schema { oid: "$n", name: name.clone() })
+        side.cache.schemas.push(model.CachedSchema { oid: "$n", name: move name, loaded: n % 100 == 0 })
+        if n % 100 == 0 { side.cache.schemas[n].relations.push(model.CachedRelation { oid: "9$n", name: "orders_$n", kind: "r" }) }
+    }
+    let t0 = std.perf.now_ns()
+    let found = app.suggestions(side, "select * from ord", 17)
+    let of = app.suggestions(side, "select * from tenant_9900.or", 28)
+    let ms = (std.perf.now_ns() - t0) / 1_000_000
+    assert found is .Some(c) && c.all.len() == 60 && c.all[1].text == "tenant_100.orders_100"
+    assert of is .Some(c) && c.all.len() == 1 && c.all[0].text == "orders_9900"
+    assert ms < 500
+}

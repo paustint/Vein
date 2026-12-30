@@ -37,6 +37,8 @@ pub struct SessionWindow {
     /// The connection, without its password.
     pub profile: model.Profile = model.Profile {}
     pub connected: bool = false
+    /// The account whose password it uses, when that is another database of the server.
+    pub password_of: str = ""
     pub tabs: Vec<app.SessionTab> = []
     pub active: u64 = 0
     pub show_log: bool = false
@@ -84,7 +86,7 @@ priv fn window_of(w: app.Win) -> app.SessionWindow {
             tabs.push(app.SessionTab { kind: "query", file: t.query.file.clone() })
         }
     }
-    app.SessionWindow { profile: w.profile.duplicate(), connected: w.conn is .Connected || w.conn is .Connecting, tabs: move tabs, active, show_log: w.show_log, show_record: w.show_record, side_hidden: w.side_hidden, width: w.width.to_u64(), height: w.height.to_u64() }
+    app.SessionWindow { profile: w.profile.duplicate(), password_of: w.password_of.clone(), connected: w.conn is .Connected || w.conn is .Connecting, tabs: move tabs, active, show_log: w.show_log, show_record: w.show_record, side_hidden: w.side_hidden, width: w.width.to_u64(), height: w.height.to_u64() }
 }
 
 /// Saves the arrangement when it has changed. Not while quitting, which takes
@@ -129,10 +131,15 @@ pub fn App.restore(mut s: app.App, json: str) {
             }
         }
         // Another database of a saved connection's server: the password is that one's.
+        // Only the very account it came from will do, on the same server by the same way.
         let account = saved.profile.account()
-        for p in s.profiles {
-            if form.editing.is_empty() || p.name != form.editing || p.host != saved.profile.host || p.port != saved.profile.port || p.user != saved.profile.user || p.account() == account { continue }
-            form.password_from = p.account()
+        let changed = false
+        if !saved.password_of.is_empty() && !s.profiles.any({ p => p.account() == account }) {
+            for p in s.profiles {
+                if p.account() == saved.password_of && p.host == saved.profile.host && p.port == saved.profile.port && p.user == saved.profile.user && p.ssh == saved.profile.ssh { form.password_from = p.account() }
+            }
+            changed = form.password_from.is_empty() && !form.editing.is_empty()
+            form.password_of = saved.password_of.clone()
         }
         if !form.password_from.is_empty() { account = form.password_from.clone() }
         form.password_seen = s.ctx.password_at
@@ -162,7 +169,10 @@ pub fn App.restore(mut s: app.App, json: str) {
         // Startup SQL is run by connecting, so that waits to be asked for.
         let connect = saved.connected && saved.profile.startup_sql.is_empty()
         if saved.connected && !connect { s.windows[n].status = "Press Reconnect: connecting runs this connection's startup SQL" }
-        if saved.connected {
+        if saved.connected && changed {
+            s.windows[n].status = "Not reconnected: ${saved.profile.name} was changed since. Check the connection and enter its password, or choose another"
+            s.windows[n].editing_connection = true
+        } else if saved.connected {
             s.ctx.outbox.push(app.Effect.RestorePassword { win: id, account: move account, connect })
         }
     }

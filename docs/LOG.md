@@ -126,3 +126,9 @@ All six findings of `reviews/2026-12-30-codex-guard-review.md` were real; its Ou
 was shown, renames to the schema as well as the name, a filled-in schema to the one the open table is in, and a refresh to the view that was picked. Schema changes in
 an open transaction run under a savepoint, so a refusal, a Stop or a server error no longer costs the work before it. Tests G1..G6 in `testkit/review13_tests.blood`
 and `runtime/driver_tests.blood`; the fixes were taken out one by one to see them fail.
+
+## 2026-12-30 the review of the Postico batch
+All eight findings of `reviews/2026-12-30-codex-features-review.md` were real; its Outcome lists each. The worst: a database whose name ends in a blank sent the startup SQL
+to its neighbour, a late search changed what Return did in the palette, a restart could send a password down another SSH route, and a commented selection could still run its
+first line. Tests F1..F8 in `testkit/review14_tests.blood`; the fixes were taken out one by one to see them fail. One run of the full suite failed the older test of a
+statement that goes on after every Stop (`testkit/review9_tests.blood`); alone and in the next full run it passed. The cause was not looked for.

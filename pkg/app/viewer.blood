@@ -40,7 +40,7 @@ pub fn copy_dialog(mut x: app.Ctx, dialog: app.Dialog) {
         .Dump { dump, .. } => dump.output.clone()
         _ => return
     }
-    app.copy_out(mut x, text)
+    if dialog is .Cell { .. } { app.copy_value(mut x, text) } else { app.copy_out(mut x, text) }
 }
 
 /// A row of the viewer: bytes `start..end` of the text, which are part `part` of a line.

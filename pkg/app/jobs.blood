@@ -25,7 +25,7 @@ pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Orig
     let opens_inside = false
     if !key.meta {
         let controls = sqltext.tx_controls(statement.sql)
-        opens_inside = controls.len() > 1 && controls.any({ c => c.kind == .Begin })
+        opens_inside = controls.any({ c => c.kind == .Begin })
         let open = x.expects_tx(w)
         opens = app.tx_effect(controls)
         if app.last_save(controls, open) is .Some(last) {

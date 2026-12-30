@@ -133,7 +133,7 @@ pub fn cell_message(mut x: app.Ctx, mut w: app.Win, move msg: editor.Msg) {
     let c = move cell
     let before = c.editor.revision()
     match editor.update(mut c.editor, move msg) {
-        .Some(.WriteClipboard { text }) => app.copy_out(mut x, text)
+        .Some(.WriteClipboard { text }) => app.copy_value(mut x, text)
         .Some(.ReadClipboard) => x.outbox.push(app.Effect.Paste { win: w.id, tab: 0 })
         .None => {}
     }

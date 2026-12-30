@@ -390,7 +390,7 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
         return
     }
     // Connecting again drops the session, and a transaction with it.
-    if w.conn is .Connected && w.in_transaction() {
+    if w.conn is .Connected && (w.in_transaction() || x.may_hold_tx(w)) {
         w.form.error = "Commit or roll back the open transaction before connecting"
         w.status = w.form.error.clone()
         return
@@ -410,6 +410,8 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
         }
     }
     drop_work(mut x, mut w, "reconnecting")
+    w.password_of = if w.form.password_of == next.account() { "" } else { w.form.password_of.clone() }
+    w.db_awaited = if w.form.db_listed && w.form.dbname == w.form.db_exact { .Some(next.dbname.clone()) } else { .None }
     w.profile = move next
     w.manual = w.profile.production()
     if other { forget_database(mut w) }
@@ -600,6 +602,26 @@ priv fn asks_to_give_up(x: app.Ctx, w: app.Win) -> bool {
 priv fn give_up(mut x: app.Ctx, mut w: app.Win) {
     disconnect(mut x, mut w)
     w.conn_error = "Disconnected. The statement may still be running on the server, and finish there"
+}
+
+/// The session is connected to the database it was meant for: reads what is open, and
+/// runs the startup SQL.
+priv fn session_ready(mut x: app.Ctx, mut w: app.Win) {
+    w.conn = .Connected
+    // Before anything is read, so that each page knows where it came from.
+    let _ = app.command(mut x, w, .Catalog, "$READ_ONLY_SQL; $IDENTITY_SQL", .Identity)
+    run_search(mut x, mut w)
+    // Open tables are read again: the data may have moved on.
+    for t in 0..w.tabs.len() {
+        if w.tabs[t].kind is .Table {
+            w.tabs[t].table.parts = .None
+            w.tabs[t].table.forget_count()
+            load_table(mut x, mut w, t)
+        }
+    }
+    let startup = w.profile.startup_sql.clone()
+    if w.profile.read_only && sqltext.writes(startup) { w.status = "Startup SQL was not run: it writes, and this connection is read-only" }
+    else if !startup.is_empty() { let _ = app.command(mut x, w, .System, startup, .Startup) }
 }
 
 /// Asks for the databases to list. Not on connect: only when they are to be seen.
@@ -857,6 +879,18 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             if w.profile.read_only && !enforced { w.status = app.NOT_ENFORCED }
             w.server = if said.is_empty() { "?$job" } else { move said }
         }
+        .Arrival => {
+            let .Some(meant) = std.mem.replace(mut w.db_awaited, .None) else { return }
+            let there = if message.is_empty() && !results.is_empty() && !results[0].rows.is_empty() { model.cell(results[0].rows[0], 0) } else { "" }
+            if there == meant { session_ready(mut x, mut w) }
+            else {
+                disconnect(mut x, mut w)
+                forget_database(mut w)
+                w.sidebar = app.Sidebar {}
+                w.conn = .Failed
+                w.conn_error = if !message.is_empty() { "Not connected: could not tell which database this is ($message)" } else { "Not connected: \"$meant\" was picked, and the server gave \"$there\". Nothing was run there" }
+            }
+        }
         .Startup => {
             if !message.is_empty() { w.status = if !unknown.is_empty() { "Startup SQL: $unknown ($message)" } else { "Startup SQL failed: $message" } }
         }
@@ -1045,7 +1079,7 @@ priv fn row_do(mut s: app.App, i: u64, tab: u64, row: u64, col: Option<u64>, pag
 
 priv fn copy_words(mut s: app.App, i: u64, text: str) {
     s.windows[i].status = "Copied ${grid.display_text(text, 80)}"
-    s.ctx.outbox.push(app.Effect.Copy { text: text.clone() })
+    put_out(mut s.ctx, text.clone())
 }
 
 /// The menu of what is in front, opened without the pointer.
@@ -1212,22 +1246,13 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             if key.meta {
                 refresh_catalog(mut s.ctx, mut s.windows[i])
             } else {
-                s.windows[i].conn = .Connected
                 s.windows[i].server_version = server_version
-                // Before anything is read, so that each page knows where it came from.
-                let _ = app.command(mut s.ctx, s.windows[i], .Catalog, "$READ_ONLY_SQL; $IDENTITY_SQL", .Identity)
-                run_search(mut s.ctx, mut s.windows[i])
-                // Open tables are read again: the data may have moved on.
-                for t in 0..s.windows[i].tabs.len() {
-                    if s.windows[i].tabs[t].kind is .Table {
-                        s.windows[i].tabs[t].table.parts = .None
-                        s.windows[i].tabs[t].table.forget_count()
-                        load_table(mut s.ctx, mut s.windows[i], t)
-                    }
+                if s.windows[i].db_awaited.is_some() {
+                    // Not in use before it is known to be the database that was picked.
+                    let _ = app.command(mut s.ctx, s.windows[i], .Catalog, "select pg_catalog.current_database()", .Arrival)
+                    return
                 }
-                let startup = s.windows[i].profile.startup_sql.clone()
-                if s.windows[i].profile.read_only && sqltext.writes(startup) { s.windows[i].status = "Startup SQL was not run: it writes, and this connection is read-only" }
-                else if !startup.is_empty() { let _ = app.command(mut s.ctx, s.windows[i], .System, startup, .Startup) }
+                session_ready(mut s.ctx, mut s.windows[i])
             }
         }
         .ConnectFailed { message, .. } => {
@@ -1268,7 +1293,13 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
                 s.windows[i].tx = tx
                 // It ended after all, so there is nothing to give up.
                 s.windows[i].unstopped = .None
-                if s.windows[i].dialog is .GiveUp { s.windows[i].dialog = .Closed }
+                if s.windows[i].dialog is .GiveUp {
+                    s.windows[i].dialog = .Closed
+                    // Going to another database is asked for anew: by then it is known
+                    // whether a transaction is open.
+                    if !s.windows[i].next_database.is_empty() { s.windows[i].status = "Not switched to ${s.windows[i].next_database}: what was running has ended. Choose it again" }
+                    s.windows[i].next_database = ""
+                }
                 track_tx(mut s.ctx, mut s.windows[i])
             }
             let .Some(p) = take_pending(mut s.ctx, job) else { return }
@@ -1317,8 +1348,7 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                     }
                     warn_blank_copy(mut w.tabs[i], selection, text)
                     w.status = copied_note(selection)
-                    x.copied_value = one_value(selection, text)
-                    x.outbox.push(app.Effect.Copy { text })
+                    put_out(mut x, text, one_value(selection))
                 }
             }
             .ContextRequested { target, x: px, y: py } => {
@@ -1392,6 +1422,13 @@ pub fn copy_query(q: app.QueryTab, format: app.CopyFormat, selection: grid.Selec
     app.copy_text(format, model.Relation { oid: "", schema: "", name: "results", kind: "r" }, .None, q.data.columns, types, q.data.rows, selection)
 }
 
+/// The one way anything here gets to the clipboard. `value`: it is one cell's text, and is
+/// that again when it is pasted, line ends, tabs and all.
+priv fn put_out(mut x: app.Ctx, move text: str, value: bool = false) {
+    x.copied_value = if value { .Some(text.clone()) } else { .None }
+    x.outbox.push(app.Effect.Copy { text: move text })
+}
+
 /// Says so when nothing on the clipboard stands for the rows just copied.
 priv fn warn_blank_copy(mut t: app.Tab, selection: grid.Selection, text: str) {
     if !selection.whole_rows || !text.is_empty() { return }
@@ -1429,8 +1466,11 @@ priv fn paste_into(x: app.Ctx, mut t: app.Tab, text: str) {
 }
 
 pub fn copy_out(mut x: app.Ctx, text: str) {
-    x.outbox.push(app.Effect.Copy { text: text.clone() })
+    put_out(mut x, text.clone())
 }
+
+/// Copies the whole of one cell's value.
+pub fn copy_value(mut x: app.Ctx, text: str) { put_out(mut x, text.clone(), true) }
 
 priv fn copy_ddl(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let .Some(meta) = w.tabs[i].table.meta else { return }
@@ -1448,8 +1488,8 @@ priv fn copied_note(s: grid.Selection, how: str = "") -> str {
     if s.whole_rows { "Copied $r$how" } else { "Copied $r of ${if cols == 1 { "1 column" } else { "$cols columns" }}$how" }
 }
 
-/// The text of a copied selection that is a single value.
-priv fn one_value(s: grid.Selection, text: str) -> Option<str> { if s.rows().len() == 1 && s.cols.len() == 1 && !s.whole_rows { .Some(text.clone()) } else { .None } }
+/// Whether a selection is a single value.
+priv fn one_value(s: grid.Selection) -> bool { s.rows().len() == 1 && s.cols.len() == 1 && !s.whole_rows }
 
 /// The rows to be deleted: rows picked as rows, never those a block of cells crosses.
 priv fn rows_to_delete(w: app.Win) -> Option<Vec<u64>> {
@@ -1794,8 +1834,10 @@ priv fn remove_window(mut s: app.App, i: u64, mut cmds: ui.Cmds<app.Msg>) {
 
 priv fn copy_as(mut s: app.App, i: u64, format: app.CopyFormat) {
     let text = ""
+    let value = false
     match s.windows[i].dialog {
         .CopyAs { tab, selection } => {
+            value = format is .Tsv && one_value(selection)
             let .Some(t) = s.windows[i].find_tab(tab) else { return }
             if refuse_copy(mut s.windows[i].tabs[t], format, selection) {
                 s.windows[i].dialog = .Closed
@@ -1818,7 +1860,7 @@ priv fn copy_as(mut s: app.App, i: u64, format: app.CopyFormat) {
         }
         _ => return
     }
-    s.ctx.outbox.push(app.Effect.Copy { text })
+    put_out(mut s.ctx, move text, value)
     s.windows[i].dialog = .Closed
 }
 
@@ -1829,6 +1871,9 @@ priv fn settle_grids(mut s: app.App) {
         for t in 0..s.windows[i].tabs.len() {
             if s.windows[i].tabs[t].kind is .Table && s.windows[i].tabs[t].grid.seen != s.windows[i].tabs[t].table.data.rev {
                 s.windows[i].tabs[t].grid.settle(s.windows[i].tabs[t].table.data)
+            }
+            if s.windows[i].tabs[t].kind is .Query && s.windows[i].tabs[t].grid.seen != s.windows[i].tabs[t].query.data.rev {
+                s.windows[i].tabs[t].grid.settle(s.windows[i].tabs[t].query.data)
             }
         }
     }
@@ -1867,6 +1912,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                     _ => {}
                 }
                 settle_grids(mut s)
+                app.settle_palettes(mut s)
                 stamp_staged(mut s)
                 app.save_session(mut s)
                 return
@@ -1886,6 +1932,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                 open_arrived(mut s.ctx, mut s.windows[w], mut cmds)
             }
             settle_grids(mut s)
+                app.settle_palettes(mut s)
             stamp_staged(mut s)
             app.save_session(mut s)
         }
@@ -1973,8 +2020,7 @@ priv fn copy_cells(mut s: app.App, i: u64) {
     }
     warn_blank_copy(mut s.windows[i].tabs[t], found.1, text)
     s.windows[i].status = copied_note(found.1)
-    s.ctx.copied_value = one_value(found.1, text)
-    s.ctx.outbox.push(app.Effect.Copy { text })
+    put_out(mut s.ctx, move text, one_value(found.1))
 }
 
 priv fn saved_one(mut q: app.QueryTab) { if q.saving > 0 { q.saving -= 1 } }
@@ -2113,8 +2159,9 @@ priv fn accept_palette(mut s: app.App, i: u64, index: Option<u64>, mut cmds: ui.
     let .Some(p) = s.windows[i].palette else { return }
     let n = index ?? p.selected
     let items = app.palette_items(s, i)
-    s.windows[i].palette = .None
+    // What was lit may be gone: then nothing is, and nothing is done.
     if n >= items.len() { return }
+    s.windows[i].palette = .None
     let .Ok(chosen) = try items.remove(n) else { return }
     focus_active(s.windows[i], mut cmds)
     match move chosen {
@@ -2432,8 +2479,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let at = p.selected
             let n = app.palette_items(s, i).len()
             if n == 0 { return }
-            let next = if delta < 0 { (at + n - 1) % n } else { (at + 1) % n }
-            app.palette_select(mut s.windows[i], next)
+            let next = if at >= n { if delta < 0 { n - 1 } else { 0 } } else if delta < 0 { (at + n - 1) % n } else { (at + 1) % n }
+            app.palette_select(mut s, i, next)
         }
         .PaletteAccept => accept_palette(mut s, i, .None, mut cmds)
         .PalettePick { index } => accept_palette(mut s, i, .Some(index), mut cmds)
