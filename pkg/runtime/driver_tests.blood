@@ -553,3 +553,30 @@ test "[SQL-05] R71 the user's own statements are not sent under another client_e
         d.shutdown()
     }
 }
+
+priv fn keeping(job: u64, sql: str) -> dbcore.Command {
+    dbcore.Command.Run { key: key(1), job, origin: .User, statement: dbcore.Statement { sql: sql.clone(), keep_tx: true } }
+}
+
+test "[DDL-02] G6 a statement that is to keep the transaction does, and says so when it could not" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        // Without a transaction there is nothing to keep.
+        d.execute(keeping(1, "create temp table kept(n int)"), mut events)
+        d.execute(run(1, 2, "begin; insert into kept values (1)"), mut events)
+        d.execute(keeping(3, "select 1/0"), mut events)
+        d.execute(keeping(4, "insert into kept values (2)"), mut events)
+        d.run_until_idle(mut events)
+        assert outcome(events, 1).0 == "" && outcome(events, 3).0 == "22012" && outcome(events, 3).1 is .InTransaction && outcome(events, 4).0 == ""
+        assert scalar(mut d, 5, "select sum(n)::text from kept") == "3"
+        // Its savepoint is gone: nothing is left open, by the name it had.
+        d.execute(keeping(6, "release savepoint dbx_keep; select 1/0"), mut events)
+        d.run_until_idle(mut events)
+        let said = ""
+        for e in events { if e is .Finished { job, results, .. } && job == 6 { said = match dbcore.first_error(results) { .Some(x) => x.message.clone(), .None => "" } } }
+        assert said.contains("division by zero") && said.contains("could not be kept") && outcome(events, 6).1 is .Failed
+        d.shutdown()
+    }
+}

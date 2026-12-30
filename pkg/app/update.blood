@@ -3484,6 +3484,9 @@ priv fn by_name(mut d: app.Ddl) {
     d.oid = ""
     d.kind = ""
     d.unknown = false
+    d.home_of = ""
+    d.tree = .None
+    d.tree_job = 0
 }
 
 /// A change to the form: what was agreed to before is no longer what would run.

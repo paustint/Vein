@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 532 tests, trace ok)
+## Works (`scripts/check.sh`: 543 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -17,6 +17,7 @@ Later review rounds are in the same file and in `reviews/`; the second Codex rev
 and the five of the fifth (`reviews/2026-12-29-codex-fifth.md`, tests in `testkit/review8_tests.blood`)
 and the three of the sixth (`reviews/2026-12-29-codex-sixth.md`, tests in `testkit/review9_tests.blood`). The 14 of the bug hunt are fixed too, with most of its security recheck (`reviews/2026-12-30-codex-bug-hunt.md`, Outcome at its end; tests in `testkit/review10_tests.blood`),
 and so are the ten of the review of those fixes (`reviews/2026-12-30-codex-fix-review.md`, tests in `testkit/review11_tests.blood`).
+The six of the guard review are fixed as well (`reviews/2026-12-30-codex-guard-review.md`, tests in `testkit/review13_tests.blood`).
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 
@@ -50,9 +51,10 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
   one through a view that writes is not, since the text does not show it (DECISIONS 50).
 - Stop on `…; commit` in one batch can still reach it while it commits; the server then says which of the two happened.
 - The record sidebar does not resize.
-- Vacuum, analyze, reindex and refresh check which table a name means before they are sent, not under a lock (DECISIONS 62).
-- Dropping and truncating by oid needs PL/pgSQL. Whoever may drop a table only as the owner of its schema, or an owner who took
-  their own rights away, is refused the lock: type the statement in a query tab. Indexes are dropped and renamed by the typed name.
+- Vacuum, analyze and reindex check which table a name means before they are sent, not under a lock (DECISIONS 62).
+- In a REPEATABLE READ or SERIALIZABLE transaction, or where that is the default, the menus' rename, drop, truncate and column changes are refused, with what to do instead (DECISIONS 79).
+- Dropping, truncating, renaming and refreshing by oid needs PL/pgSQL. Whoever may drop a table only as the owner of its schema, or an owner who took
+  their own rights away, is refused the lock: type the statement in a query tab. Indexes, and whatever else is typed into a palette dialog, go by the typed name; a partitioned table is not dropped that way.
 - An aggregate's definition does not open, nor is there a menu entry to drop one, a sequence or a type.
 - Choosing a menu entry by dragging with the button held from the first press does not work: release, then click.
 - Left from the usability audit: the same scratch file open in two windows is only checked when its tab is switched to or on cmd-R.
@@ -64,9 +66,8 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - Large cells and wide sparse JSON files have no memory limit. See the Outcome of the bug hunt for the hardening left open.
 
 ## Next
-1. The findings of `reviews/2026-12-30-codex-guard-review.md`, not worked on yet.
-2. The rest of the gaps list (ROADMAP M8).
-3. Whatever daily use turns up.
+1. The rest of the gaps list (ROADMAP M8).
+2. Whatever daily use turns up.
 
 ## Waiting on the user
 - A new build on the Mac, and what feels wrong there.

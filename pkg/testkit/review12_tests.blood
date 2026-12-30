@@ -240,7 +240,7 @@ test "[DDL-02] M4 Stop during the check holds even when the answer is already on
         assert t.shows("Checking…")
         cx_press(mut t, "stop")
         assert t.shows("Stopped: nothing was run")
-        rv_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { columns: [dbcore.Column { name: "oid" }], rows: [[.Some(move oid)]], tag: "SELECT 1" }], tx: .Idle, notices: "", ms: 0 } })
+        rv_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { columns: [dbcore.Column { name: "oid" }], rows: [[.Some(oid.clone()), .Some("read committed"), .None]], tag: "SELECT 1" }], tx: .Idle, notices: "", ms: 0 } })
         t.pump()
         assert cx_one(db, "select to_regclass('shop.sale') is not null") == "t" && cx_win(t).dialog is .Ddl { .. }
         // It can be asked again.

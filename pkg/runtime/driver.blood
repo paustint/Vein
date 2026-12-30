@@ -15,8 +15,9 @@ priv struct Job {
     job: u64
     origin: dbcore.Origin
     statement: dbcore.Statement
-    /// A read inside the user's transaction runs under a savepoint: 1 while taking
-    /// it, 2 while running the statement, 3 while undoing it. 0 otherwise.
+    /// A read inside the user's transaction, or what asks for it (`keep_tx`), runs under a
+    /// savepoint: 1 while taking it, 2 while running the statement, 3 while undoing it, or
+    /// releasing it when it is to be kept. 0 otherwise.
     phase: u64 = 0
     kept: Vec<dbcore.ResultSet> = []
     /// What runs before and after a guarded statement.
@@ -31,6 +32,9 @@ priv struct Job {
 
 priv const GUARD: str = "savepoint dbx_read"
 priv const UNGUARD: str = "rollback to savepoint dbx_read; release savepoint dbx_read"
+priv const KEEP: str = "savepoint dbx_keep"
+priv const KEPT: str = "release savepoint dbx_keep"
+priv const UNKEEP: str = "rollback to savepoint dbx_keep; release savepoint dbx_keep"
 priv const GUARD_WRITES: str = "savepoint dbx_read; set local transaction_read_only = on"
 
 priv struct Link {
@@ -228,6 +232,9 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
         } else if job.origin is .Data && tx is .InTransaction {
             job.pre = runtime.GUARD
             job.post = runtime.UNGUARD
+        } else if job.statement.keep_tx && tx is .InTransaction {
+            job.pre = runtime.KEEP
+            job.post = runtime.UNKEEP
         }
         let guard = !job.pre.is_empty()
         if guard { job.phase = 1 }
@@ -480,6 +487,7 @@ priv fn advance(mut l: Link, mut job: Job, mut results: Vec<dbcore.ResultSet>) -
         return true
     }
     if job.phase == 2 && l.conn.is_ok() {
+        if job.pre == runtime.KEEP && dbcore.first_error(results).is_none() { job.post = runtime.KEPT }
         job.kept = std.mem.replace(mut results, [])
         if l.conn.send(job.post) {
             job.phase = 3
@@ -487,7 +495,16 @@ priv fn advance(mut l: Link, mut job: Job, mut results: Vec<dbcore.ResultSet>) -
         }
         results = std.mem.replace(mut job.kept, [])
     }
-    if job.phase == 3 { results = std.mem.replace(mut job.kept, []) }
+    if job.phase == 3 {
+        let undone = dbcore.first_error(results)
+        results = std.mem.replace(mut job.kept, [])
+        // What was done before it is lost with it, which must not go unsaid.
+        if job.pre == runtime.KEEP && undone is .Some(u) {
+            let said = if dbcore.first_error(results) is .Some(e) { "${e.message}. " } else { "" }
+            results.clear()
+            results.push(dbcore.ResultSet { error: .Some(dbcore.PgError { message: "${said}The open transaction could not be kept and has to be rolled back: ${u.message}", sqlstate: u.sqlstate.clone() }) })
+        }
+    }
     false
 }
 

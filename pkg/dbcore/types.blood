@@ -89,6 +89,9 @@ pub struct Statement {
     pub in_tx: bool = false
     /// Part of the bookkeeping of a transaction: a cancel must not interrupt it.
     pub no_cancel: bool = false
+    /// Inside an open transaction it runs under a savepoint of its own, so that its failure,
+    /// or a cancel, costs nothing that was done before it.
+    pub keep_tx: bool = false
 }
 
 /// What the model asks the runtime to do.

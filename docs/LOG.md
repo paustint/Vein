@@ -120,3 +120,9 @@ one value pasted into a cell (EDIT-11); arrows in foreign keys, with a choice (D
 Its first item (the viewer on read-only cells) had been fixed by the bug hunt. The doc drift it lists was checked against the code and corrected, the ROADMAP's
 macOS statements too. Found on the way: `shop.` was read as a table named shop. Rendered headless and looked at: the grid's arrows, the connection menu, the
 result's filter and the editor's bar. Tests in `testkit/daily_tests.blood` and `editor/editor_tests.blood`.
+
+## 2026-12-30 the guard review
+All six findings of `reviews/2026-12-30-codex-guard-review.md` were real; its Outcome lists each. Columns are held to their number, partitioned drops to the list that
+was shown, renames to the schema as well as the name, a filled-in schema to the one the open table is in, and a refresh to the view that was picked. Schema changes in
+an open transaction run under a savepoint, so a refusal, a Stop or a server error no longer costs the work before it. Tests G1..G6 in `testkit/review13_tests.blood`
+and `runtime/driver_tests.blood`; the fixes were taken out one by one to see them fail.

@@ -111,3 +111,5 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `cmds` go to the window a message is delivered to. An answer sent to window 0 sets focus in whichever is first, so `host` addresses it by its connection.
 - Postgres: `LOCK TABLE` refuses materialized views and foreign tables, and on a view locks the tables under it. `ALTER … OWNER TO` the present owner takes the lock and changes nothing.
 - Postgres: a simple-protocol message of several statements is one transaction, so `set_config(…, true)` at its start holds for the rest and is gone after it, on an error too.
+- Postgres: a `DO` block reads tables, the catalog too, by the transaction's snapshot, but `to_regclass` and DDL go by the present. In REPEATABLE READ the two disagree.
+- Postgres: an event trigger on `ddl_command_start` can stand in for another session that acts in the middle of a block (`review13_tests`, G3).

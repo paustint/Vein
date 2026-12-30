@@ -21,6 +21,12 @@ pub struct DdlOn {
     pub signature: str = ""
 }
 
+/// A column as the open table shows it: its number stays with it whatever it is called.
+pub struct DdlColumn {
+    pub name: str
+    pub attnum: str
+}
+
 pub struct Ddl {
     pub op: app.DdlOp
     /// The object's oid, when it was picked and not typed: checked before the statement runs.
@@ -29,12 +35,18 @@ pub struct Ddl {
     pub signature: str = ""
     /// Opened on one object from its menu, so there are no names to fill in.
     pub fixed: bool = false
-    /// Filled in from a tab whose table is still being looked up: which one is not known.
+    /// Filled in, but which object that is could not be told: its table is still being looked
+    /// up, or no schema of that name is listed.
     pub unknown: bool = false
+    /// The columns of the open table when this was opened.
+    pub columns: Vec<app.DdlColumn> = []
+    /// A schema filled in from an open table is the one that table is in: the table's oid.
+    pub home_of: str = ""
     /// What inherits from the table or is a partition of it, once read, and whether all of it
     /// was agreed to.
     pub tree: Option<app.Tree> = .None
     pub tree_job: u64 = 0
+    pub tree_failed: str = ""
     pub all: bool = false
     pub schema: str = ""
     pub table: str = ""
@@ -99,7 +111,7 @@ pub fn Ddl.title(d: app.Ddl) -> str {
 }
 
 /// Reads or tidies, and changes no definition and no data.
-pub fn Ddl.maintains(d: app.Ddl) -> bool { d.op is .Analyze | .Vacuum | .Reindex | .RefreshView }
+pub fn Ddl.maintains(d: app.Ddl) -> bool { d.op is .Analyze | .Vacuum | .Reindex }
 
 pub const DDL_OPS: [app.DdlOp; 15] = [.CreateSchema, .RenameSchema, .DropSchema, .CreateTable, .RenameTable, .DropTable, .AddColumn, .RenameColumn, .ColumnType, .ColumnDefault, .ColumnNull, .DropColumn, .CreateIndex, .RenameIndex, .DropIndex]
 
@@ -137,6 +149,21 @@ pub fn Ddl.labels(d: app.Ddl) -> (str, str, str, str, str) {
 
 /// Whether TRUNCATE is to empty the tables below too. A partitioned table has no other way.
 pub fn Ddl.whole_tree(d: app.Ddl) -> bool { d.all || d.kind == "p" }
+
+/// Whether it takes the tables below along, so that they have to be known and agreed to.
+pub fn Ddl.takes_tree(d: app.Ddl) -> bool { (d.op is .Truncate && d.whole_tree()) || (d.op is .DropTable && d.kind == "p") }
+
+/// Whether the tables below are to be read before it can run.
+priv fn Ddl.wants_tree(d: app.Ddl) -> bool { app.is_oid(d.oid) && (d.op is .Truncate || d.takes_tree()) }
+
+/// Whether it changes one column of a table that is known by oid.
+pub fn Ddl.picks_column(d: app.Ddl) -> bool { d.op.on_column() && !(d.op is .AddColumn) && app.is_oid(d.oid) }
+
+/// The number of the column that is named, or empty when the open table shows none.
+pub fn Ddl.attnum(d: app.Ddl) -> str {
+    for c in d.columns { if c.name == d.name { return c.attnum.clone() } }
+    ""
+}
 
 priv fn q(name: str) -> str { sqltext.quote_ident(name) ?? "" }
 
@@ -235,6 +262,11 @@ pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
             d.kind = t.table.rel.kind.clone()
             d.unknown = d.oid.is_empty()
         }
+        if op is .RenameSchema | .DropSchema { d.home_of = t.table.rel.oid.clone() }
+        // As the rows on screen have them, which is what is being looked at.
+        if t.table.columns_result is .Some(page) {
+            for c in page.columns { if c.attnum > 0 && "${c.table_oid}" == t.table.rel.oid { d.columns.push(app.DdlColumn { name: c.name.clone(), attnum: "${c.attnum}" }) } }
+        }
         let col = t.grid.cursor.col
         if col < t.table.data.columns.len() && (op is .RenameColumn || op is .ColumnType || op is .ColumnDefault || op is .ColumnNull || op is .DropColumn) {
             d.name = t.table.data.columns[col].clone()
@@ -246,20 +278,27 @@ pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
     if op is .RenameSchema || op is .DropSchema {
         d.name = d.schema.clone()
         for n in w.sidebar.schemas { if n.name == d.name { d.oid = n.oid.clone() } }
+        let of_tab = w.active < w.tabs.len() && w.tabs[w.active].kind is .Table
+        d.unknown = !d.name.is_empty() && (d.oid.is_empty() || (of_tab && !app.is_oid(d.home_of)))
     }
     if op is .RenameTable || op is .DropTable { d.name = d.table.clone() }
+    ask_tree(mut s.ctx, s.windows[i], mut d)
     s.windows[i].dialog = .Ddl { ddl: move d }
+}
+
+/// Reads what is below the table, if that has to be known. On the session, which may have
+/// made some of them in its open transaction.
+priv fn ask_tree(mut x: app.Ctx, w: app.Win, mut d: app.Ddl) {
+    if !d.wants_tree() || !(w.conn is .Connected) { return }
+    let statement = dbcore.Statement { sql: app.TREE_SQL, params: .Some([.Some(d.oid.clone())]), keep_tx: true }
+    d.tree_job = app.send(mut x, w, w.session_key(), .Catalog, move statement, .DdlTree)
 }
 
 /// The dialog for one object picked from a menu: nothing to fill in but a new name.
 pub fn ask_ddl(mut x: app.Ctx, mut w: app.Win, op: app.DdlOp, on: app.DdlOn) {
     let d = app.Ddl { op, fixed: true, oid: on.oid.clone(), schema: on.schema.clone(), name: on.name.clone(), kind: on.kind.clone(), signature: on.signature.clone() }
     if op is .Vacuum { d.flag = true }
-    // On the session, which may have made some of them in its open transaction.
-    if (op is .Truncate || (op is .DropTable && d.kind == "p")) && w.conn is .Connected && app.is_oid(d.oid) {
-        let statement = dbcore.Statement { sql: app.TREE_SQL, params: .Some([.Some(d.oid.clone())]) }
-        d.tree_job = app.send(mut x, w, w.session_key(), .Catalog, move statement, .DdlTree)
-    }
+    ask_tree(mut x, w, mut d)
     w.dialog = .Ddl { ddl: move d }
 }
 
@@ -267,7 +306,7 @@ pub fn tree_arrived(mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, me
     if !(w.dialog is .Ddl { ddl } && ddl.tree_job == job) { return }
     let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
     let d = move ddl
-    if !message.is_empty() || results.is_empty() || results[0].rows.is_empty() { d.message = "What is below this table could not be read: $message" }
+    if !message.is_empty() || results.is_empty() || results[0].rows.is_empty() { d.tree_failed = "What is below this table could not be read, so nothing is done to it. Close this and open it again. $message" }
     else {
         let row = results[0].rows[0].clone()
         let count: Option<u64> = try std.num.parse_u64(model.cell(row, 0))
@@ -302,10 +341,14 @@ priv fn Ddl.refusal(d: app.Ddl, x: app.Ctx, w: app.Win) -> str {
     if !made.1.is_empty() { return made.1.clone() }
     if !(w.conn is .Connected) { return "Not connected" }
     if w.locked() { return "This connection is read-only" }
+    if d.unknown && d.op is .RenameSchema | .DropSchema { return "Which schema this is could not be told: none of this name is listed. Refresh the schemas and pick the one you mean from its own menu" }
     if d.unknown || (d.fixed && !app.is_oid(d.oid)) { return "Which object this is was not known yet when this was opened: close it and open it again" }
-    if d.op is .Truncate && d.fixed {
-        let .Some(t) = d.tree else { return if d.message.is_empty() { "Still looking for the tables below this one: try again" } else { d.message.clone() } }
-        if d.kind == "p" && t.count > 0 && !d.all { return "Tick the box: its partitions are emptied with it" }
+    if d.picks_column() && d.attnum().is_empty() {
+        return if d.columns.is_empty() { "The columns of this table have not been read yet: close this and open it again" } else { "The open table shows no column ${d.name}: refresh it (cmd-R) and open this again" }
+    }
+    if d.wants_tree() {
+        let .Some(t) = d.tree else { return if d.tree_failed.is_empty() { "Still looking for the tables below this one: try again" } else { d.tree_failed.clone() } }
+        if d.op is .Truncate && d.kind == "p" && t.count > 0 && !d.all { return "Tick the box: its partitions are emptied with it" }
     }
     if w.apply.is_some() { return "Wait for the changes being applied" }
     if w.tabs.any({ t => t.kind is .Table && !t.table.staged.is_empty() && d.touches(t.table.rel) }) { return "Apply or discard the staged changes of the table first" }
@@ -338,11 +381,12 @@ pub fn run_ddl(mut x: app.Ctx, mut w: app.Win) {
         d.confirmed = true
         let where_ = if w.profile.production() { " on the PRODUCTION database ${w.profile.dbname}" } else { "" }
         let again = "Press ${d.run_label()} again to do it."
-        d.message = if d.op is .Truncate { "This removes every row$where_. $again" } else if drops { "This removes it and what it holds$where_. $again" } else if d.maintains() { "This runs$where_. $again" } else { "This changes the schema$where_. $again" }
-    } else if !d.oid.is_empty() {
+        d.message = if d.op is .Truncate { "This removes every row$where_. $again" } else if drops { "This removes it and what it holds$where_. $again" } else if d.op is .RefreshView { "This replaces what the view holds$where_. $again" } else if d.maintains() { "This runs$where_. $again" } else { "This changes the schema$where_. $again" }
+    } else if !d.oid.is_empty() || d.op is .DropTable {
         // On the session, which sees what its own open transaction has done.
         let (look, name) = d.reference()
-        let statement = dbcore.Statement { sql: "select pg_catalog.$look($$1::text)::oid::text", params: .Some([.Some(move name)]) }
+        let more: str = if d.oid.is_empty() { "(select relkind::text from pg_catalog.pg_class where oid = pg_catalog.to_regclass($$1::text))" } else if app.is_oid(d.home_of) { "(select relnamespace::text from pg_catalog.pg_class where oid = ${d.home_of}::pg_catalog.oid)" } else { "null" }
+        let statement = dbcore.Statement { sql: "select pg_catalog.$look($$1::text)::oid::text, pg_catalog.current_setting('transaction_isolation'), $more", params: .Some([.Some(move name)]), keep_tx: true }
         d.job = app.send(mut x, w, w.session_key(), .Catalog, move statement, .DdlCheck)
         d.running = true
         d.checking = true
@@ -358,16 +402,33 @@ priv fn send_ddl(mut x: app.Ctx, mut w: app.Win, mut d: app.Ddl) {
     if !d.stands_alone(made.0) { app.begin_if_manual(mut x, mut w, made.0) }
     // Parameters or not, this protocol takes one statement and no more.
     let guard = d.op.needs_identity() && app.is_oid(d.oid)
-    let statement = dbcore.Statement { sql: if guard { d.guarded(made.0) } else { made.0.clone() }, params: .Some([]) }
+    let statement = dbcore.Statement { sql: if guard { d.guarded(made.0) } else { made.0.clone() }, params: .Some([]), keep_tx: !d.stands_alone(made.0) }
     let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone(), kind: d.kind.clone(), oid: d.oid.clone() }
     d.job = app.send(mut x, w, w.session_key(), .User, move statement, move purpose)
     d.running = true
     d.message = "Running…"
 }
 
-/// Which object the statement's name means. Only for the one that was picked is it sent. This
-/// saves the open transaction, which a refusal of the statement itself would cost; it is the
-/// statement that makes sure (see ddl_guard.blood).
+/// Why the object found is not the one to do it to, or empty. `row` is the answer to the check:
+/// the oid the name means, the isolation level, and the schema the open table is in or, for a
+/// typed name, the kind of what it means.
+priv fn Ddl.mistaken(d: app.Ddl, row: Vec<Option<str>>) -> str {
+    let found = model.cell(row, 0)
+    let isolation = model.cell(row, 1)
+    let more = model.cell(row, 2)
+    if d.oid.is_empty() {
+        // The name was typed and is what is meant. Its partitions were shown to nobody.
+        if more == "p" { return "Nothing was done: ${d.name} is a partitioned table, and its partitions are dropped with it. Use Drop in its menu in the sidebar, which lists them, or type the statement in a query tab" }
+        return if !found.is_empty() && more.is_empty() { app.SNAPSHOT.clone() } else { "" }
+    }
+    if d.op.needs_fresh() && !app.shows_now(isolation) { return app.SNAPSHOT.clone() }
+    if found != d.oid { return "Nothing was done: ${d.name} was renamed, dropped or replaced since this was opened. Refresh and look again" }
+    if !d.home_of.is_empty() && more != d.oid { return "Nothing was done: the open table is no longer in the schema ${d.name}. Refresh the schemas and pick the one you mean from its own menu" }
+    ""
+}
+
+/// Which object the statement's name means. Only for the one that was picked is it sent. It is
+/// the statement that makes sure (see ddl_guard.blood); this says so sooner.
 /// A dialog closed meanwhile has answered for itself: nothing runs.
 pub fn ddl_checked(mut x: app.Ctx, mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, message: str) {
     if !(w.dialog is .Ddl { ddl } && ddl.running && ddl.job == job) {
@@ -376,13 +437,14 @@ pub fn ddl_checked(mut x: app.Ctx, mut w: app.Win, job: u64, results: Vec<dbcore
     }
     let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
     let d = move ddl
-    let found = if results.is_empty() || results[0].rows.is_empty() { "" } else { model.cell(results[0].rows[0], 0) }
+    let answer: Vec<Option<str>> = if results.is_empty() || results[0].rows.is_empty() { [] } else { results[0].rows[0].clone() }
+    let mistaken = d.mistaken(answer)
     let refusal = d.refusal(x, w)
     d.running = false
     d.checking = false
     d.confirmed = false
     if !message.is_empty() { d.message = message.clone() }
-    else if found != d.oid { d.message = "Nothing was done: ${d.name} was renamed, dropped or replaced since this was opened. Refresh and look again" }
+    else if !mistaken.is_empty() { d.message = move mistaken }
     else if !refusal.is_empty() { d.message = move refusal }
     else { send_ddl(mut x, mut w, mut d) }
     w.dialog = .Ddl { ddl: move d }
@@ -489,7 +551,7 @@ pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
         app.check(mut v, "flag", labels.4, d.flag, l, .DdlFlag)
     }
     v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
-    if d.op is .Truncate || d.tree is .Some(_) { tree_lines(d, l, mut v) }
+    if d.wants_tree() { tree_lines(d, l, mut v) }
     let made = d.sql()
     let preview = if made.1.is_empty() { made.0.clone() } else { "" }
     let lines = std.text.split(preview, "\n")
@@ -505,7 +567,7 @@ pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
 /// What is below the table, by name, and the box to agree to emptying it.
 priv fn tree_lines(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(t) = d.tree else {
-        if d.fixed { app.text_line(mut v, "tree", "Looking for tables below this one…", l.note) }
+        if d.tree_failed.is_empty() { app.text_line(mut v, "tree", "Looking for tables below this one…", l.note) } else { app.text_line(mut v, "tree", d.tree_failed, l.bad) }
         return
     }
     if t.count == 0 { return }

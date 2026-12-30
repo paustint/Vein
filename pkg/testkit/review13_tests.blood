@@ -1,0 +1,388 @@
+/// The six findings of docs/reviews/2026-12-30-codex-guard-review.md.
+namespace testkit
+
+/// Types SQL in a new query tab and runs all of it.
+priv fn gr_run(mut t: testkit.Harness, sql: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.cmd('t')
+    t.type_text(sql)
+    t.key(.Enter, ui.Mods { cmd: true, shift: true })
+}
+
+/// Presses the button and lets time pass until the statement waits for a lock.
+priv fn gr_waits(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.hold = true
+    cx_press(mut t, "run")
+    let waits = false
+    for _ in 0..400 {
+        std.time.sleep(std.time.millis(10))
+        t.pump()
+        if cx_one("postgres", "select count(*) from pg_stat_activity where datname = '$db' and wait_event_type = 'Lock'") == "1" {
+            waits = true
+            break
+        }
+    }
+    assert waits && t.shows("Running…")
+}
+
+priv fn gr_until(mut t: testkit.Harness, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for _ in 0..400 {
+        if t.shows(text) { break }
+        std.time.sleep(std.time.millis(10))
+        t.pump()
+    }
+    assert t.shows(text)
+    t.hold = false
+    t.pump()
+}
+
+test "[DDL-02] G1 a column that took the name of the one shown is not dropped, renamed or changed" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_column"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = mr_start(dir.join(".")?, db)
+        defer t.close()
+        t.click_table("item")
+        t.run_command("drop column")
+        t.fill(testkit.sheet().child("name"), "price")
+        // The table stays the same one; only the names of its columns move.
+        testkit.exec(db, "alter table shop.item rename price to cost; alter table shop.item add price numeric default 7")
+        let shape = "select string_agg(attnum || attname || format_type(atttypid, atttypmod) || attnotnull || atthasdef, ' ' order by attnum) from pg_attribute where attrelid = 'shop.item'::regclass and attnum > 0"
+        let before = cx_one(db, shape)
+        cx_press(mut t, "run")
+        cx_press(mut t, "run")
+        assert t.shows("column price of") && t.shows("renamed, dropped or replaced") && cx_one(db, shape) == before
+        cx_press(mut t, "close")
+        for op in ["rename column", "change column type", "column default", "drop not null"] {
+            t.run_command(op)
+            t.fill(testkit.sheet().child("name"), "price")
+            if op == "rename column" { t.fill(testkit.sheet().child("value"), "gone") }
+            if op == "change column type" { t.fill(testkit.sheet().child("value"), "text") }
+            cx_press(mut t, "run")
+            if !t.shows("Nothing was done") { cx_press(mut t, "run") }
+            assert t.shows("column price of") && cx_one(db, shape) == before
+            cx_press(mut t, "close")
+        }
+        // One that the open table does not show is not guessed at.
+        t.run_command("drop column")
+        t.fill(testkit.sheet().child("name"), "cost")
+        cx_press(mut t, "run")
+        assert t.shows("shows no column cost") && cx_one(db, shape) == before
+        cx_press(mut t, "close")
+        t.click_table("item")
+        t.cmd('r')
+        t.run_command("drop column")
+        t.fill(testkit.sheet().child("name"), "cost")
+        // A view reads it.
+        t.click(testkit.sheet().child("flag"))
+        cx_press(mut t, "run")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one(db, "select string_agg(attname, ' ' order by attnum) from pg_attribute where attrelid = 'shop.item'::regclass and attnum > 0 and not attisdropped") == "id name price"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] G2 a partitioned table is dropped only with the partitions that were listed" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_parts"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = mr_start(dir.join(".")?, db, "create table shop.parts (id int) partition by range (id); create table shop.late (id int); insert into shop.late values (12); create table shop.sub partition of shop.parts for values from (20) to (30) partition by range (id); create table shop.bare (id int) partition by range (id)")
+        defer t.close()
+        let alive = "select count(*) from pg_class where relnamespace = 'shop'::regnamespace and relname in ('parts', 'sub', 'late', 'deep', 'bare', 'only')"
+        // Attached after the list was read, and after the check said yes.
+        mr_ask(mut t, cx_table(t, "parts"), "drop")
+        assert t.shows("Dropped with it: 1 partition")
+        mr_race(mut t, db, "alter table shop.parts attach partition shop.late for values from (10) to (20)")
+        assert t.shows("the tables below this one changed") && cx_one(db, alive) == "4" && cx_one(db, "select count(*) from shop.late") == "1"
+        cx_press(mut t, "close")
+        // Further down, and while the statement waits for the lock.
+        let other = pq.connect_blocking(testkit.conninfo(db))
+        defer other.close()
+        mr_ask(mut t, cx_table(t, "parts"), "drop")
+        assert t.shows("Dropped with it: 2 partitions")
+        let _ = other.run("begin; create table shop.deep partition of shop.sub for values from (20) to (25)")
+        gr_waits(mut t, db)
+        let _ = other.run("commit")
+        gr_until(mut t, "the tables below this one changed")
+        assert cx_one(db, alive) == "5"
+        cx_press(mut t, "close")
+        // An empty list is a list too.
+        mr_ask(mut t, cx_table(t, "bare"), "drop")
+        testkit.exec(db, "create table shop.only partition of shop.bare for values from (0) to (9)")
+        cx_press(mut t, "run")
+        assert t.shows("the tables below this one changed") && cx_one(db, alive) == "6"
+        cx_press(mut t, "close")
+        // The palette's dialog lists them as well.
+        t.click_table("parts")
+        t.run_command("drop table")
+        assert t.shows("Dropped with it: 3 partitions") && t.shows("shop.deep")
+        cx_press(mut t, "close")
+        // A typed name has no list, so it is no way round it.
+        t.run_command("drop table")
+        t.fill(testkit.sheet().child("name"), "bare")
+        cx_press(mut t, "run")
+        cx_press(mut t, "run")
+        assert t.shows("bare is a partitioned table") && cx_one(db, alive) == "6"
+        t.fill(testkit.sheet().child("name"), "sale")
+        cx_press(mut t, "run")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one(db, "select to_regclass('shop.sale') is null") == "t"
+        mr_ask(mut t, cx_table(t, "parts"), "drop")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one(db, alive) == "2"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] G2 a partitioned table is not dropped while its partitions are unread, or could not be read" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_unread"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = mr_start(dir.join(".")?, db, "create table shop.parts (id int) partition by range (id); create table shop.parts_1 partition of shop.parts for values from (0) to (9)")
+        defer t.close()
+        let oid = cx_one(db, "select 'shop.parts'::regclass::oid::text")
+        rv_act(mut t, .AskDdl { op: .DropTable, on: app.DdlOn { oid, schema: "shop", name: "parts", kind: "p" } })
+        let held = rv_hold(mut t)
+        t.paint()
+        assert t.shows("Looking for tables below")
+        cx_press(mut t, "run")
+        assert t.shows("Still looking for the tables below")
+        rv_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { error: .Some(dbcore.PgError { message: "no luck" }) }], tx: .Idle, notices: "", ms: 0 } })
+        t.pump()
+        assert t.shows("could not be read") && t.shows("no luck")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Ddl { .. } && cx_one(db, "select count(*) from pg_class where relname like 'parts%'") == "2"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] G3 a replacement is not renamed when the picked one has the new name in another schema" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_rename"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = mr_start(dir.join(".")?, db, "create schema history")
+        defer t.close()
+        t.click(cx_group(t, "shop", "Functions"))
+        let in_shop = "select count(*) from pg_class where relnamespace = 'shop'::regnamespace and relname = 'archive'"
+        mr_ask(mut t, cx_table(t, "item"), "rename")
+        t.fill(testkit.sheet().child("value"), "archive")
+        mr_race(mut t, db, "alter table shop.item rename to archive; alter table shop.archive set schema history; create table shop.item (precious int)")
+        assert t.shows("renamed, dropped or replaced") && cx_one(db, in_shop) == "0"
+        cx_press(mut t, "close")
+        mr_ask(mut t, cx_table(t, "totals"), "rename")
+        t.fill(testkit.sheet().child("value"), "archive")
+        mr_race(mut t, db, "alter table history.archive rename to older; alter materialized view shop.totals rename to archive; alter materialized view shop.archive set schema history; create materialized view shop.totals as select 1 as one")
+        assert t.shows("renamed, dropped or replaced") && cx_one(db, in_shop) == "0"
+        cx_press(mut t, "close")
+        mr_ask(mut t, cx_routine(t, "f(a integer)"), "rename")
+        t.fill(testkit.sheet().child("value"), "archive")
+        mr_race(mut t, db, "alter function shop.f(int) rename to archive; alter function shop.archive(int) set schema history; create function shop.f(int) returns int language sql as 'select 0'")
+        assert t.shows("renamed, dropped or replaced") && cx_one(db, "select count(*) from pg_proc where pronamespace = 'shop'::regnamespace and proname = 'archive'") == "0"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] G3 a rename looks at the schema of what it renamed, too" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_moved"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // Stands in for another session between the first look and the statement.
+        let t = mr_start(dir.join(".")?, db, r#"create schema history; create table shop.once (n int); create function shop.swap() returns event_trigger language plpgsql as $$ begin if exists (select from shop.once) then return; end if; insert into shop.once values (1); alter function shop.f(int) rename to archive; alter function shop.archive(int) set schema history; create function shop.f(int) returns int language sql as 'select 0'; end $$; create event trigger swap on ddl_command_start when tag in ('ALTER FUNCTION') execute function shop.swap()"#)
+        defer t.close()
+        t.click(cx_group(t, "shop", "Functions"))
+        mr_ask(mut t, cx_routine(t, "f(a integer)"), "rename")
+        t.fill(testkit.sheet().child("value"), "archive")
+        cx_press(mut t, "run")
+        assert t.shows("renamed, dropped or replaced") && cx_one(db, "select count(*) from pg_proc where proname = 'archive'") == "0"
+        testkit.exec(db, "drop event trigger swap")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one(db, "select shop.archive(1)::text") == "2"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] G3 renaming a view or a function changes nothing else about it" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_same"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = mr_start(dir.join(".")?, db)
+        defer t.close()
+        t.click(cx_group(t, "shop", "Functions"))
+        let view_ = "select relowner || coalesce(relacl::text, '-') from pg_class where relname in ('cheap', 'cheaper')"
+        let func = "select proowner || prosecdef::text || coalesce(proacl::text, '-') from pg_proc where proname in ('f', 'ff')"
+        let space = "select nspowner || coalesce(nspacl::text, '-') from pg_namespace where nspname in ('other', 'others')"
+        let before = [cx_one(db, view_), cx_one(db, func), cx_one(db, space)]
+        mr_ask(mut t, cx_table(t, "cheap"), "rename")
+        t.fill(testkit.sheet().child("value"), "cheaper")
+        t.key(.Enter)
+        mr_ask(mut t, cx_routine(t, "f(a integer)"), "rename")
+        t.fill(testkit.sheet().child("value"), "ff")
+        t.key(.Enter)
+        mr_ask(mut t, cx_schema(t, "other"), "rename")
+        t.fill(testkit.sheet().child("value"), "others")
+        t.key(.Enter)
+        assert cx_one(db, "select to_regclass('shop.cheaper') is not null and to_regproc('shop.ff') is not null and to_regnamespace('others') is not null") == "t"
+        assert cx_one(db, view_) == before[0] && cx_one(db, func) == before[1] && cx_one(db, space) == before[2]
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] G4 a schema filled in from an old tab is not another of that name" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_schema"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = mr_start(dir.join(".")?, db)
+        defer t.close()
+        t.click_table("item")
+        testkit.exec(db, "alter schema shop rename to kept")
+        t.run_command("schemas: refresh the list")
+        assert !t.lists("shop") && t.lists("kept")
+        t.run_command("drop schema")
+        testkit.exec(db, "create schema shop")
+        cx_press(mut t, "run")
+        cx_press(mut t, "run")
+        assert t.shows("none of this name is listed") && cx_one(db, "select to_regnamespace('shop') is not null") == "t"
+        cx_press(mut t, "close")
+        // Listed by now, it is still not the one the tab's table is in.
+        t.run_command("schemas: refresh the list")
+        assert t.lists("shop")
+        for op in ["drop schema", "rename schema"] {
+            t.run_command(op)
+            if op == "rename schema" { t.fill(testkit.sheet().child("value"), "gone") }
+            cx_press(mut t, "run")
+            if !t.shows("Nothing was done") { cx_press(mut t, "run") }
+            assert t.shows("no longer in the schema shop") && cx_one(db, "select to_regnamespace('shop') is not null") == "t"
+            cx_press(mut t, "close")
+        }
+        // A name that is typed is meant as it is.
+        t.run_command("drop schema")
+        t.fill(testkit.sheet().child("name"), "other")
+        cx_press(mut t, "run")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && !t.lists("other") && cx_one(db, "select count(*) from kept.item") == "4"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-03] G5 a refresh does not replace what another view of that name holds" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_refresh"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = mr_start(dir.join(".")?, db)
+        defer t.close()
+        let swap = "drop materialized view if exists shop.old; alter materialized view shop.totals rename to old; create materialized view shop.totals as select count(*) as n from shop.item; create unique index on shop.totals (n); insert into shop.item select max(id) + 1, 'more' from shop.item"
+        for together in [false, true] {
+            t.click(cx_schema(t, "shop"))
+            t.click(cx_schema(t, "shop"))
+            mr_ask(mut t, cx_table(t, "totals"), "refresh_view")
+            if together { t.click(testkit.sheet().child("flag")) }
+            mr_race(mut t, db, swap)
+            assert t.shows("renamed, dropped or replaced")
+            assert cx_one(db, "select (n = (select count(*) - 1 from shop.item))::text from shop.totals") == "true"
+            cx_press(mut t, "close")
+            t.run_command("schemas: refresh shop")
+        }
+        // Without holding readers up, when that was asked for.
+        let other = pq.connect_blocking(testkit.conninfo(db))
+        defer other.close()
+        let _ = other.run("begin; select * from shop.totals")
+        mr_ask(mut t, cx_table(t, "totals"), "refresh_view")
+        t.click(testkit.sheet().child("flag"))
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one(db, "select (n = (select count(*) from shop.item))::text from shop.totals") == "true"
+        let _ = other.run("rollback")
+        // In a transaction it is kept only by a commit, and that is said.
+        testkit.exec(db, "insert into shop.item values (100, 'last')")
+        t.run_command("switch to manual commit")
+        mr_ask(mut t, cx_table(t, "totals"), "refresh_view")
+        cx_press(mut t, "run")
+        assert t.shows("Commit to keep it") && cx_win(t).tx is .InTransaction
+        t.run_command("rollback")
+        assert cx_one(db, "select (n = (select count(*) - 1 from shop.item))::text from shop.totals") == "true"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] G6 a refused, stopped or failed statement costs nothing done before it in the transaction" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_keep"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = mr_start(dir.join(".")?, db, "create table other.log (what text)")
+        defer t.close()
+        let other = pq.connect_blocking(testkit.conninfo(db))
+        defer other.close()
+        t.run_command("switch to manual commit")
+        gr_run(mut t, "insert into other.log values ('first')")
+        assert cx_win(t).tx is .InTransaction
+        // Replaced while the statement waits, so that only the statement can tell.
+        mr_ask(mut t, cx_table(t, "sale"), "drop")
+        let _ = other.run("begin; alter table shop.sale rename to sale_old; create table shop.sale (precious int)")
+        gr_waits(mut t, db)
+        let _ = other.run("commit")
+        gr_until(mut t, "renamed, dropped or replaced")
+        assert cx_win(t).tx is .InTransaction && !t.shows("could not be kept")
+        cx_press(mut t, "close")
+        // Stopped.
+        mr_ask(mut t, cx_table(t, "item"), "truncate")
+        let _ = other.run("begin; lock table shop.item in access share mode")
+        gr_waits(mut t, db)
+        cx_press(mut t, "stop")
+        gr_until(mut t, "canceling statement")
+        let _ = other.run("rollback")
+        assert cx_win(t).tx is .InTransaction
+        cx_press(mut t, "close")
+        // Refused by the server, from a dialog where everything is typed.
+        t.run_command("create table")
+        t.fill(testkit.sheet().child("schema"), "shop")
+        t.fill(testkit.sheet().child("name"), "item")
+        t.fill(testkit.sheet().child("value"), "id int")
+        cx_press(mut t, "run")
+        assert t.shows("already exists") && cx_win(t).tx is .InTransaction
+        cx_press(mut t, "close")
+        // One that succeeds is part of the transaction like the rest.
+        mr_ask(mut t, cx_table(t, "cheap"), "drop")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_win(t).tx is .InTransaction && cx_one(db, "select to_regclass('shop.cheap') is not null") == "t"
+        t.run_command("commit")
+        assert cx_win(t).tx is .Idle
+        assert cx_one(db, "select count(*) from other.log") == "1" && cx_one(db, "select to_regclass('shop.cheap') is null") == "t" && cx_one(db, "select count(*) from shop.item") == "4"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] G6 a transaction with an older view of the catalog is told so and kept" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let db = "dbx_gr_older"
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = mr_start(dir.join(".")?, db, "create table other.log (what text)")
+        defer t.close()
+        t.click_table("item")
+        gr_run(mut t, "begin isolation level repeatable read; insert into other.log values ('first')")
+        mr_ask(mut t, cx_table(t, "sale"), "drop")
+        cx_press(mut t, "run")
+        assert t.shows("needs a READ COMMITTED transaction") && cx_win(t).tx is .InTransaction
+        cx_press(mut t, "close")
+        // What it showed first has not changed for it; the column has.
+        testkit.exec(db, "alter table shop.item rename price to cost; alter table shop.item add price int")
+        t.click(cx_table(t, "item"))
+        t.run_command("drop column")
+        t.fill(testkit.sheet().child("name"), "price")
+        cx_press(mut t, "run")
+        cx_press(mut t, "run")
+        assert t.shows("needs a READ COMMITTED transaction") && cx_win(t).tx is .InTransaction
+        cx_press(mut t, "close")
+        t.run_command("commit")
+        assert cx_one(db, "select count(*) from other.log") == "1" && cx_one(db, "select to_regclass('shop.sale') is not null") == "t"
+        assert cx_one(db, "select count(*) from pg_attribute where attrelid = 'shop.item'::regclass and attname in ('price', 'cost')") == "2"
+        cx_drop(db)
+    }
+}

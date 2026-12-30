@@ -984,7 +984,7 @@ priv fn rv_checked(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys
     let held = rv_hold(mut t)
     let oid = ""
     if t.s.app.windows[0].dialog is .Ddl { ddl } { oid = ddl.oid.clone() }
-    rv_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { columns: [dbcore.Column { name: "oid" }], rows: [[.Some(move oid)]], tag: "SELECT 1" }], tx: .Idle, notices: "", ms: 0 } })
+    rv_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { columns: [dbcore.Column { name: "oid" }], rows: [[.Some(oid.clone()), .Some("read committed"), .Some(oid.clone())]], tag: "SELECT 1" }], tx: .Idle, notices: "", ms: 0 } })
 }
 
 test "[DDL-01] R30 a finishing schema change acts on what it named, not on the dialog open by then" {
