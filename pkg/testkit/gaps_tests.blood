@@ -178,11 +178,11 @@ Grid=Focus results grid;NextPage=Next page;PrevPage=Previous page;CountRows=Coun
 InsertRow=Insert row;DuplicateRow=Duplicate row;DeleteRows=Delete rows;SetNull=Set cell to NULL;ColumnsDialog=Columns:;ShowAllColumns=Show all columns
 ImportDialog=Import CSV;ExportDialog=Export to file;Review=Apply staged;Discard=Discard staged
 FilterColumn=field;FilterValue=field;WhereText=field;CycleFilterOp=Change filter operator;AddFilter=key;ApplyWhere=key
-HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;CopyDdl=Copy table DDL;RecordField=Edit the row in the record
+HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;CopyDdl=Copy table DDL;RecordField=Edit the row in the record;RecordNull=tab;RecordRow=Record: next;SplitDrag=Split: more;SplitBy=Split: put
 Editor=Focus editor;RunStatement=Run statement;RunAll=Run all;Cancel=Cancel running;ReloadScratch=Reload file;ShowResult=Show result
 SuggestPick=key;SuggestClose=key;Complete=Complete name;QueryHistory=Query history;FocusWhere=Edit WHERE
 FilterByCell=Filter by this cell;FilterFromMenu=Filter by this cell;FollowKey=Follow foreign;ToggleRecord=Record sidebar
-ToggleLog=Show or hide the statement log;LogFilter=Log: show;Refresh=Refresh;Begin=Begin transaction;Commit=Commit;Rollback=Rollback;ToggleManual=Switch to
+ToggleLog=Show or hide the statement log;LogFilter=Log: show;EditorBar=key;LogScroll=Log: older;ShowStatement=tab;PaletteScroll=key;Refresh=Refresh;Begin=Begin transaction;Commit=Commit;Rollback=Rollback;ToggleManual=Switch to
 CopySpecial=Copy special;CopyAs=key;CopyDialog=tab;ScrollDialog=key;CloseDialog=key;Primary=key
 HistoryMove=key;HistoryAccept=key;UseHistory=key;ColumnsText=field;ColumnsMove=key;ColumnsAccept=key;ColumnsToggle=key;ColumnsToggleCursor=key
 ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab;ConfirmDelete=tab
@@ -258,7 +258,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         let from = std.text.split(state, "pub enum Act {")[1].clone()
         let body = std.text.split(from, "\n}")[0].clone()
         let drawn = ""
-        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "draw_dialog", "import", "ddl", "history", "complete"] {
+        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "draw_dialog", "viewer", "import", "ddl", "history", "complete"] {
             let source = gp_read("$root/pkg/app/$file.blood")
             assert source != "<missing>"
             drawn.push(source)
@@ -294,6 +294,8 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         t.click(app.editor_focus_id(t.active_tab()))
         t.type_text("select 1; select 2")
         t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        t.run_command("record sidebar")
+        t.run_command("log: show user")
         gp_labels(t, mut labels)
         t.run_command("disconnect")
         gp_labels(t, mut labels)

@@ -168,7 +168,7 @@ test "[SQL-01] a query tab runs SQL, shows results and errors, and saves itself 
         t.cmd('t')
         t.type_text("select name from shop.item where id = 7")
         t.key(.Enter, ui.Mods { cmd: true })
-        assert t.shows("item-7") && t.shows("1 rows in")
+        assert t.shows("item-7") && t.shows("1 row in")
         assert std.sys.Fs.read_text("$root/scratch/query-1.sql")? == "select name from shop.item where id = 7"
         t.cmd('a')
         t.type_text("select nope from shop.item")

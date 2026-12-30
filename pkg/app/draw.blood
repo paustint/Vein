@@ -93,6 +93,13 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
     let modal = w.menu != .Closed || !(w.dialog is .Closed)
     if !modal { shortcuts(w, mut v) }
     v.stack("all", ui.Box { h: .Fill }) { mut v =>
+        if open_list(w) is .Some(close) {
+            // Over the page but under the open list, which is declared after it:
+            // a press anywhere else closes the list and does nothing more.
+            v.rect("catch", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) }) })
+            v.on_click(move close)
+            v.decorative()
+        }
         v.col("page", ui.Box { h: .Fill, style: l.page }) { mut v =>
             title_bar(w, l, mut v)
             app.rule_h(mut v, "rule", l)
@@ -114,19 +121,34 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
     }
 }
 
+/// What closes the list hanging from a control of the page, when one is open.
+priv fn open_list(w: app.Win) -> Option<app.Act> {
+    if !in_workspace(w) { return if w.form_menu != .Closed { .Some(.FormMenu { menu: .Closed }) } else { .None } }
+    if w.active >= w.tabs.len() || !(w.tabs[w.active].kind is .Table) { return .None }
+    let menu = w.tabs[w.active].table.filter_menu
+    if menu != .Closed && !w.tabs[w.active].table.show_structure { .Some(.FilterMenu { menu }) } else { .None }
+}
+
 priv fn title_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
-    v.row("title", ui.Box { h: .Fixed(theme.TITLE_H), gap: 8.0, align: .Center, style: l.chrome, pad: ui.Insets { left: theme.TRAFFIC_W, top: 0.0, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
-        if !in_workspace(w) {
-            v.text("name", "Vein", l.section)
-            app.gap(mut v, "fill")
-            if !w.tabs.is_empty() { app.button(mut v, "back", "Back to tabs", l.outline, .EditConnection { open: false }) }
-            return
+    if !in_workspace(w) {
+        // The name in the middle, as the title of a Mac window is.
+        v.row("title", ui.Box { h: .Fixed(theme.TITLE_H), align: .Center, style: l.chrome, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.spacer("left", .Fixed(120.0), .Fixed(1.0))
+            v.row("middle", ui.Box { h: .Hug, justify: .Center }) { mut v =>
+                v.text("name", "Vein", v.style(ui.Style { color: .Some(theme.rgb(theme.TEXT)), font: theme.font(13.0, 2) }))
+            }
+            v.row("right", ui.Box { w: .Fixed(120.0), h: .Hug, justify: .End }) { mut v =>
+                if !w.tabs.is_empty() { app.button(mut v, "back", "Back to tabs", l.outline, .EditConnection { open: false }) }
+            }
         }
+        return
+    }
+    v.row("title", ui.Box { h: .Fixed(theme.TITLE_H), gap: 8.0, align: .Center, style: l.chrome, pad: ui.Insets { left: theme.TRAFFIC_W, top: 0.0, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
         let colour = if w.conn is .Connected { theme.swatch(w.profile.colour) ?? theme.SUCCESS } else { theme.DISABLED }
         let plain = w.profile.name.is_empty() || w.profile.name == "${w.profile.dbname} @ ${w.profile.host}"
         let name = if plain { w.profile.host.clone() } else { w.profile.name.clone() }
         let strong = v.style(ui.Style { color: .Some(theme.rgb(theme.TEXT)), font: theme.font(13.0, 1) })
-        v.row("connection", ui.Box { w: .Hug, h: .Fixed(theme.CONTROL_H), gap: 7.0, align: .Center, style: if w.menu == .Connection { l.on } else { l.ghost } }) { mut v =>
+        v.row("connection", ui.Box { w: .Hug, h: .Fixed(theme.CONTROL_H), gap: 7.0, align: .Center, style: if w.menu == .Connection { l.lit } else { l.ghost } }) { mut v =>
             app.dot(mut v, "dot", colour)
             v.text("name", name, strong)
             v.text("slash", "/", l.note)
@@ -171,19 +193,45 @@ priv fn lost_banner(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     }
 }
 
-/// The dialog, over everything but the palette.
+/// How far down the bars over the page reach: the title, and the line or banner under it.
+priv fn bars_end(w: app.Win) -> f32 {
+    let line: f32 = if w.conn is .Connected && app.env_mark(w.profile.env).is_some() { 2.0 } else { 0.0 }
+    theme.TITLE_H + 1.0 + if w.conn is .Connected { line } else { BANNER_H }
+}
+
+/// Between a bar and what hangs from it.
+priv const HANG: f32 = 4.0
+
+/// Under the table's own bar, where its menus hang.
+priv fn under_toolbar(w: app.Win) -> f32 { bars_end(w) + theme.TABS_H + 1.0 + theme.TOOLBAR_H + HANG }
+
+/// From the window's right edge to the table's bar.
+priv fn beside_record(w: app.Win) -> f32 { 8.0 + if w.show_record { app.RECORD_W + 1.0 } else { 0.0 } }
+
+/// Everything under what floats: a press there closes it.
+priv fn backdrop(mut v: ui.View<app.Act>, move act: app.Act) {
+    v.rect("backdrop", ui.Box { h: .Fill })
+    v.on_click(move act)
+    v.decorative()
+}
+
+/// The dialog, over everything but the palette. The columns are a list hanging from
+/// their button instead, with the table they change in full view.
 priv fn sheet(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
-    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.55)) })
-    let panel = v.style(ui.Style {
+    let w = s.windows[i]
+    let hangs = w.dialog is .Columns { .. }
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0, 0, 0, if hangs { 0.0 } else { 0.55 })) })
+    let panel = if hangs { l.popup } else { v.style(ui.Style {
         overlay: true, blocks_input: true, radius: 10.0, border_w: 1.0
         bg: .Some(theme.rgb(theme.CHROME)), border: .Some(theme.rgb(theme.HEADER_RULE))
         shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, clip_children: true
-    })
-    v.col("sheet", ui.Box { h: .Fill, style: shade }) { mut v =>
-        if s.windows[i].menu == .Closed { shortcuts(s.windows[i], mut v) }
-        v.spacer("above", .Fill, .Fixed(64.0))
-        v.row("middle", ui.Box { h: .Hug, justify: .Center }) { mut v =>
-            v.col("dialog", ui.Box { w: .Fixed(app.dialog_width(s.windows[i].dialog)), h: .Hug, max_h: std.f32.max(v.vp().h - 110.0, 200.0), gap: 10.0, pad: ui.Insets.all(20.0), style: panel }) { mut v =>
+    }) }
+    v.stack("sheet", ui.Box { h: .Fill, style: shade }) { mut v =>
+        if w.menu == .Closed { shortcuts(w, mut v) }
+        if hangs { backdrop(mut v, .CloseDialog) }
+        let pad = if hangs { ui.Insets { left: 0.0, top: under_toolbar(w), right: beside_record(w), bottom: 0.0, specified: true } } else { ui.Insets { left: 0.0, top: 64.0, right: 0.0, bottom: 0.0, specified: true } }
+        v.row("middle", ui.Box { h: .Hug, justify: if hangs { .End } else { .Center }, pad }) { mut v =>
+            v.col("dialog", ui.Box { w: .Fixed(app.dialog_width(w.dialog)), h: .Hug, max_h: std.f32.max(v.vp().h - 110.0, 200.0), gap: if hangs { 6.0 } else { 10.0 }, pad: ui.Insets.all(if hangs { 8.0 } else { 20.0 }), style: panel }) { mut v =>
                 app.dialog(s, i, l, mut v)
             }
             v.describe_dialog()
@@ -196,11 +244,13 @@ pub const FLOAT_W: f32 = 620.0
 /// The palette or the list of names, over the page.
 priv fn floating(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
-    // Hits beside the panel go to the page.
-    let clear = v.style(ui.Style { overlay: true, blocks_input: false })
-    v.col("float", ui.Box { h: .Hug, style: clear }) { mut v =>
-        v.spacer("above", .Fill, .Fixed(theme.TITLE_H + 6.0))
-        v.row("middle", ui.Box { h: .Hug, justify: .Center }) { mut v =>
+    let commands = w.palette.is_some()
+    // Beside the list of names, hits go to the page; the palette dims the page, and a
+    // press there closes it.
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.srgb(0, 0, 0, if commands { 0.35 } else { 0.0 })) })
+    v.stack("float", ui.Box { h: if commands { .Fill } else { .Hug }, style: clear }) { mut v =>
+        if commands { backdrop(mut v, .ClosePalette) }
+        v.row("middle", ui.Box { h: .Hug, justify: .Center, pad: ui.Insets { left: 0.0, top: if commands { 64.0 } else { theme.TITLE_H + 6.0 }, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
             if w.palette.is_some() { palette(s, i, l, mut v) }
             // Only for the tab it was opened on.
             else if w.completion is .Some(c) && w.active < w.tabs.len() && w.tabs[w.active].id == c.tab { app.completion_panel(w, l, mut v) }
@@ -228,7 +278,8 @@ pub fn list_row(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, name: str, 
     if on { v.describe(ui.SELECTED | ui.SELECTABLE, "") }
 }
 
-priv const PALETTE_ROWS: u64 = 14
+/// Rows of the palette before it scrolls.
+pub const PALETTE_ROWS: u64 = 14
 
 /// cmd-shift-L, as the Mac writes it.
 pub fn chord(hint: str) -> str {
@@ -239,8 +290,8 @@ pub fn chord(hint: str) -> str {
 priv fn palette(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(p) = s.windows[i].palette else { return }
     let items = app.palette_items(s, i)
-    let first = if p.selected >= PALETTE_ROWS { p.selected - PALETTE_ROWS + 1 } else { 0 }
-    v.col("palette", ui.Box { w: .Fixed(FLOAT_W), h: .Hug, gap: 1.0, style: l.popup }) { mut v =>
+    let first = p.scroll.first(items.len(), PALETTE_ROWS)
+    v.col("palette", ui.Box { w: .Fixed(FLOAT_W), h: .Hug, style: l.popup }) { mut v =>
         list_field(mut v, "query", "Tables, schemas, scratch files and commands", p.query, l, { move t => app.Act.PaletteText { text: t } })
         v.on_key(.Up, ui.Mods {}, app.Act.PaletteMove { delta: -1 })
         v.on_key(.Down, ui.Mods {}, app.Act.PaletteMove { delta: 1 })
@@ -249,12 +300,30 @@ priv fn palette(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         v.on_key(.Enter, ui.Mods { cmd: true }, app.Act.PalettePin)
         v.on_key(.Backspace, ui.Mods { cmd: true }, app.Act.PaletteHide)
         v.spacer("space", .Fill, .Fixed(4.0))
-        for n in first..std.num.min(items.len(), first + PALETTE_ROWS) {
-            let hint = items[n].hint
-            let icon: theme.Icon = if hint == "table" { .Table2 } else if hint == "schema" { .Layers } else if hint == "scratch file" { .FileCode } else { .ChevronRight }
-            list_row(mut v, "p$n", icon, items[n].label, chord(hint), n == p.selected, l, .PalettePick { index: n })
+        let shown = std.num.min(items.len(), PALETTE_ROWS)
+        let tall = shown.to_f32() * app.LINE_H
+        v.row("list", ui.Box { h: .Fixed(tall), gap: 4.0 }) { mut v =>
+            v.col("rows", ui.Box { h: .Fill }) { mut v =>
+                for n in first..std.num.min(items.len(), first + PALETTE_ROWS) {
+                    let hint = items[n].hint
+                    let icon: theme.Icon = if hint == "table" { .Table2 } else if hint == "schema" { .Layers } else if hint == "scratch file" { .FileCode } else { .ChevronRight }
+                    list_row(mut v, "p$n", icon, items[n].label, chord(hint), n == p.selected, l, .PalettePick { index: n })
+                }
+            }
+            app.scroller_bar(mut v, "bar", p.scroll, items.len(), PALETTE_ROWS, tall, theme.RAISED)
         }
+        let place = p.scroll
+        let count = items.len()
+        v.on_input({ move e => if place.input(e, count, PALETTE_ROWS, app.LINE_H, tall) is .Some(to) { .Send(.PaletteScroll { to }) } else { .Pass } })
         if items.is_empty() { app.text_line(mut v, "none", "Nothing matches", l.note) }
+        v.spacer("space2", .Fill, .Fixed(5.0))
+        app.rule_h(mut v, "rule", l)
+        let schema = p.selected < items.len() && !items[p.selected].schema.is_empty()
+        v.row("foot", ui.Box { h: .Fixed(26.0), align: .End, pad: ui.Insets { left: 9.0, top: 0.0, right: 9.0, bottom: 4.0, specified: true } }) { mut v =>
+            v.text("keys", if schema { "↑↓ move    ↩ open    ⌘↩ pin    ⌘⌫ hide    esc close" } else { "↑↓ move    ↩ open    esc close" }, l.faint)
+            app.gap(mut v, "fill")
+            if items.len() > PALETTE_ROWS { v.text("count", "${items.len()} found", l.faint) }
+        }
     }
 }
 
@@ -269,28 +338,22 @@ priv fn divider(mut v: ui.View<app.Act>, key: str, l: app.Look) {
 
 priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
-    // How far the bars above push everything down.
-    let line: f32 = if w.conn is .Connected && app.env_mark(w.profile.env).is_some() { 2.0 } else { 0.0 }
-    let under: f32 = if w.conn is .Connected { line } else { BANNER_H }
-    let banner = theme.TITLE_H + 1.0 + under
     let at: (f32, f32, f32, bool) = match w.menu {
-        .Connection => (theme.TRAFFIC_W, theme.TITLE_H - 2.0, 270.0, false)
-        .Schemas => (theme.SIDE_W - 34.0, banner + app.ABOVE_SCHEMAS + 28.0, 240.0, false)
-        .Tabs => (8.0, banner + theme.TABS_H, 280.0, true)
-        _ => (if w.show_record { app.RECORD_W + 8.0 } else { 8.0 }, banner + theme.TABS_H + theme.TOOLBAR_H - 2.0, 240.0, true)
+        .Connection => (theme.TRAFFIC_W, theme.TITLE_H + HANG, 280.0, false)
+        .Schemas => (theme.SIDE_W - 34.0, bars_end(w) + app.ABOVE_SCHEMAS + 29.0 + HANG, 240.0, false)
+        .Tabs => (beside_record(w), bars_end(w) + theme.TABS_H + HANG, 280.0, true)
+        _ => (beside_record(w), under_toolbar(w), 240.0, true)
     }
     let (left, top, width, right) = at
     let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
     v.stack("menu", ui.Box { h: .Fill, style: shade }) { mut v =>
         shortcuts(w, mut v)
-        v.rect("backdrop", ui.Box { h: .Fill })
-        v.on_click(.Menu { menu: .Closed })
-        v.decorative()
+        backdrop(mut v, .Menu { menu: .Closed })
         v.row("middle", ui.Box { h: .Hug, pad: ui.Insets { left: if right { 0.0 } else { left }, top, right: if right { left } else { 0.0 }, bottom: 0.0, specified: true }, justify: if right { .End } else { .Start } }) { mut v =>
             v.col("panel", ui.Box { w: .Fixed(width), h: .Hug, style: l.popup }) { mut v =>
                 match w.menu {
                     .Connection => {
-                        app.text_line(mut v, "who", "  ${w.profile.user}@${w.profile.host}:${w.profile.port}/${w.profile.dbname}", l.note)
+                        v.row("who", ui.Box { h: .Fixed(app.LINE_H), align: .Center, pad: ui.Insets.xy(9.5, 0.0) }) { mut v => v.text("t", "${w.profile.user}@${w.profile.host}:${w.profile.port}/${w.profile.dbname}", l.note) }
                         divider(mut v, "d1", l)
                         entry(mut v, "refresh", .RefreshCw, "Refresh", "⌘R", l, .Refresh)
                         entry(mut v, "copy_url", .Link2, "Copy connection URL", "", l, .CopyConnectionUrl)
@@ -320,10 +383,13 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                         }
                     }
                     _ => {
-                        entry(mut v, "duplicate", .Copy, "Duplicate row", "", l, .DuplicateRow)
-                        entry(mut v, "null", .Ban, "Set cell to NULL", "", l, .SetNull)
-                        entry(mut v, "delete", .Trash2, "Delete rows", "⌘⌫", l, .DeleteRows)
-                        divider(mut v, "d1", l)
+                        // Rows are not on screen while the structure is.
+                        if !(w.active < w.tabs.len() && w.tabs[w.active].table.show_structure) {
+                            entry(mut v, "duplicate", .Copy, "Duplicate row", "", l, .DuplicateRow)
+                            entry(mut v, "null", .Ban, "Set cell to NULL", "", l, .SetNull)
+                            entry(mut v, "delete", .Trash2, "Delete rows", "⌘⌫", l, .DeleteRows)
+                            divider(mut v, "d1", l)
+                        }
                         entry(mut v, "import", .Upload, "Import…", "", l, .ImportDialog)
                         entry(mut v, "export", .Download, "Export…", "", l, .ExportDialog)
                         entry(mut v, "ddl", .Copy, "Copy table DDL", "", l, .CopyDdl)
@@ -405,10 +471,19 @@ priv fn tab_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                 let alert = t.kind is .Query && (t.query.conflicted || t.query.unsaved)
                 let staged = t.kind is .Table && !t.table.staged.is_empty()
                 let running = t.kind is .Query && t.query.running
-                if alert { app.dot(mut v, "alert", theme.ACCENT, 7.0) }
-                else if running { theme.icon(mut v, "running", .RefreshCw, theme.WARNING, 12.0) }
-                else if staged { app.dot(mut v, "staged", theme.WARNING, 7.0) }
-                app.icon_button(mut v, "x", .X, "Close ${t.title}", theme.MUTED, if on { l.ghost } else { l.reveal }, .CloseTab { tab: t.id }, 20.0, 13.0)
+                let marked = alert || running || staged
+                // One slot: the mark at rest, the cross while the pointer is on the tab.
+                v.stack("close", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+                    if marked {
+                        let rests = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true })
+                        v.row("mark", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: rests }) { mut v =>
+                            if alert { app.dot(mut v, "alert", theme.ACCENT, 7.0) }
+                            else if running { theme.icon(mut v, "running", .RefreshCw, theme.WARNING, 12.0) }
+                            else { app.dot(mut v, "staged", theme.WARNING, 7.0) }
+                        }
+                    }
+                    app.icon_button(mut v, "x", .X, "Close ${t.title}", theme.MUTED, if on && !marked { l.ghost } else { l.reveal }, .CloseTab { tab: t.id }, 20.0, 13.0)
+                }
             }
             v.on_click(.SelectTab { index: n })
             v.describe_label(t.title)
@@ -444,7 +519,7 @@ priv fn pending_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
 priv fn log_panel(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let chosen = s.windows[i].log_origin.clone()
     app.rule_h(mut v, "log_rule", l)
-    v.col("log", ui.Box { h: .Fixed(theme.TOOLBAR_H + 8.0 * app.TEXT_H), style: l.side }) { mut v =>
+    v.col("log", ui.Box { h: .Fixed(theme.TOOLBAR_H + 8.0 * app.TEXT_H + 4.0), style: l.side }) { mut v =>
         app.bar(mut v, "filters", l.chrome) { mut v =>
             v.text("title", "STATEMENT LOG", l.section)
             for origin in ["", "user", "data", "edit", "catalog", "system"] {
@@ -455,21 +530,40 @@ priv fn log_panel(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             app.icon_button(mut v, "close", .X, "Close the log", theme.MUTED, l.ghost, .ToggleLog)
         }
         let shown: Vec<u64> = []
-        let k = s.log.len()
-        while k > 0 && shown.len() < 7 {
-            k -= 1
-            if chosen.is_empty() || s.log[k].origin == chosen { shown.push(k) }
-        }
-        let n = shown.len()
-        while n > 0 {
-            n -= 1
-            let e = s.log[shown[n]]
-            let outcome = if e.error.is_empty() { "${e.rows} rows" } else { e.error.clone() }
-            let sql = grid.display_text(e.sql, 120)
-            v.row("e${shown[n]}", ui.Box { h: .Fixed(app.TEXT_H), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                v.text_box("what", "${e.origin}  ${e.ms} ms  $outcome", .Fixed(200.0), .Hug, if e.error.is_empty() { l.note } else { l.bad })
-                v.text("sql", sql, l.code)
+        for k in 0..s.log.len() { if chosen.is_empty() || s.log[k].origin == chosen { shown.push(k) } }
+        // Kept from its newest line, so what arrives is seen unless it was scrolled back.
+        let most = if shown.len() > LOG_ROWS { (shown.len() - LOG_ROWS).to_f32() } else { 0.0 }
+        let place = app.Scroller { at: std.f32.max(most - s.windows[i].log_back, 0.0), grab: s.windows[i].log_grab }
+        let first = place.first(shown.len(), LOG_ROWS)
+        let tall = LOG_ROWS.to_f32() * app.TEXT_H
+        v.row("list", ui.Box { h: .Fixed(tall) }) { mut v =>
+            v.col("rows", ui.Box { h: .Fill, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                for n in first..std.num.min(shown.len(), first + LOG_ROWS) { log_row(mut v, "e${shown[n]}", s.log[shown[n]], l) }
+                if shown.is_empty() { v.row("none", ui.Box { h: .Fixed(app.TEXT_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", "Nothing yet", l.note) } }
             }
+            app.scroller_bar(mut v, "bar", place, shown.len(), LOG_ROWS, tall, theme.SIDEBAR)
+        }
+        let count = shown.len()
+        v.on_input({ move e => if place.input(e, count, LOG_ROWS, app.TEXT_H, tall) is .Some(to) { .Send(.LogScroll { back: most - to.at, grab: to.grab }) } else { .Pass } })
+    }
+}
+
+priv const LOG_ROWS: u64 = 8
+
+/// A statement of the log in columns; a click shows it whole.
+priv fn log_row(mut v: ui.View<app.Act>, key: str, e: dbcore.LogEntry, l: app.Look) {
+    let failed = !e.error.is_empty()
+    let outcome = if failed { "failed" } else { app.rows_of(e.rows) }
+    let said = "${e.origin}  ${app.took(e.ms)}  $outcome"
+    let right = v.style(ui.Style { color: .Some(theme.rgb(if failed { theme.ACCENT_TEXT } else { theme.MUTED })), font: theme.font(12.0), text_align: .Some(.Right), clip_children: true })
+    v.row(key, ui.Box { h: .Fixed(app.TEXT_H), gap: 10.0, align: .Center, style: l.item }) { mut v =>
+        v.text_box("origin", e.origin, .Fixed(54.0), .Hug, l.note)
+        v.text_box("ms", app.took(e.ms), .Fixed(58.0), .Hug, right)
+        v.text_box("outcome", outcome, .Fixed(76.0), .Hug, right)
+        v.row("sql", ui.Box { h: .Hug, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.text_box("t", if failed { "${grid.display_text(e.error, 160)}   ${grid.display_text(e.sql, 160)}" } else { grid.display_text(e.sql, 240) }, .Fill, .Fixed(app.TEXT_H), if failed { l.bad } else { l.code })
         }
     }
+    v.on_click(.ShowStatement { title: said.clone(), sql: if failed { "${e.sql}\n\n-- ${e.error.replace("\n", "\n-- ")}" } else { e.sql.clone() } })
+    v.describe_label(said)
 }

@@ -23,6 +23,9 @@ pub fn FilterOp.label(op: model.FilterOp) -> str {
     }
 }
 
+/// Whether the operator compares with something the user gives.
+pub fn FilterOp.takes_value(op: model.FilterOp) -> bool { !(op is .IsNull | .NotNull) }
+
 pub struct Filter {
     pub column: str
     pub op: model.FilterOp

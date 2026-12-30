@@ -24,3 +24,9 @@ Fixed all 14 findings, P1 first, with the probes turned into tests V1..V15. Stag
 column numbers and checked under a lock in the apply. Restores commit once, at the end, and change no byte. Paste goes by
 the clipboard's text alone. cmd-click picks rows. Found on the way: a page that failed because its key column was gone never
 read the table again; after an apply the grid had lost the keyboard; psql stops silently at a lone `;` after COPY data.
+
+## 2026-12-29 design polish
+Worked through the 15 items of `reviews/2026-12-29-antigravity-design.md`: centred connect form, wrapped and coloured SQL in
+Review, bars on their own ground, draggable split, Structure toolbar, sidebar footer, menus and palette that close on a press
+outside, Columns as a list under its button, record sidebar with types, NULL and row steps, a log that scrolls and opens.
+Elapsed time beside Stop. New: `app/viewer.blood`, `app/scroller.blood`, `testkit/polish_tests.blood`. Not followed: see DECISIONS 36, 37.

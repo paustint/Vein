@@ -89,3 +89,7 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - A headless render ends by closing its window; an app that asks "lose this work?" then never ends (`main` answers it when `VEIN_SHOW` is set).
 - The scene's `.Down`/`.Up` inputs carry no modifiers. Test cmd- or shift-click with `route_event_with` (`click_mods` in `grid_tests`), or send the grid its `.Pointer` message.
 - psql (16.16) stops reading, exit 0, at a lone `;` straight after COPY data. Nothing fed to it may count on being reached.
+- A click on a node that handles `.Down` takes the keyboard from a focused field. After a press on a list's own bar, `cmds.focus` the field again.
+- `v.text` with a hugging height can cut the underscore off 12 pt mono text at some offsets: give it a `text_box` of the row's height.
+- A `v.scroll` with `align: .Center` does not centre its child: wrap it in a row with `justify: .Center`.
+- An overlay rect with `blocks_input: false` and an `on_click`, declared before the page, is above the page and below popups declared later.

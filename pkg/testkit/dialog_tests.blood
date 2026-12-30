@@ -35,13 +35,23 @@ test "[SAFE-03] long dialog exposes and copies a destructive statement below and
         assert t.shows("2 statements") && t.shows("92 lines") && t.shows("first;statement")
         assert !t.shows("dialog_tail")
         scroll_text(mut t, 0.0, 100000.0)
-        assert !t.shows("first;statement") && t.shows("東京é") && !t.shows("dialog_tail")
-        // Accessibility text alone can include rows clipped below the viewport.
+        // The long line is broken to the width, so its end is there without going sideways.
+        assert !t.shows("first;statement") && t.shows("東京é") && t.shows("dialog_tail")
+        // Accessibility text alone can include rows clipped at the edges of the viewport.
         let pane = t.w.rect_of(viewer_id()) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
-        let last = t.w.rect_of(viewer_id().child("l91")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
-        assert last.h > 0.0 && last.y >= pane.y && last.y + last.h <= pane.y + pane.h
-        scroll_text(mut t, 100000.0, 0.0)
-        assert t.shows("drop table if exists pg_temp.dialog_tail;")
+        let pieces: u64 = 0
+        let ends: f32 = 0.0
+        for part in 1..60 {
+            let .Some(r) = t.w.rect_of(viewer_id().child("both").child("lines").child("l91-$part")) else { continue }
+            pieces += 1
+            assert r.y >= pane.y - 0.5 && r.y + r.h <= pane.y + pane.h + 0.5
+            for k in 0..80 {
+                let .Some(s) = t.w.rect_of(viewer_id().child("both").child("lines").child("l91-$part").child("s$k")) else { break }
+                assert s.x >= pane.x && s.x + s.w <= pane.x + pane.w
+                ends = s.x + s.w
+            }
+        }
+        assert pieces > 5 && ends > pane.x
         t.click(copy_id())
         assert t.clipboard == sql && t.shows("Run anyway")
         scroll_text(mut t, -100000.0, -100000.0)

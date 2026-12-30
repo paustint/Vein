@@ -17,7 +17,6 @@ priv fn fill_form(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs,
     t.fill(testkit.form("host"), testkit.HOST)
     t.fill(testkit.form("password"), testkit.PASSWORD)
     t.fill(testkit.form("dbname"), db)
-    t.fill(testkit.form("sslmode"), "disable")
 }
 
 /// Connects the way `dbx.main`'s loop does: while a connection is being set up it only looks at

@@ -8,6 +8,8 @@ pub const CELL_PAD: f32 = 8.0
 /// Room before the title of a key column, for its mark.
 pub const KEY_W: f32 = 18.0
 pub const MIN_COL_W: f32 = 48.0
+/// The least a column of text is given by itself: room to type a longer value.
+pub const MIN_TEXT_W: f32 = 110.0
 pub const MAX_AUTO_COL_W: f32 = 360.0
 pub const MAX_COL_W: f32 = 1200.0
 /// Half width of the header's resize handle.
@@ -314,16 +316,22 @@ pub fn State.width(s: grid.State, d: grid.Data, col: u64) -> f32 {
     }
     let most = char_count(d.columns[col], MAX_SAMPLE_CHARS) + 3
     let n = std.num.min(d.rows.len(), SAMPLE_ROWS)
+    let worded = false
     // Spread the sample over all rows, first and last included: ids grow down a page.
     for i in 0..n {
         let r = if n < 2 { 0 } else { i * (d.rows.len() - 1) / (n - 1) }
         let len: u64 = 4
         if col < d.rows[r].len() {
-            if d.rows[r][col] is .Some(t) { len = char_count(t, MAX_SAMPLE_CHARS) }
+            if d.rows[r][col] is .Some(t) {
+                len = char_count(t, MAX_SAMPLE_CHARS)
+                // One letter is a boolean or a flag, which needs no room to grow.
+                if len > 1 { worded = true }
+            }
         }
         if len > most { most = len }
     }
-    std.num.min(std.num.max(most.to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0 + 2.0 + (if d.is_key(col) { KEY_W } else { 0.0 }), MIN_COL_W), MAX_AUTO_COL_W)
+    let least = if worded && !d.is_numeric(col) { MIN_TEXT_W } else { MIN_COL_W }
+    std.num.min(std.num.max(most.to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0 + 2.0 + (if d.is_key(col) { KEY_W } else { 0.0 }), least), MAX_AUTO_COL_W)
 }
 
 /// Width of the row-number gutter.

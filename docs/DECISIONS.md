@@ -36,3 +36,6 @@
 | 32 | 2026-12-29 | Extends 25: xmin is part of a row's identity | A key can be reused | |
 | 33 | 2026-12-29 | Supersedes 26 in part: a paste reads the clipboard text only. Empty field = NULL (the default where the column takes no NULL), `""` = empty text; columns that hold only defaults are left out of a copied new row | Equal text must mean equal rows; `ui` has no clipboard change count | it gets one |
 | 34 | 2026-12-29 | An open cell draft is staged by any act not listed as harmless | A list of the harmful ones kept missing some | |
+| 35 | 2026-12-29 | Review and Confirm wrap SQL to the sheet and show it in the editor's colours; the text run and copied is untouched | A guard or a `drop` past the right edge was easy to miss | |
+| 36 | 2026-12-29 | Commit mode has an up-down mark, not ▾: a click changes it, no menu opens | A ▾ promises a list | there is a third mode |
+| 37 | 2026-12-29 | Columns hides with cmd-Return; the palette and the schema filter keep cmd-Backspace for hiding a schema | In a text field cmd-Backspace deletes to the line's start. In the other two it was in use already and is written at the palette's foot | |

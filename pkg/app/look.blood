@@ -12,6 +12,8 @@ pub struct Look {
     pub text: ui.StyleId
     pub soft: ui.StyleId
     pub note: ui.StyleId
+    /// Smaller and quieter still, such as a type beside a name.
+    pub faint: ui.StyleId
     pub label: ui.StyleId
     pub section: ui.StyleId
     pub title: ui.StyleId
@@ -24,6 +26,10 @@ pub struct Look {
     pub item: ui.StyleId
     pub dim: ui.StyleId
     pub on: ui.StyleId
+    /// A tool of a bar while what it opens is open; as wide as the ghost it was.
+    pub lit: ui.StyleId
+    /// A tool that is only a word, as heavy as those with an icon.
+    pub word: ui.StyleId
     /// Something pressed or picked that opens, such as a dropdown.
     pub pick: ui.StyleId
     pub outline: ui.StyleId
@@ -101,6 +107,7 @@ pub fn looks<Msg>(mut v: ui.View<Msg>) -> app.Look {
         text: v.style(lettering(theme.TEXT))
         soft: v.style(lettering(theme.SECONDARY))
         note: v.style(lettering(theme.MUTED, 12.0))
+        faint: v.style(lettering(theme.DISABLED, 11.0))
         label: v.style(lettering(theme.SECONDARY, 12.0, 1))
         section: v.style(lettering(theme.MUTED, 11.0, 2))
         title: v.style(lettering(theme.TEXT, 15.0, 2))
@@ -112,6 +119,8 @@ pub fn looks<Msg>(mut v: ui.View<Msg>) -> app.Look {
         item: v.style(control(theme.SECONDARY, theme.TEXT))
         dim: v.style(control(theme.MUTED, theme.TEXT))
         on: v.style(ui.Style { bg: ink(theme.SELECTION), hover_bg: ink(theme.SELECTION), pressed_bg: ink(theme.SELECTION), ..control(theme.TEXT, theme.TEXT) })
+        lit: v.style(ui.Style { bg: ink(theme.SELECTION), hover_bg: ink(theme.SELECTION), pressed_bg: ink(theme.SELECTION), ..control(theme.TEXT, theme.TEXT, 6.0) })
+        word: v.style(ui.Style { font: theme.font(13.0, 1), ..control(theme.SECONDARY, theme.TEXT, 8.0) })
         pick: v.style(ui.Style { bg: ink(theme.FIELD), hover_bg: ink(theme.RAISED), border: ink(theme.SEPARATOR), hover_border: ink(theme.HEADER_RULE), border_w: 1.0, ..control(theme.TEXT, theme.TEXT, 10.0) })
         outline: v.style(filled(theme.RAISED, theme.HOVER, theme.SELECTION, theme.SEPARATOR, theme.TEXT))
         primary: v.style(filled(theme.ACCENT, theme.ACCENT_HOVER, theme.ACCENT_PRESSED, theme.ACCENT, 0xffffff))
@@ -254,17 +263,22 @@ pub fn labelled_field(mut v: ui.View<app.Act>, key: str, label: str, hint: str, 
     }
 }
 
-/// A tick box and what it turns on.
-pub fn check(mut v: ui.View<app.Act>, key: str, label: str, on: bool, l: app.Look, move act: app.Act) {
+/// The box of a tick box.
+pub fn tick(mut v: ui.View<app.Act>, key: str, on: bool) {
     let box_style = v.style(ui.Style {
         radius: 4.0, border_w: 1.0
         bg: .Some(theme.rgb(if on { theme.ACCENT } else { theme.FIELD }))
         border: .Some(theme.rgb(if on { theme.ACCENT } else { theme.HEADER_RULE }))
     })
+    v.row(key, ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: box_style }) { mut v =>
+        if on { theme.icon(mut v, "tick", .Check, 0xffffff, 12.0) }
+    }
+}
+
+/// A tick box and what it turns on.
+pub fn check(mut v: ui.View<app.Act>, key: str, label: str, on: bool, l: app.Look, move act: app.Act) {
     v.row(key, ui.Box { w: .Hug, h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center, style: l.flush }) { mut v =>
-        v.row("box", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: box_style }) { mut v =>
-            if on { theme.icon(mut v, "tick", .Check, 0xffffff, 12.0) }
-        }
+        app.tick(mut v, "box", on)
         v.text("text", label, l.soft)
         v.decorative()
     }

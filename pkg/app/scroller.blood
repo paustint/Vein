@@ -1,0 +1,57 @@
+/// Lists that are longer than their place: where they are, and what the wheel and the
+/// bar at their right do to that. Drawn with `grid.vertical_bar`.
+namespace app
+
+/// `at` is the first row shown, with the fraction the wheel has got to; `grab` is
+/// where the thumb is held while it is being dragged.
+@derive(Copy, Eq)
+pub struct Scroller {
+    pub at: f32 = 0.0
+    pub grab: Option<f32> = .None
+}
+
+/// The first row to show of `count`, `view` of which fit.
+pub fn Scroller.first(s: app.Scroller, count: u64, view: u64) -> u64 {
+    std.num.min(std.f32.max(s.at, 0.0).to_u64(), if count > view { count - view } else { 0 })
+}
+
+/// The same place moved as little as it takes to show row `row`.
+pub fn Scroller.showing(s: app.Scroller, row: u64, view: u64) -> app.Scroller {
+    let top = std.f32.max(s.at, 0.0).to_u64()
+    if row < top { return app.Scroller { at: row.to_f32() } }
+    if row >= top + view { return app.Scroller { at: (row + 1 - view).to_f32() } }
+    app.Scroller { at: s.at }
+}
+
+/// Where an event over the list takes it, or `.None` when the list has no use for it.
+/// The bar is the last `grid.BAR_W` points of the event's rect, `track` tall.
+pub fn Scroller.input(s: app.Scroller, e: ui.InputEvent, count: u64, view: u64, row_h: f32, track: f32) -> Option<app.Scroller> {
+    let most = if count > view { (count - view).to_f32() } else { 0.0 }
+    let at = std.f32.min(std.f32.max(s.at, 0.0), most)
+    match e.kind {
+        .Wheel { dy, .. } => {
+            if dy == 0.0 { return .None }
+            .Some(app.Scroller { at: std.f32.min(std.f32.max(at + dy / row_h, 0.0), most), grab: s.grab })
+        }
+        .Down { button, .. } => {
+            if !(button == .Left) || most == 0.0 || e.x < e.rect.w - grid.BAR_W { return .None }
+            let (start, len) = grid.thumb(count.to_f32(), view.to_f32(), at, track)
+            // Beside the thumb, its middle comes to the pointer.
+            let hold = if e.y < start || e.y > start + len { len / 2.0 } else { e.y - start }
+            .Some(app.Scroller { at: grid.thumb_pos(count.to_f32(), view.to_f32(), e.y - hold, track), grab: .Some(hold) })
+        }
+        .Move => {
+            let .Some(hold) = s.grab else { return .None }
+            .Some(app.Scroller { at: grid.thumb_pos(count.to_f32(), view.to_f32(), e.y - hold, track), grab: s.grab })
+        }
+        .Up { .. } | .Cancel => if s.grab.is_some() { .Some(app.Scroller { at, grab: .None }) } else { .None }
+        _ => .None
+    }
+}
+
+/// The bar of a list, when there is more of it than fits.
+pub fn scroller_bar(mut v: ui.View<app.Act>, key: str, s: app.Scroller, count: u64, view: u64, track: f32, ground: u32) {
+    if count <= view { return }
+    let (start, len) = grid.thumb(count.to_f32(), view.to_f32(), s.at, track)
+    grid.vertical_bar(mut v, key, 0.0, start, len, ground)
+}

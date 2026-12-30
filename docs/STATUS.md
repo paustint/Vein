@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-29
 
-## Works (`scripts/check.sh`: 373 tests, trace ok)
+## Works (`scripts/check.sh`: 383 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, completion, EXPLAIN, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -29,10 +29,11 @@ Later review rounds are in the same file and in `reviews/`; the second Codex rev
 - A row changed since it was selected, by an apply too, is no longer selected after the reload.
 - Restore does not bring back window position (size, filters, sort and WHERE do come back).
 - A connection's startup SQL is saved as typed, including any password in it.
+- The editor has no horizontal scrollbar.
 - WHERE history written before the password filter existed is not scrubbed.
 
 ## Next
-1. See the redesign on the Mac: traffic lights against the title bar, SF Pro in the measured widths, scroll direction.
+1. See the redesign and its polish (`reviews/2026-12-29-antigravity-design.md`, all 15 items) on the Mac: traffic lights against the title bar, SF Pro in the measured widths, scroll direction.
 2. Whatever daily use turns up.
 
 ## Waiting on the user

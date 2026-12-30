@@ -2,15 +2,13 @@
 namespace app
 
 priv const LIST_ROWS: u64 = 16
-/// Room around the text of a long one.
-priv const WELL_X: f32 = 12.0
-priv const WELL_Y: f32 = 8.0
 
 /// How wide a dialog's sheet is.
 pub fn dialog_width(d: app.Dialog) -> f32 {
     match d {
-        .Confirm { .. } | .DiscardTab { .. } | .Leave { .. } | .DeleteFile { .. } | .ForgetConnection { .. } | .FileName { .. } | .FolderName { .. } | .CopyAs { .. } => 460.0
-        .Columns { .. } => 420.0
+        .Confirm { .. } => 620.0
+        .DiscardTab { .. } | .Leave { .. } | .DeleteFile { .. } | .ForgetConnection { .. } | .FileName { .. } | .FolderName { .. } | .CopyAs { .. } => 460.0
+        .Columns { .. } => 280.0
         .Export { .. } => 540.0
         _ => 720.0
     }
@@ -31,11 +29,12 @@ pub fn dialog_actions(mut v: ui.View<app.Act>, body: |mut ui.View<app.Act>| -> (
 
 pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
+    let wide = app.dialog_width(w.dialog)
     match w.dialog {
         .Closed => {}
         .Review { preview, scroll, .. } => {
             dialog_head(mut v, "Review changes", "These statements run in one transaction. If any fails, none is kept.", l)
-            viewer(mut v, preview, scroll, l, true)
+            viewer(mut v, preview, scroll, l, wide, true)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Back", l.outline, .CloseDialog)
                 app.button(mut v, "apply", "Apply changes  ⌘S", l.primary, .ApplyChanges)
@@ -43,7 +42,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         }
         .Confirm { sql, reason, scroll, .. } => {
             dialog_head(mut v, "Run this statement?", reason, l)
-            viewer(mut v, sql, scroll, l, true)
+            viewer(mut v, sql, scroll, l, wide, true)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
                 app.button(mut v, "confirm", "Run anyway", l.danger, .ConfirmRun)
@@ -66,9 +65,9 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
             app.dialog_actions(mut v) { mut v => app.button(mut v, "close", "Cancel", l.outline, .CloseDialog) }
         }
-        .Value { title, text, scroll } => {
+        .Value { title, text, sql, scroll } => {
             dialog_head(mut v, title, "", l)
-            viewer(mut v, text, scroll, l)
+            viewer(mut v, text, scroll, l, wide, sql)
             app.dialog_actions(mut v) { mut v => app.button(mut v, "close", "Close", l.outline, .CloseDialog) }
         }
         .Import { path, error, .. } => app.import_dialog(w, path, error, l, mut v)
@@ -132,12 +131,11 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         }
         .Columns { tab, find, cursor } => {
             let .Some(t) = w.find_tab(tab) else { return }
-            dialog_head(mut v, "Columns", "Click to show or hide. ↩ jumps to a column, ⌘⌫ shows or hides it.", l)
             v.field("find", "Find a column", find, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.ColumnsText { text: x } })
             v.on_key(.Up, ui.Mods {}, app.Act.ColumnsMove { delta: -1 })
             v.on_key(.Down, ui.Mods {}, app.Act.ColumnsMove { delta: 1 })
             v.on_key(.Enter, ui.Mods {}, app.Act.ColumnsAccept)
-            v.on_key(.Backspace, ui.Mods { cmd: true }, app.Act.ColumnsToggleCursor)
+            v.on_key(.Enter, ui.Mods { cmd: true }, app.Act.ColumnsToggleCursor)
             v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
             let found = app.found_columns(w.tabs[t], find)
             let names = w.tabs[t].data_columns()
@@ -147,17 +145,20 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     let c = found[n]
                     let hidden = w.tabs[t].column_hidden(c)
                     v.row("col$c", ui.Box { h: .Fixed(app.LINE_H), gap: 9.0, align: .Center, style: if n == cursor { l.on } else { l.item } }) { mut v =>
-                        theme.icon(mut v, "mark", if hidden { .EyeOff } else { .Check }, if hidden { theme.DISABLED } else { theme.ACCENT_TEXT }, 14.0)
+                        app.tick(mut v, "mark", !hidden)
                         v.row("name", ui.Box { h: .Hug }) { mut v => v.text("t", names[c], if hidden { l.note } else { l.text }) }
                     }
                     v.on_click(.ColumnsToggle { col: c })
                     v.describe_label(names[c])
                     v.describe(if hidden { ui.SELECTABLE } else { ui.SELECTED | ui.SELECTABLE }, "")
                 }
+                if found.is_empty() { app.text_line(mut v, "none", "No column matches", l.note) }
             }
-            app.dialog_actions(mut v) { mut v =>
-                app.button(mut v, "all", "Show all", l.outline, .ShowAllColumns)
-                app.button(mut v, "close", "Done", l.primary, .CloseDialog)
+            app.rule_h(mut v, "rule", l)
+            v.row("actions", ui.Box { h: .Fixed(24.0), gap: 6.0, align: .Center }) { mut v =>
+                v.text("keys", "↩ go to   ⌘↩ show or hide", l.faint)
+                app.gap(mut v, "fill")
+                v.button_box("all", "Show all", .Hug, .Fixed(22.0), l.word, .ShowAllColumns)
             }
         }
         .History { tab, cursor } => {
@@ -257,139 +258,5 @@ priv fn dump_dialog(w: app.Win, d: app.Dump, scroll: app.DialogScroll, l: app.Lo
             e += 1
         }
     }
-    if !d.output.is_empty() { viewer(mut v, d.output, scroll, l, false, 540.0 + e.to_f32() * app.TEXT_H) }
-}
-
-/// Offsets belong to the displayed snapshot. Opening another dialog (including
-/// a changed review or a new tool result) starts at the first line and column.
-@derive(Copy)
-pub struct DialogScroll {
-    pub x: f32 = 0.0
-    pub y: f32 = 0.0
-}
-
-pub fn scroll_dialog(mut dialog: app.Dialog, scroll: app.DialogScroll) {
-    let old = std.mem.replace(mut dialog, .Closed)
-    dialog = match move old {
-        .Review { tab, preview, .. } => app.Dialog.Review { tab, preview, scroll }
-        .Confirm { tab, sql, at, reason, .. } => app.Dialog.Confirm { tab, sql, at, reason, scroll }
-        .Value { title, text, .. } => app.Dialog.Value { title, text, scroll }
-        .Dump { dump, .. } => app.Dialog.Dump { dump, scroll }
-        other => move other
-    }
-}
-
-pub fn copy_dialog(mut x: app.Ctx, dialog: app.Dialog) {
-    let text = match dialog {
-        .Review { preview, .. } => preview.clone()
-        .Confirm { sql, .. } => sql.clone()
-        .Value { text, .. } => text.clone()
-        .Dump { dump, .. } => dump.output.clone()
-        _ => return
-    }
-    app.copy_out(mut x, text)
-}
-
-/// Cut only at grapheme boundaries. A wide character straddling the left edge
-/// stays visible until it has scrolled completely out of view.
-priv fn visible_text(line: str, left: u64, cols: u64) -> str {
-    let start: u64 = 0
-    let end = line.len()
-    if left > 0 || end > cols {
-        if std.text.is_ascii(line) && std.text.str_width(line) == line.len() {
-            start = std.num.min(left, line.len())
-            end = std.num.min(left + cols, line.len())
-        } else {
-            end = 0
-            let col: u64 = 0
-            while end < line.len() && col < left + cols {
-                let next = std.text.next_grapheme(line, end)
-                col += std.text.grapheme_width(line[end..next])
-                end = next
-                if col <= left { start = end }
-            }
-        }
-    }
-    let out: str = line[start..end].clone()
-    out
-}
-
-priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: app.Look, sql: bool = false, taken: f32 = 340.0) {
-    let font = theme.mono(12.0)
-    let measured = v.measure_text("0000000000", font) / 10.0
-    let advance = if measured > 1.0 { measured } else { 7.8 }
-    let style = v.style(ui.Style { font, color: .Some(theme.rgb(theme.TEXT)), skip_text_measure: true })
-    let well = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), radius: theme.RADIUS, border_w: 1.0, border: .Some(theme.rgb(theme.SEPARATOR)), pad: ui.Insets.xy(WELL_X, WELL_Y), clip_children: true })
-    // Only the display expands tabs. Copy and execution use the original bytes.
-    let display = text.replace("\t", "    ")
-    if display.contains("\r") { display = display.replace("\r\n", "\n").replace("\r", "\n") }
-    let rows = std.text.lines_views(display)
-    let count = rows.len()
-    let width: u64 = 0
-    for row in rows { width = std.num.max(width, std.text.str_width(row)) }
-    let top = scroll.y.to_u64()
-    let left = scroll.x.to_u64()
-    let summary = ""
-    if sql {
-        let n = sqltext.split_statements(text).len()
-        summary = if n == 1 { "1 statement  ·  " } else { "$n statements  ·  " }
-    }
-    summary.push(if count == 1 { "1 line" } else { "$count lines" })
-    summary.push(if width == 1 { "  ·  1 column" } else { "  ·  $width columns" })
-    if top > 0 || left > 0 { summary.push("  ·  Line ${top + 1}, column ${left + 1}") }
-    v.row("info", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center }) { mut v =>
-        v.text("summary", summary, l.note)
-        app.gap(mut v, "fill")
-        app.button(mut v, "copy", "Copy", l.ghost, .CopyDialog)
-    }
-
-    // As tall as the text while the window has room for it. What is under the sheet's
-    // other lines, `taken`, is set aside, so its buttons are never pushed out.
-    let win = v.vp()
-    let room = std.num.max(((win.h - taken) / app.TEXT_H).to_u64(), 5)
-    let shown = std.num.min(std.num.max(count, 2), room)
-    let last = std.num.min(count, top + shown + 1)
-    let cols = (win.w / advance).to_u64() + 1
-    v.col("text", ui.Box { h: .Fixed(shown.to_f32() * app.TEXT_H + WELL_Y * 2.0), style: well }) { mut v =>
-        for n in top..last {
-            v.text_box("l$n", visible_text(rows[n], left, cols), .Fill, .Fixed(app.TEXT_H), style)
-        }
-    }
-    let mask = ui.InputMask.of(.Down).with(.Wheel).with(.Key)
-    v.on_input_masked(mask, { move e => viewer_input(e, scroll, width, count, advance) })
-}
-
-priv fn viewer_input(e: ui.InputEvent, scroll: app.DialogScroll, width: u64, count: u64, advance: f32) -> ui.Reply<app.Act> {
-    let page = std.num.max(((e.rect.h - WELL_Y * 2.0 + 0.5) / app.TEXT_H).to_u64(), 1)
-    // Leave room for a wide glyph crossing the left edge and font rounding.
-    let across = std.num.max(((e.rect.w - WELL_X * 2.0) / advance).to_u64(), 3) - 2
-    let right = (width - std.num.min(width, across)).to_f32()
-    let bottom = (count - std.num.min(count, page)).to_f32()
-    let x = scroll.x
-    let y = scroll.y
-    match e.kind {
-        .Down { button: .Left, .. } => return .Take
-        .Wheel { dx, dy, .. } => {
-            if e.mods.shift && dx == 0.0 { x += dy / advance }
-            else {
-                x += dx / advance
-                y += dy / app.TEXT_H
-            }
-        }
-        .Key { key, .. } => match key {
-            .Up => y -= 1.0
-            .Down => y += 1.0
-            .PageUp => y -= page.to_f32()
-            .PageDown => y += page.to_f32()
-            .Left => x -= 1.0
-            .Right => x += 1.0
-            .Home => x = 0.0
-            .End => x = right
-            .Char { ch: 'c' } if e.mods.cmd => return .Send(.CopyDialog)
-            _ => return .Pass
-        }
-        _ => return .Pass
-    }
-    let next = app.DialogScroll { x: std.num.clamp(x, 0.0, right), y: std.num.clamp(y, 0.0, bottom) }
-    .Send(.ScrollDialog { scroll: next })
+    if !d.output.is_empty() { viewer(mut v, d.output, scroll, l, app.dialog_width(w.dialog), false, 540.0 + e.to_f32() * app.TEXT_H) }
 }

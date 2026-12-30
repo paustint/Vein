@@ -148,7 +148,7 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
         let watched = h.driver.watched()
         let timed = h.driver.needs_timer() || h.busy()
         let aging = false
-        for w in s.windows { if w.in_transaction() { aging = true } }
+        for w in s.windows { if w.timing() { aging = true } }
         let more = r.next(mut s, { s, mut sh => {
             for w in s.windows {
                 let id = w.id
@@ -224,7 +224,7 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
         h.tick(mut msgs)
         for w in s.windows {
             // Only a change of the shown second needs a redraw.
-            if w.in_transaction() && now_ms() / 1000 != w.now / 1000 { msgs.push(app.Msg { win: w.id, act: .Clock { ms: now_ms() } }) }
+            if w.timing() && now_ms() / 1000 != w.now / 1000 { msgs.push(app.Msg { win: w.id, act: .Clock { ms: now_ms() } }) }
         }
         if msgs.is_empty() && s.ctx.outbox.is_empty() { break }
         for m in move msgs { deliver(mut s, mut r, move m) }
@@ -334,6 +334,17 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
     if what == "filter" { apply(mut s, .FocusFilter) }
     if what == "structure" { apply(mut s, .ShowStructure { on: true }) }
     if what == "record" { apply(mut s, .ToggleRecord) }
+    if what == "running" {
+        // As it looks 72 seconds into a statement.
+        s.windows[0].tabs[s.windows[0].active].query.running = true
+        s.windows[0].tabs[s.windows[0].active].query.since = now_ms() - 72_000
+        return
+    }
+    if what == "ssl" {
+        apply(mut s, .Disconnect)
+        apply(mut s, .EditConnection { open: true })
+        apply(mut s, .FormMenu { menu: .Ssl })
+    }
     if what == "log" { apply(mut s, .ToggleLog) }
     settle(mut h, mut s)
 }

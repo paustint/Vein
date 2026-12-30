@@ -83,11 +83,14 @@ priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
     (move out, at)
 }
 
-/// The switch and the search field, above the schemas' own header.
-pub const ABOVE_SCHEMAS: f32 = 82.0
-/// What is above and below the list, until a pointer event tells its real height.
-priv const SCHEMAS_H: f32 = 32.0
-priv const ABOVE_LIST: f32 = theme.TITLE_H + ABOVE_SCHEMAS + 36.0
+priv const FIND_H: f32 = 44.0
+/// The switch with its rule, level with the tabs beside it, and the search field:
+/// what is above the schemas' own header.
+pub const ABOVE_SCHEMAS: f32 = theme.TABS_H + 1.0 + FIND_H
+priv const SCHEMAS_H: f32 = 34.0
+/// What is above and below the list, until a pointer event tells its real height:
+/// the title and its rule, and at the foot the state of the connection and its rule.
+priv const ABOVE_LIST: f32 = theme.TITLE_H + 1.0 + ABOVE_SCHEMAS + SCHEMAS_H + 1.0 + theme.STATUS_H + 2.0
 
 priv fn list_height(w: app.Win, window_h: f32) -> f32 {
     if w.sidebar.view_h > 0.0 { return w.sidebar.view_h }
@@ -263,22 +266,23 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
     let queries = w.sidebar.queries
     v.col("side", ui.Box { w: .Fixed(theme.SIDE_W), h: .Fill, style: l.side }) { mut v =>
-        let track = v.style(ui.Style { bg: .Some(theme.rgb(theme.FIELD)), radius: 7.0, pad: ui.Insets.all(2.0) })
-        v.col("switch", ui.Box { h: .Fixed(44.0), pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
-            v.row("mode", ui.Box { h: .Fixed(28.0), gap: 2.0, style: track }) { mut v =>
+
+        v.col("switch", ui.Box { h: .Fixed(theme.TABS_H), pad: ui.Insets.xy(10.0, 4.0), style: l.chrome }) { mut v =>
+            app.segments(mut v, "mode", .Fill) { mut v =>
                 segment(mut v, "database", "Database", !queries, .SidebarMode { queries: false })
                 segment(mut v, "queries", "Queries", queries, .SidebarMode { queries: true })
             }
         }
+        app.rule_h(mut v, "switch_rule", l)
         if queries {
-            v.row("library", ui.Box { h: .Fixed(38.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.row("library", ui.Box { h: .Fixed(FIND_H), gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 app.labelled(mut v, "title", .Plus, "New query", theme.SECONDARY, l.ghost, .NewQueryTab)
                 app.gap(mut v, "fill")
                 app.icon_button(mut v, "open", .FolderOpen, "Open a .sql file", theme.MUTED, l.ghost, .OpenFileDialog)
                 app.icon_button(mut v, "folder", .FolderPlus, "New folder", theme.MUTED, l.ghost, .NewFolderDialog)
             }
         } else {
-            v.col("find", ui.Box { h: .Fixed(38.0), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.col("find", ui.Box { h: .Fixed(FIND_H), pad: ui.Insets { left: 10.0, top: 9.0, right: 10.0, bottom: 5.0, specified: true } }) { mut v =>
                 v.field("search", "Search tables", w.sidebar.search, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move t => app.Act.SearchText { text: t } })
                 v.on_key(.PageUp, ui.Mods {}, app.Act.PageSidebar { pages: -1 })
                 v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
@@ -286,7 +290,7 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
             v.row("schemas", ui.Box { h: .Fixed(SCHEMAS_H), gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
                 v.text("title", if w.sidebar.stale { "CACHED" } else { "SCHEMAS" }, l.section)
-                let slim = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 5.0, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(theme.rgb(theme.SEPARATOR)), pressed_border: .Some(theme.rgb(theme.ACCENT)), bg: .Some(ui.Color.clear()), hover_bg: .Some(theme.rgb(theme.FIELD)), pressed_bg: .Some(theme.rgb(theme.FIELD)), caret_ink: .Some(theme.rgb(theme.ACCENT_TEXT)), font: theme.font(12.0), clip_children: true })
+                let slim = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 5.0, border_w: 1.0, border: .Some(theme.rgb(theme.SEPARATOR)), hover_border: .Some(theme.rgb(theme.HEADER_RULE)), pressed_border: .Some(theme.rgb(theme.ACCENT)), bg: .Some(theme.rgb(theme.FIELD)), hover_bg: .Some(theme.rgb(theme.FIELD)), pressed_bg: .Some(theme.rgb(theme.FIELD)), caret_ink: .Some(theme.rgb(theme.ACCENT_TEXT)), font: theme.font(12.0), clip_children: true })
                 v.field("filter", "Filter schemas", w.sidebar.filter, ui.FieldSpec { h: .Fixed(24.0), style: slim }, { move t => app.Act.FilterSchemas { text: t } })
                 v.on_key(.Up, ui.Mods {}, app.Act.SchemaCursor { delta: -1 })
                 v.on_key(.Down, ui.Mods {}, app.Act.SchemaCursor { delta: 1 })
@@ -314,11 +318,32 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
             if count > whole_rows(view_h) {
                 let (start, len) = grid.thumb(count.to_f64().to_f32(), whole_rows(view_h).to_f64().to_f32(), top.to_f64().to_f32(), view_h)
-                grid.vertical_bar(mut v, "bar", 0.0, start, len)
+                grid.vertical_bar(mut v, "bar", 0.0, start, len, theme.SIDEBAR)
             }
         }
         v.on_input({ move e => side_input(e, drag) })
+        app.rule_h(mut v, "foot_rule", l)
+        foot(w, l, mut v)
     }
+}
+
+/// Whether the window has its connection, and as whom, beside the status bar.
+priv fn foot(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    v.row("foot", ui.Box { h: .Fixed(theme.STATUS_H), gap: 8.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let (text, color) = match w.conn {
+            .Connected => ("Connected as ${w.profile.user}", theme.SUCCESS)
+            .Connecting => ("Connecting…", theme.WARNING)
+            _ => ("Not connected", theme.ACCENT)
+        }
+        app.dot(mut v, "dot", color, 7.0)
+        name(mut v, "state", text, l.note)
+    }
+}
+
+/// The track of a two-way switch.
+pub fn segments(mut v: ui.View<app.Act>, key: str, w: ui.Sizing = .Hug, body: |mut ui.View<app.Act>| -> ()) {
+    let track = v.style(ui.Style { bg: .Some(theme.rgb(theme.FIELD)), radius: 7.0, pad: ui.Insets.all(2.0) })
+    v.row(key, ui.Box { w, h: .Fixed(28.0), gap: 2.0, style: track }, body)
 }
 
 /// One half of a two-way switch.

@@ -3,6 +3,10 @@ namespace app
 /// Rows kept from each result of a user query (SQL-07). The SQL itself is never rewritten.
 pub const QUERY_ROW_CAP: u64 = 1000
 pub const LOG_KEEP: u64 = 500
+/// How much of the window the SQL editor has over its results: at first, least and most.
+pub const SPLIT: f32 = 0.38
+pub const SPLIT_LEAST: f32 = 0.18
+pub const SPLIT_MOST: f32 = 0.75
 
 @derive(Copy, Eq)
 pub enum ConnState { Disconnected, Connecting, Connected, Failed }
@@ -150,6 +154,13 @@ pub struct QueryTab {
     pub shown: u64 = 0
     pub data: grid.Data = grid.Data {}
     pub running: bool = false
+    /// When the statement now running was sent, in ms; 0 until the clock is read.
+    pub since: u64 = 0
+    /// The part of the window's height the editor has over its results, and where its
+    /// edge is held while it is being dragged.
+    pub split: f32 = app.SPLIT
+    pub bar_grab: Option<f32> = .None
+    pub split_grab: Option<f32> = .None
     pub job: u64 = 0
     /// The text's revision when it was sent: an error's place holds for that text only.
     pub ran_rev: u64 = 0
@@ -215,7 +226,7 @@ pub enum Dialog {
     /// Ask before running something destructive (SAFE-03).
     Confirm { tab: u64, sql: str, at: u64, reason: str, scroll: app.DialogScroll = app.DialogScroll {} }
     CopyAs { tab: u64, selection: grid.Selection }
-    Value { title: str, text: str, scroll: app.DialogScroll = app.DialogScroll {} }
+    Value { title: str, text: str, sql: bool = false, scroll: app.DialogScroll = app.DialogScroll {} }
     Import { tab: u64, path: str, error: str }
     /// `replace`: the file exists and pressing export again overwrites it.
     Export { tab: u64, path: str, replace: bool = false }
@@ -297,6 +308,9 @@ pub struct Win {
     pub width: f32 = 1280.0
     pub height: f32 = 820.0
     pub show_log: bool = false
+    /// How far the log is scrolled back from its newest line, in lines.
+    pub log_back: f32 = 0.0
+    pub log_grab: Option<f32> = .None
     /// Origin shown in the log panel; empty for all (LOG-02).
     pub log_origin: str = ""
     pub status: str = ""
@@ -576,6 +590,21 @@ pub enum Act {
     ShowAllColumns
     FollowKey
     ToggleRecord
+    /// The record sidebar's arrows: `delta` rows down.
+    RecordRow { delta: i64 }
+    /// NULL for a field of the record sidebar.
+    RecordNull { row: u64, col: u64, page: u64 }
+    /// The bar beside an editor: its first line, and where the thumb is held.
+    EditorBar { tab: u64, top: u64, grab: Option<f32> }
+    /// The log scrolled to `back` lines before its newest, its bar held at `grab`.
+    LogScroll { back: f32, grab: Option<f32> }
+    /// One statement of the log in full.
+    ShowStatement { title: str, sql: str }
+    PaletteScroll { to: app.Scroller }
+    /// The edge between the editor and its results, dragged to `y` in a window `h` tall.
+    SplitDrag { phase: grid.Phase, y: f32, h: f32 }
+    /// The same from the keyboard: more for the editor, or less. 0 puts it back.
+    SplitBy { delta: f32 }
     /// `page` is the load the row was drawn from.
     RecordField { row: u64, col: u64, page: u64, text: str }
     CopyDdl
@@ -808,7 +837,24 @@ pub fn Win.in_transaction(w: app.Win) -> bool { w.tx is .InTransaction || w.tx i
 /// How long the open transaction has been open (EDIT-07).
 pub fn Win.tx_age(w: app.Win) -> str {
     if !w.in_transaction() || w.tx_since == 0 || w.now < w.tx_since { return "" }
-    let secs = (w.now - w.tx_since) / 1000
+    app.lasted((w.now - w.tx_since) / 1000)
+}
+
+/// Something is on screen that counts the seconds.
+pub fn Win.timing(w: app.Win) -> bool {
+    if w.in_transaction() { return true }
+    for t in w.tabs { if t.kind is .Query && t.query.running { return true } }
+    false
+}
+
+/// How long the tab's statement has been running, once that is a second (SQL-06).
+pub fn Win.run_age(w: app.Win, q: app.QueryTab) -> str {
+    if !q.running || q.since == 0 || w.now < q.since + 1000 { return "" }
+    app.lasted((w.now - q.since) / 1000)
+}
+
+/// `secs` seconds, in the two largest units that say it.
+pub fn lasted(secs: u64) -> str {
     if secs < 60 { return "${secs}s" }
     let m = secs / 60
     let r = secs - m * 60

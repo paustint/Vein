@@ -25,20 +25,31 @@ pub fn thumb_pos(total: f32, view: f32, start: f32, track: f32) -> f32 {
     (total - view) * std.f32.min(std.f32.max(start / (track - len), 0.0), 1.0)
 }
 
-/// A vertical bar, `lead` points of empty track above the part that scrolls.
-pub fn vertical_bar<Msg>(mut v: ui.View<Msg>, key: str, lead: f32, start: f32, len: f32) {
-    let track = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), clip_children: true })
-    let knob = v.style(ui.Style { bg: .Some(theme.rgb(theme.HEADER_RULE)), radius: 5.0, border_w: 2.0, border: .Some(theme.rgb(theme.CANVAS)), hover_bg: .Some(theme.rgb(theme.DISABLED)), hover_border: .Some(theme.rgb(theme.CANVAS)) })
+/// The thumb, with a border of the track's own colour so that it looks slimmer than it is.
+priv fn knob_style<Msg>(mut v: ui.View<Msg>, track: u32) -> ui.StyleId {
+    let edge = theme.rgb(track)
+    v.style(ui.Style { bg: .Some(theme.rgb(theme.HEADER_RULE)), radius: 5.0, border_w: 2.0, border: .Some(edge), hover_bg: .Some(theme.rgb(theme.DISABLED)), hover_border: .Some(edge) })
+}
+
+/// A vertical bar on `ground`, the colour of what it scrolls. The header of a grid goes
+/// on over the first `lead` points of it.
+pub fn vertical_bar<Msg>(mut v: ui.View<Msg>, key: str, lead: f32, start: f32, len: f32, ground: u32 = theme.CANVAS) {
+    let track = v.style(ui.Style { bg: .Some(theme.rgb(ground)), clip_children: true })
+    let knob = knob_style(mut v, ground)
     v.col(key, ui.Box { w: .Fixed(BAR_W), h: .Fill, style: track }) { mut v =>
+        if lead > 0.0 {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, BAR_W, lead), fill: theme.rgb(theme.RAISED) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, lead - 1.0, BAR_W, 1.0), fill: theme.rgb(theme.HEADER_RULE) })
+        }
         v.spacer("lead", .Fixed(BAR_W), .Fixed(lead + start))
         v.col("thumb", ui.Box { w: .Fill, h: .Fixed(len), style: knob }) { mut v => }
     }
 }
 
 /// The same, lying down.
-pub fn horizontal_bar<Msg>(mut v: ui.View<Msg>, key: str, start: f32, len: f32) {
-    let track = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), clip_children: true })
-    let knob = v.style(ui.Style { bg: .Some(theme.rgb(theme.HEADER_RULE)), radius: 5.0, border_w: 2.0, border: .Some(theme.rgb(theme.CANVAS)), hover_bg: .Some(theme.rgb(theme.DISABLED)), hover_border: .Some(theme.rgb(theme.CANVAS)) })
+pub fn horizontal_bar<Msg>(mut v: ui.View<Msg>, key: str, start: f32, len: f32, ground: u32 = theme.CANVAS) {
+    let track = v.style(ui.Style { bg: .Some(theme.rgb(ground)), clip_children: true })
+    let knob = knob_style(mut v, ground)
     v.row(key, ui.Box { w: .Fill, h: .Fixed(BAR_W), style: track }) { mut v =>
         v.spacer("lead", .Fixed(start), .Fixed(BAR_W))
         v.col("thumb", ui.Box { w: .Fixed(len), h: .Fill, style: knob }) { mut v => }

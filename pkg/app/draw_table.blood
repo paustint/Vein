@@ -7,19 +7,28 @@ pub fn table_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let tab = w.tabs[w.active].id
     let locked = t.data.read_only is .Some(_)
     app.bar(mut v, "actions", l.chrome) { mut v =>
-        let track = v.style(ui.Style { bg: .Some(theme.rgb(theme.FIELD)), radius: 7.0, pad: ui.Insets.all(2.0) })
-        v.row("view", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 2.0, style: track }) { mut v =>
+        app.segments(mut v, "view") { mut v =>
             app.segment(mut v, "data", "Data", !t.show_structure, .ShowStructure { on: false }, .Hug)
             app.segment(mut v, "structure", "Structure", t.show_structure, .ShowStructure { on: true }, .Hug)
         }
+        let more = if w.menu == .More { l.lit } else { l.ghost }
+        // Only what applies to the view that is showing.
+        if t.show_structure {
+            if t.parts_loading { v.text("loading", "Loading…", l.note) }
+            app.gap(mut v, "fill")
+            app.icon_button(mut v, "refresh", .RefreshCw, "Refresh", theme.SECONDARY, l.ghost, .Refresh)
+            app.labelled(mut v, "ddl", .Copy, "Copy DDL", theme.SECONDARY, l.ghost, .CopyDdl)
+            app.icon_button(mut v, "more", .Ellipsis, "More actions", theme.SECONDARY, more, .Menu { menu: .More })
+            return
+        }
         let filters = t.query.filters.len() + if t.query.raw_where.trim().is_empty() { 0 } else { 1 }
         let lit = t.filter_open || filters > 0
-        app.labelled(mut v, "filter", .ListFilter, if filters > 0 { "Filter · $filters" } else { "Filter" }, if lit { theme.TEXT } else { theme.SECONDARY }, if t.filter_open { l.on } else { l.ghost }, .ToggleFilterRow)
+        app.labelled(mut v, "filter", .ListFilter, if filters > 0 { "Filter · $filters" } else { "Filter" }, if lit { theme.TEXT } else { theme.SECONDARY }, if t.filter_open { l.lit } else { l.ghost }, .ToggleFilterRow)
         app.labelled(mut v, "insert", .Plus, "Row", if locked { theme.DISABLED } else { theme.SECONDARY }, l.ghost, .InsertRow)
         app.gap(mut v, "fill")
         app.icon_button(mut v, "refresh", .RefreshCw, "Refresh", theme.SECONDARY, l.ghost, .Refresh)
-        app.labelled(mut v, "columns", .Columns3, "Columns", theme.SECONDARY, l.ghost, .ColumnsDialog)
-        app.icon_button(mut v, "more", .Ellipsis, "More actions", theme.SECONDARY, if w.menu == .More { l.on } else { l.ghost }, .Menu { menu: .More })
+        app.labelled(mut v, "columns", .Columns3, "Columns", theme.SECONDARY, if w.dialog is .Columns { .. } { l.lit } else { l.ghost }, .ColumnsDialog)
+        app.icon_button(mut v, "more", .Ellipsis, "More actions", theme.SECONDARY, more, .Menu { menu: .More })
     }
     if t.filter_open && !t.show_structure { filter_row(t, l, mut v) }
     if !t.show_structure { chips(t, l, mut v) }
@@ -38,6 +47,10 @@ pub fn table_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
 priv fn filter_row(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     app.rule_h(mut v, "filter_rule", l)
     app.bar(mut v, "filter", l.strip) { mut v =>
+        app.segments(mut v, "mode") { mut v =>
+            app.segment(mut v, "by_column", "Column", !t.filter_sql, .FilterMode { sql: false }, .Hug)
+            app.segment(mut v, "by_sql", "SQL", t.filter_sql, .FilterMode { sql: true }, .Hug)
+        }
         if t.filter_sql {
             v.text("lead", "WHERE", l.section)
             v.field("where", "price > 10 and name like 'a%'", t.where_draft, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field, font: .Some(theme.mono(12.0)) }, { move x => app.Act.WhereText { text: x } })
@@ -47,7 +60,6 @@ priv fn filter_row(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
             v.on_key(.Down, ui.Mods {}, app.Act.HistoryStep { delta: -1 })
             app.button(mut v, "apply_where", "Filter", l.outline, .ApplyWhere)
             app.icon_button(mut v, "history", .History, "Earlier filters", theme.SECONDARY, l.ghost, .HistoryDialog)
-            app.button(mut v, "by_column", "By column", l.dim, .FilterMode { sql: false })
         } else {
             v.col("column_box", ui.Box { w: .Fixed(FILTER_COLUMN_W), h: .Hug }) { mut v =>
                 app.dropdown(mut v, "column", if t.filter_column.is_empty() { "Column" } else { t.filter_column.clone() }, .Fill, theme.CONTROL_H, l.pick, l, .FilterMenu { menu: .Column })
@@ -57,10 +69,13 @@ priv fn filter_row(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
                 app.dropdown(mut v, "op", t.filter_op.label(), .Fill, theme.CONTROL_H, l.pick, l, .FilterMenu { menu: .Op })
                 if t.filter_menu == .Op { op_menu(t, l, mut v) }
             }
-            v.field("value", "Value", t.filter_value, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field }, { move x => app.Act.FilterValue { text: x } })
-            v.on_key(.Enter, ui.Mods {}, app.Act.AddFilter)
+            if t.filter_op.takes_value() {
+                v.field("value", "Value", t.filter_value, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field }, { move x => app.Act.FilterValue { text: x } })
+                v.on_key(.Enter, ui.Mods {}, app.Act.AddFilter)
+            } else {
+                app.gap(mut v, "no_value")
+            }
             app.button(mut v, "add", "Add filter", l.outline, .AddFilter)
-            app.button(mut v, "by_sql", "SQL", l.dim, .FilterMode { sql: true })
         }
     }
 }
@@ -170,21 +185,23 @@ priv fn part_title(mut v: ui.View<app.Act>, key: str, text: str, l: app.Look) {
 }
 
 /// A line of the structure view: a name, what it is, and the rest.
-priv fn part_row(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, ink: u32, name: str, kind: str, rest: str, l: app.Look) {
+priv fn part_row(mut v: ui.View<app.Act>, key: str, icon: Option<theme.Icon>, ink: u32, name: str, kind: str, rest: str, l: app.Look) {
     v.row(key, ui.Box { h: .Fixed(app.LINE_H), gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-        theme.icon(mut v, "icon", icon, ink, 13.0)
+        if icon is .Some(which) { theme.icon(mut v, "icon", which, ink, 13.0) } else { v.spacer("icon", .Fixed(13.0), .Fixed(13.0)) }
         v.text_box("name", name, .Fixed(220.0), .Hug, l.text)
-        if !kind.is_empty() { v.text_box("kind", kind, .Fixed(190.0), .Hug, l.code) }
-        v.text("rest", rest, l.note)
+        // Code, a type or a definition, in the second column; what is said of it in the third.
+        if !kind.is_empty() {
+            v.text_box("kind", kind, .Fixed(210.0), .Fixed(app.TEXT_H), l.code)
+            v.text("rest", rest, l.note)
+        } else {
+            v.text_box("rest", rest, .Fill, .Fixed(app.TEXT_H), l.code)
+        }
     }
 }
 
 priv fn structure(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(meta) = t.meta else { return }
-    app.bar(mut v, "structure_bar", l.page) { mut v =>
-        app.labelled(mut v, "ddl", .Copy, "Copy DDL", theme.SECONDARY, l.ghost, .CopyDdl)
-        if t.parts_loading { v.text("loading", "loading…", l.note) }
-    }
+
     v.scroll("structure", ui.Box { h: .Fill }) { mut v =>
         part_title(mut v, "columns", "COLUMNS", l)
         for n in 0..meta.columns.len() {
@@ -194,14 +211,14 @@ priv fn structure(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
             if keyed { rest.push("KEY") }
             if c.not_null { rest.push("NOT NULL") }
             if !c.default.is_empty() { rest.push(if c.generated { "generated ${c.default}" } else { "default ${c.default}" }) }
-            part_row(mut v, "c$n", if keyed { .KeyRound } else { .Minus }, if keyed { theme.WARNING } else { theme.HEADER_RULE }, c.name, c.type_name, std.text.join(rest, "  ·  "), l)
+            part_row(mut v, "c$n", if keyed { .Some(.KeyRound) } else { .None }, theme.WARNING, c.name, c.type_name, std.text.join(rest, "  ·  "), l)
         }
         if !t.fks.is_empty() { part_title(mut v, "fks", "FOREIGN KEYS", l) }
         for n in 0..t.fks.len() {
             let fk = t.fks[n]
             let here = std.text.join([c.clone() for c in fk.columns], ", ")
             let there = std.text.join([c.clone() for c in fk.targets], ", ")
-            part_row(mut v, "fk$n", .Link2, theme.MUTED, fk.name, "", "($here) references ${fk.schema}.${fk.table} ($there)", l)
+            part_row(mut v, "fk$n", .Some(.Link2), theme.MUTED, fk.name, "", "($here) references ${fk.schema}.${fk.table} ($there)", l)
         }
         let .Some(parts) = t.parts else { return }
         let kinds: Vec<str> = ["index", "constraint", "referenced", "view"]
@@ -223,7 +240,7 @@ priv fn structure(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
                         k += 1
                     }
                 } else {
-                    part_row(mut v, "p$n", if g == 0 { .ListOrdered } else if g == 1 { .CircleDot } else { .Link2 }, theme.MUTED, p.name, "", p.definition, l)
+                    part_row(mut v, "p$n", if g == 0 { .Some(.ListOrdered) } else if g == 1 { .Some(.CircleDot) } else { .Some(.Link2) }, theme.MUTED, p.name, "", p.definition, l)
                 }
             }
         }
@@ -242,9 +259,13 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         let total = if !has_tab { 0 } else if is_table { w.tabs[w.active].table.data.rows.len() } else { w.tabs[w.active].query.data.rows.len() }
         let nothing = row >= total || (has_tab && w.tabs[w.active].grid.cleared)
         let title = if nothing { "Record" } else { "Row ${app.grouped(row + 1 + if is_table { w.tabs[w.active].table.data.row_offset } else { 0 })}" }
-        v.row("head", ui.Box { h: .Fixed(theme.TABS_H), align: .Center, style: l.chrome, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(theme.TABS_H), gap: 2.0, align: .Center, style: l.chrome, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
             v.text("title", title, l.label)
             app.gap(mut v, "fill")
+            if !nothing {
+                app.icon_button(mut v, "before", .ChevronLeft, "Previous row", if row > 0 { theme.SECONDARY } else { theme.HEADER_RULE }, l.ghost, .RecordRow { delta: -1 }, 24.0, 15.0)
+                app.icon_button(mut v, "after", .ChevronRight, "Next row", if row + 1 < total { theme.SECONDARY } else { theme.HEADER_RULE }, l.ghost, .RecordRow { delta: 1 }, 24.0, 15.0)
+            }
             app.icon_button(mut v, "close", .X, "Close the record sidebar", theme.MUTED, l.ghost, .ToggleRecord)
         }
         app.rule_h(mut v, "rule", l)
@@ -254,12 +275,23 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         }
         let t = w.tabs[w.active]
         let names = t.data_columns()
-        v.scroll("fields", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        v.scroll("fields", ui.Box { h: .Fill, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
             for c in 0..names.len() {
                 let value = if is_table { t.table.data.value(row, c) } else { t.query.data.value(row, c) }
-                v.row("n$c", ui.Box { h: .Fixed(20.0), gap: 6.0, align: .End }) { mut v =>
-                    v.text("name", names[c], l.label)
-                    if value.is_none() { v.text("null", "NULL", l.note) }
+                // The name stands close to its own value and apart from the one before.
+                v.row("n$c", ui.Box { h: .Fixed(30.0), gap: 6.0, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 5.0, specified: true } }) { mut v =>
+                    if is_table && t.table.data.is_key(c) { v.row("key", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v => theme.icon(mut v, "icon", .KeyRound, theme.WARNING, 12.0) } }
+                    v.row("words", ui.Box { h: .Hug }) { mut v => v.text("name", names[c], l.label) }
+                    let type_name = ""
+                    if is_table && t.table.meta is .Some(m) { for info in m.columns { if info.name == names[c] { type_name = info.type_name.clone() } } }
+                    if !type_name.is_empty() { v.text("type", type_name, l.faint) }
+                    let unset = is_table && t.table.data.by_default(row, c)
+                    if is_table && t.table.editable() && !t.table.data.is_required(c) {
+                        let page = t.table.loaded
+                        null_pill(mut v, value.is_none() && !unset, names[c], .RecordNull { row, col: c, page })
+                    } else if value.is_none() {
+                        v.text("null", if unset { "DEFAULT" } else { "NULL" }, l.note)
+                    }
                 }
                 let text = value ?? ""
                 // A one-line field would rewrite line breaks, tabs and control
@@ -267,14 +299,63 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                 if is_table && t.table.editable() && ui.field_single_line(text) == text && text.len() <= 2000 {
                     // A new page makes new fields, so the keyboard does not stay on another row.
                     let page = t.table.loaded
-                    v.field("f$c-$page", names[c], text, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field }, { move x => app.Act.RecordField { row, col: c, page, text: x } })
+                    // Nothing in the field is one of three things, and it says which.
+                    let blank = if value.is_some() { "Empty" } else if t.table.data.by_default(row, c) { "DEFAULT" } else { "NULL" }
+                    v.field("f$c-$page", blank, text, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field }, { move x => app.Act.RecordField { row, col: c, page, text: x } })
+                    v.describe_label(names[c])
                 } else {
                     v.col("f$c", ui.Box { h: .Hug, min_h: 24.0, pad: ui.Insets.xy(2.0, 3.0) }) { mut v => v.text("t", grid.display_text(text, 400), l.code) }
                 }
             }
+            v.spacer("end", .Fill, .Fixed(12.0))
         }
     }
 }
+
+/// Makes a field NULL; lit while it is.
+priv fn null_pill(mut v: ui.View<app.Act>, on: bool, name: str, move act: app.Act) {
+    let style = v.style(ui.Style {
+        radius: 4.0, border_w: 1.0
+        border: .Some(theme.rgb(if on { theme.HEADER_RULE } else { theme.SEPARATOR })), pressed_border: .Some(theme.rgb(theme.ACCENT)), hover_border: .Some(theme.rgb(theme.HEADER_RULE))
+        bg: .Some(if on { theme.rgb(theme.SELECTION) } else { ui.Color.clear() }), hover_bg: .Some(theme.rgb(theme.HOVER)), pressed_bg: .Some(theme.rgb(theme.SELECTION))
+        color: .Some(theme.rgb(if on { theme.TEXT } else { theme.DISABLED })), hover_color: .Some(theme.rgb(theme.TEXT))
+        font: theme.font(10.0, 2), text_align: .Some(.Center), text_trim: .Cap, pad: ui.Insets.xy(5.0, 0.0)
+    })
+    v.button_box("null", "NULL", .Hug, .Fixed(17.0), style, move act)
+    v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, name)
+}
+
+/// The edge between the editor and its results: drag it, or press it twice to put it back.
+priv fn split_handle(q: app.QueryTab, shape: ui.PointerCursor, l: app.Look, mut v: ui.View<app.Act>) {
+    let h = v.vp().h
+    let held = q.split_grab.is_some()
+    v.col("split", ui.Box { h: .Fixed(SPLIT_H), align: .Center, justify: .Center, style: l.chrome }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, v.vp().w + grid.OVERDRAW, 1.0), fill: theme.rgb(theme.SEPARATOR) })
+        let grip = v.style(ui.Style { corners: .Capsule, inherit_hover: true, bg: .Some(theme.rgb(if held { theme.MUTED } else { theme.HEADER_RULE })), hover_bg: .Some(theme.rgb(theme.MUTED)) })
+        v.rect("grip", ui.Box { w: .Fixed(32.0), h: .Fixed(3.0), style: grip })
+    }
+    v.on_input({ move e => split_input(e, held, shape, h) })
+}
+
+priv fn split_input(e: ui.InputEvent, held: bool, shape: ui.PointerCursor, h: f32) -> ui.Reply<app.Act> {
+    let y = e.rect.y + e.y
+    match e.kind {
+        .Down { button, clicks } => {
+            if !(button == .Left) { return .Pass }
+            if clicks == 2 { return .Send(.SplitBy { delta: 0.0 }) }
+            .Send(.SplitDrag { phase: .Down, y, h })
+        }
+        .Move => {
+            if held { return .Send(.SplitDrag { phase: .Move, y, h }) }
+            if shape == ui.PointerCursor.ResizeNS { .Pass } else { .Send(.Pointer { shape: ui.PointerCursor.ResizeNS }) }
+        }
+        .Up { .. } | .Cancel => if held { .Send(.SplitDrag { phase: .Up, y, h }) } else { .Pass }
+        .Leave => if held || shape == ui.PointerCursor.Default { .Pass } else { .Send(.Pointer { shape: ui.PointerCursor.Default }) }
+        _ => .Pass
+    }
+}
+
+priv const SPLIT_H: f32 = 9.0
 
 pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
@@ -282,9 +363,14 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let tab = t.id
     app.bar(mut v, "actions", l.chrome) { mut v =>
         // Stop takes Run's place, so the two are never both offered.
-        if t.query.running { app.labelled(mut v, "cancel", .Square, "Stop  ⌘.", theme.ACCENT_TEXT, l.danger, .Cancel) }
-        else { app.labelled(mut v, "run", .Play, "Run  ⌘↩", 0xffffff, l.primary, .RunStatement) }
-        app.button(mut v, "run_all", "Run all", l.item, .RunAll)
+        if t.query.running {
+            app.labelled(mut v, "cancel", .Square, "Stop  ⌘.", theme.ACCENT_TEXT, l.danger, .Cancel)
+            // In the place of Run all, which can do nothing now, so that nothing moves.
+            v.row("age", ui.Box { w: .Fixed(66.0), h: .Hug, justify: .Center }) { mut v => v.text("t", w.run_age(t.query), l.soft) }
+        } else {
+            app.labelled(mut v, "run", .Play, "Run  ⌘↩", 0xffffff, l.primary, .RunStatement)
+            app.button(mut v, "run_all", "Run all", l.word, .RunAll)
+        }
         app.rule_v(mut v, "rule", l, .Fixed(18.0))
         app.labelled(mut v, "format", .AlignLeft, "Format", theme.SECONDARY, l.ghost, .FormatSql)
         app.labelled(mut v, "explain", .Route, "Explain", theme.SECONDARY, l.ghost, .Explain { analyze: false })
@@ -295,10 +381,24 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     }
     app.rule_h(mut v, "actions_rule", l)
     // The editor takes the top part; with no results yet it takes everything.
-    let editor_h: ui.Sizing = if t.query.data.columns.is_empty() { .Fill } else { .Fixed(v.vp().h * 0.38) }
-    v.col("editor_area", ui.Box { h: editor_h, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+    let editor_h: ui.Sizing = if t.query.data.columns.is_empty() { .Fill } else { .Fixed(v.vp().h * t.query.split) }
+    v.row("editor_area", ui.Box { h: editor_h, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        editor.gutter_rule(t.query.editor, mut v)
         v.scope("e$tab", { move m: editor.Msg => app.Act.Editor { tab, msg: m } }) { mut c =>
             editor.draw(t.query.editor, t.query.spans.view_of(), mut c)
+        }
+        let lines = t.query.editor.line_count()
+        let rows = if editor_h is .Fixed { pt } { ((pt - 12.0) / editor.LINE_H).to_u64() } else { t.query.editor.rows }
+        if lines > rows {
+            let place = app.Scroller { at: t.query.editor.top.to_f32(), grab: t.query.bar_grab }
+            let track = rows.to_f32() * editor.LINE_H
+            let cols = t.query.editor.cols
+            v.col("hold", ui.Box { w: .Fixed(grid.BAR_W), h: .Fill }) { mut v => app.scroller_bar(mut v, "bar", place, lines, rows, track, theme.CANVAS) }
+            v.on_input({ move e =>
+                if e.kind is .Wheel { dx, dy, .. } { .Send(.Editor { tab, msg: editor.Msg { act: .Scroll { dy, dx }, rows, cols } }) }
+                else if place.input(e, lines, rows, editor.LINE_H, track) is .Some(to) { .Send(.EditorBar { tab, top: std.f32.round(to.at).to_u64(), grab: to.grab }) }
+                else { .Pass }
+            })
         }
     }
     // A text cursor over the editor.
@@ -308,7 +408,8 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     // Offered names take the message's line, so nothing moves; an error stays.
     let offering = app.shown_suggestion(w, t)
     if offering { app.suggestion_bar(w, l, mut v) }
-    app.rule_h(mut v, "results_rule", l)
+    if t.query.data.columns.is_empty() { app.rule_h(mut v, "results_rule", l) }
+    else { split_handle(t.query, shape, l, mut v) }
     if !offering || failed {
         v.row("head", ui.Box { h: .Hug, min_h: 34.0, gap: 8.0, align: .Center, style: if failed { l.alarm } else { l.chrome }, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
             if failed { theme.icon(mut v, "icon", .CircleAlert, theme.ACCENT_TEXT, 14.0) }

@@ -335,7 +335,7 @@ test "[CAT-07] structure shows indexes, constraints, keys and DDL" {
         for e in t.s.app.log { assert !e.sql.contains("pg_get_indexdef") }
         t.click(testkit.action("structure"))
         assert t.shows("sale_total") && t.shows("CHECK") && t.shows("references shop.customer (id)") && t.shows("numeric(8,2)")
-        t.click(testkit.in_body("structure_bar").child("ddl"))
+        t.click(testkit.action("ddl"))
         let ddl = t.clipboard.clone()
         assert ddl.contains("create table \"shop\".\"sale\"") && ddl.contains("default 0") && ddl.contains("FOREIGN KEY") && ddl.contains("CREATE INDEX sale_total")
         assert !ddl.contains("CREATE UNIQUE INDEX sale_pkey")

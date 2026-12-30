@@ -4,6 +4,7 @@ namespace app
 pub struct Palette {
     pub query: str = ""
     pub selected: u64 = 0
+    pub scroll: app.Scroller = app.Scroller {}
     /// Server-side table matches for `query`.
     pub matches: Vec<model.Relation> = []
     pub job: u64 = 0
@@ -93,11 +94,20 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Add this column to the sort", "", .SortCurrent { additive: true })
         item(mut out, "Clear sort", "", .ClearSort)
         item(mut out, "Follow foreign key", "cmd-B", .FollowKey)
-        item(mut out, "Record sidebar", "cmd-I", .ToggleRecord)
         item(mut out, "Edit the row in the record sidebar", "", .FocusRecord)
+    }
+    if table || query { item(mut out, "Record sidebar", "cmd-I", .ToggleRecord) }
+    if w.show_record && (table || query) {
+        item(mut out, "Record: next row", "", .RecordRow { delta: 1 })
+        item(mut out, "Record: previous row", "", .RecordRow { delta: -1 })
     }
     if query {
         item(mut out, "Focus editor", "", .FocusEditor)
+        if !w.tabs[w.active].query.data.columns.is_empty() {
+            item(mut out, "Split: more room for the editor", "", .SplitBy { delta: 0.1 })
+            item(mut out, "Split: more room for the results", "", .SplitBy { delta: -0.1 })
+            item(mut out, "Split: put it back", "", .SplitBy { delta: 0.0 })
+        }
         if !w.tabs[w.active].query.file.is_empty() {
             let file = w.tabs[w.active].query.file
             item(mut out, "Rename this scratch file…", "", .RenameScratch { file: file.clone() })
@@ -143,6 +153,11 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     item(mut out, "Scroll the sidebar down", "PageDown", .PageSidebar { pages: 1 })
     item(mut out, "Scroll the sidebar up", "PageUp", .PageSidebar { pages: -1 })
     item(mut out, "Show or hide the statement log", "cmd-shift-L", .ToggleLog)
+    if w.show_log {
+        let back = std.f32.min(w.log_back + 7.0, s.log.len().to_f32())
+        item(mut out, "Log: older statements", "", .LogScroll { back, grab: .None })
+        item(mut out, "Log: newer statements", "", .LogScroll { back: std.f32.max(w.log_back - 7.0, 0.0), grab: .None })
+    }
     for origin in ["", "user", "data", "edit", "catalog", "system"] {
         let shown = if origin.is_empty() { "all" } else { origin }
         item(mut out, "Log: show $shown statements", "", .LogFilter { origin: origin.clone() })
@@ -278,6 +293,7 @@ pub fn palette_text(mut x: app.Ctx, mut w: app.Win, text: str) {
     let p = move p
     p.query = text.clone()
     p.selected = 0
+    p.scroll = app.Scroller {}
     p.matches = []
     p.job = 0
     if !text.trim().is_empty() && w.conn is .Connected {
@@ -292,7 +308,15 @@ pub fn palette_found(mut w: app.Win, job: u64, result: dbcore.ResultSet) {
     if p.job == job {
         p.matches = model.parse_search(result)
         p.selected = 0
+        p.scroll = app.Scroller {}
     }
+    w.palette = .Some(move p)
+}
+
+pub fn palette_scroll(mut w: app.Win, to: app.Scroller) {
+    let .Some(p) = std.mem.replace(mut w.palette, .None) else { return }
+    let p = move p
+    p.scroll = to
     w.palette = .Some(move p)
 }
 
@@ -300,5 +324,6 @@ pub fn palette_select(mut w: app.Win, selected: u64) {
     let .Some(p) = std.mem.replace(mut w.palette, .None) else { return }
     let p = move p
     p.selected = selected
+    p.scroll = p.scroll.showing(selected, app.PALETTE_ROWS)
     w.palette = .Some(move p)
 }

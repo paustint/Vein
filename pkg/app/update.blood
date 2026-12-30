@@ -30,6 +30,9 @@ pub fn editor_focus_id(tab: u64) -> ui.Id {
 
 priv fn filter_bar_id() -> ui.Id { app.body_id().child("filter") }
 
+/// What comes after a column and an operator: a value, or for `is null` the button.
+priv fn filter_next_id(op: model.FilterOp) -> ui.Id { filter_bar_id().child(if op.takes_value() { "value" } else { "add" }) }
+
 /// The search field of the filter bar's column list.
 pub fn filter_column_id() -> ui.Id { filter_bar_id().child("column_box").child("anchor").child("panel").child("find") }
 
@@ -605,7 +608,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             if !message.is_empty() || results.is_empty() || results[0].rows.is_empty() {
                 w.status = if message.is_empty() { "That function no longer exists" } else { move message }
             } else if w.dialog is .Closed {
-                w.dialog = .Value { title: name.clone(), text: model.cell(results[0].rows[0], 0) }
+                w.dialog = .Value { title: name.clone(), text: model.cell(results[0].rows[0], 0), sql: true }
             }
         }
         .Ddl { op, schema, table, name } => {
@@ -1047,7 +1050,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
                 w.tabs[i].table.notice = "No column named $name"
                 return
             }
-            w.tabs[i].table.query.filters.push(model.Filter { column: move name, op: w.tabs[i].table.filter_op, value: w.tabs[i].table.filter_value.clone() })
+            w.tabs[i].table.query.filters.push(model.Filter { column: move name, op: w.tabs[i].table.filter_op, value: if w.tabs[i].table.filter_op.takes_value() { w.tabs[i].table.filter_value.clone() } else { "" } })
             w.tabs[i].table.filter_value = ""
             w.tabs[i].table.notice = ""
             app.restart(mut x, mut w, i)
@@ -1072,6 +1075,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         }
         .FollowKey => app.follow_key(mut x, mut w, i)
         .RecordField { row, col, page, text } => { app.record_field(mut w.tabs[i].table, row, col, page, text) }
+        .RecordNull { row, col, page } => { if !applying && page == w.tabs[i].table.loaded { app.stage_nulls(mut w.tabs[i].table, [row], [col]) } }
         .InsertRow => { if !applying { add_and_show(mut w.tabs[i], .None) } }
         .DuplicateRow => {
             if !applying && first_selected(w) is .Some(r) { add_and_show(mut w.tabs[i], .Some(r)) }
@@ -1517,7 +1521,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 /// looking around: an act that is not known here must not cost what was typed.
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
-    let looking = act is .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
+    let looking = act is .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
     let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
@@ -1827,6 +1831,20 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             table_act(mut s.ctx, mut s.windows[i], .FilterByCell { exclude })
         }
         .ToggleRecord => s.windows[i].show_record = !s.windows[i].show_record
+        .RecordRow { delta } => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            let w = s.windows[i].tabs[t].grid.view_w
+            let h = s.windows[i].tabs[t].grid.view_h
+            app.grid_apply(mut s.windows[i].tabs[t], .Key { key: if delta < 0 { .Up } else { .Down }, shift: false, cmd: false, w, h })
+        }
+        .SplitDrag { phase, y, h } => {
+            if active_tab(s.windows[i]) is .Some(t) { app.drag_split(mut s.windows[i].tabs[t].query, phase, y, h) }
+        }
+        .SplitBy { delta } => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            let at = if delta == 0.0 { app.SPLIT } else { s.windows[i].tabs[t].query.split + delta }
+            app.set_split(mut s.windows[i].tabs[t].query, at)
+        }
         .DialogPath { text } => {
             if dialog_path(s.windows[i]) is .Some(pair) {
                 let importing = s.windows[i].dialog is .Import { .. }
@@ -2063,6 +2081,9 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .Clock { ms } => {
             s.windows[i].now = ms
             if s.windows[i].in_transaction() && s.windows[i].tx_since == 0 { s.windows[i].tx_since = ms }
+            for n in 0..s.windows[i].tabs.len() {
+                if s.windows[i].tabs[n].query.running && s.windows[i].tabs[n].query.since == 0 { s.windows[i].tabs[n].query.since = ms }
+            }
         }
         .DumpDialog { restore } => {
             if !(s.windows[i].conn is .Connected) { return }
@@ -2263,7 +2284,24 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .UseQuery { index } => use_query(mut s, i, .Some(index), mut cmds)
         .LogFilter { origin } => {
             s.windows[i].log_origin = move origin
+            s.windows[i].log_back = 0.0
             s.windows[i].show_log = true
+        }
+        .EditorBar { tab, top, grab } => {
+            if s.windows[i].find_tab(tab) is .Some(t) {
+                s.windows[i].tabs[t].query.editor.top = top
+                s.windows[i].tabs[t].query.bar_grab = grab
+            }
+        }
+        .LogScroll { back, grab } => {
+            s.windows[i].log_back = back
+            s.windows[i].log_grab = grab
+        }
+        .ShowStatement { title, sql } => s.windows[i].dialog = .Value { title: move title, text: move sql, sql: true }
+        .PaletteScroll { to } => {
+            app.palette_scroll(mut s.windows[i], to)
+            // The press on the bar took the keyboard from the field.
+            cmds.focus(app.palette_field_id())
         }
         .ScrollDialog { scroll } => app.scroll_dialog(mut s.windows[i].dialog, scroll)
         .CopyDialog => app.copy_dialog(mut s.ctx, s.windows[i].dialog)
@@ -2307,16 +2345,17 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .FilterColumn { text } => {
             table_act(mut s.ctx, mut s.windows[i], .FilterColumn { text })
-            cmds.focus(filter_bar_id().child("value"))
+            if active_tab(s.windows[i]) is .Some(t) { cmds.focus(filter_next_id(s.windows[i].tabs[t].table.filter_op)) }
         }
         .FilterPickFirst => {
             table_act(mut s.ctx, mut s.windows[i], .FilterPickFirst)
             let .Some(t) = active_tab(s.windows[i]) else { return }
-            if s.windows[i].tabs[t].table.filter_menu == .Closed { cmds.focus(filter_bar_id().child("value")) }
+            if s.windows[i].tabs[t].table.filter_menu == .Closed { cmds.focus(filter_next_id(s.windows[i].tabs[t].table.filter_op)) }
         }
         .PickFilterOp { op } => {
             table_act(mut s.ctx, mut s.windows[i], .PickFilterOp { op })
-            cmds.focus(filter_bar_id().child("value"))
+            // Nothing to type for these: what comes next is the button.
+            cmds.focus(filter_next_id(op))
         }
         other => {
             // These change rows: the keyboard goes there, so that cmd-Z takes it back.

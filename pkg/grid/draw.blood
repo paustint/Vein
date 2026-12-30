@@ -112,14 +112,18 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
     let looks: Vec<ui.StyleId> = []
     for right in [false, true] {
         looks.push(v.style(cell_look(ink, right, mono)))
-        looks.push(v.style(cell_look(faint, right, small, 6.0)))
+        looks.push(v.style(cell_look(faint, right, small, 7.0)))
     }
     let title_ink = theme.rgb(theme.SECONDARY)
     let title_font = theme.font(12.0, 2)
     let head = v.style(cell_look(title_ink, false, title_font, 7.0))
     let head_right = v.style(cell_look(title_ink, true, title_font, 7.0))
-    let num = v.style(cell_look(faint, true, theme.mono(11.0), 6.5))
-    let marked = v.style(cell_look(title_ink, true, theme.mono(11.0), 6.5))
+    // A key's name, with its icon right before it.
+    let head_near = v.style(ui.Style { pad: ui.Insets { left: 5.0, top: 0.0, right: CELL_PAD, bottom: 0.0, specified: true }, color: .Some(title_ink), font: title_font })
+    // Padded so that small numbers stand on the line that the values stand on.
+    let num = v.style(cell_look(faint, true, small, 7.5))
+    let marked = v.style(cell_look(title_ink, true, small, 7.5))
+    let corner = v.style(cell_look(faint, true, small, 8.5))
     let band = v.style(ui.Style { bg: .Some(theme.rgb(theme.RAISED)), clip_children: true })
     let root = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), clip_children: true })
     let clip = v.style(ui.Style { clip_children: true })
@@ -173,13 +177,20 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                             if hot == .Some(cols[i]) { rule(mut v, edge - 2.0, 0.0, 2.0, HEADER_H, theme.ACCENT) }
                             else { rule(mut v, edge - 1.0, 7.0, 1.0, HEADER_H - 14.0, theme.HEADER_RULE) }
                         }
-                        v.text_box("corner", "", .Fixed(gutter), .Fixed(HEADER_H), num)
+                        v.text_box("corner", "#", .Fixed(gutter), .Fixed(HEADER_H), corner)
                         for i in 0..cols.len() {
                             let col = cols[i]
                             let lead: f32 = if d.is_key(col) { KEY_W } else { 0.0 }
                             let title = display_text(d.columns[col], fit(widths[i] - lead))
                             for k in d.sort {
                                 if k.col == col { title.push(if k.desc { " ▼" } else { " ▲" }) }
+                            }
+                            if lead > 0.0 && d.is_numeric(col) {
+                                v.row("key$col", ui.Box { w: .Fixed(widths[i]), h: .Fixed(HEADER_H), align: .Center, justify: .End, style: clip }) { mut v =>
+                                    theme.icon(mut v, "icon", .KeyRound, theme.WARNING, 12.0)
+                                    v.text(keys[i], title, head_near)
+                                }
+                                continue
                             }
                             if lead > 0.0 {
                                 v.row("key$col", ui.Box { w: .Fixed(lead), h: .Fixed(HEADER_H), align: .Center, justify: .End }) { mut v => theme.icon(mut v, "icon", .KeyRound, theme.WARNING, 12.0) }
@@ -190,7 +201,8 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                     for r in top..end {
                         let in_rows = if s.kind == .Picked { is_selected(s, d, r, 0) } else { !s.cleared && (s.kind == .All || (r >= selected_rows_lo && r <= selected_rows_hi)) }
                         v.row_ix(r, ui.Box { h: .Fixed(ROW_H) }) { mut v =>
-                            rule(mut v, 0.0, ROW_H - 1.0, used, 1.0, theme.GRID_RULE)
+                            // Across the whole width, as the header is, past the last column too.
+                            rule(mut v, 0.0, ROW_H - 1.0, win.w + OVERDRAW, 1.0, theme.GRID_RULE)
                             let row_mark = if d.row_marks.len() > 0 { d.row_marks.lookup(r) } else { Option<grid.Mark>.None }
                             let number = "${d.row_offset + r + 1}"
                             if row_mark is .Some(m) {

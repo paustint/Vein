@@ -1,0 +1,287 @@
+/// Text to read in a dialog: SQL about to run, a value, what a program said.
+namespace app
+
+/// Room around the text of a long one.
+priv const WELL_X: f32 = 12.0
+priv const WELL_Y: f32 = 8.0
+/// How far the rest of a line that was too long is set in, in characters.
+priv const WRAP_IN: u64 = 2
+/// Longer SQL than this is shown in one colour, so that scrolling it stays quick.
+priv const COLOUR_MOST: u64 = 200_000
+
+/// Offsets belong to the displayed snapshot. Opening another dialog (including
+/// a changed review or a new tool result) starts at the first line and column.
+@derive(Copy)
+pub struct DialogScroll {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// Where a bar's thumb is held, while it is being dragged.
+    pub grab: Option<f32> = .None
+    pub grab_x: Option<f32> = .None
+}
+
+pub fn scroll_dialog(mut dialog: app.Dialog, scroll: app.DialogScroll) {
+    let old = std.mem.replace(mut dialog, .Closed)
+    dialog = match move old {
+        .Review { tab, preview, .. } => app.Dialog.Review { tab, preview, scroll }
+        .Confirm { tab, sql, at, reason, .. } => app.Dialog.Confirm { tab, sql, at, reason, scroll }
+        .Value { title, text, sql, .. } => app.Dialog.Value { title, text, sql, scroll }
+        .Dump { dump, .. } => app.Dialog.Dump { dump, scroll }
+        other => move other
+    }
+}
+
+pub fn copy_dialog(mut x: app.Ctx, dialog: app.Dialog) {
+    let text = match dialog {
+        .Review { preview, .. } => preview.clone()
+        .Confirm { sql, .. } => sql.clone()
+        .Value { text, .. } => text.clone()
+        .Dump { dump, .. } => dump.output.clone()
+        _ => return
+    }
+    app.copy_out(mut x, text)
+}
+
+/// A row of the viewer: bytes `start..end` of the text, which are part `part` of a line.
+@derive(Copy, Eq, Show)
+pub struct Piece {
+    pub line: u64
+    pub part: u64
+    pub start: u64
+    pub end: u64
+}
+
+/// `text` in rows of at most `cols` cells, broken after a space where there is one in
+/// reach. Every byte but the line ends is in exactly one row, so nothing is out of sight.
+pub fn wrapped(text: str, cols: u64) -> Vec<app.Piece> {
+    let out: Vec<app.Piece> = []
+    let at: u64 = 0
+    let line: u64 = 0
+    for row in std.text.lines_views(text) {
+        let end = at + row.len()
+        let part: u64 = 0
+        let from = at
+        loop {
+            let room = std.num.max(cols, WRAP_IN + 8) - if part > 0 { WRAP_IN } else { 0 }
+            let to = row_end(text, from, end, room)
+            out.push(app.Piece { line, part, start: from, end: to })
+            if to >= end { break }
+            from = to
+            part += 1
+        }
+        at = end + 1
+        line += 1
+    }
+    move out
+}
+
+/// Where a row that starts at `from` ends, `room` cells further on at most.
+priv fn row_end(text: str, from: u64, end: u64, room: u64) -> u64 {
+    let cells: u64 = 0
+    let i = from
+    // After the last space passed, and how far along that was.
+    let space = from
+    let space_at: u64 = 0
+    while i < end {
+        let next = if text.byte(i) < 128 && (i + 1 >= end || text.byte(i + 1) < 128) { i + 1 } else { std.text.next_grapheme(text, i) }
+        let w = if next == i + 1 { 1 } else { std.text.grapheme_width(text[i..next]) }
+        if cells + w > room && i > from { return if space_at * 2 > room { space } else { i } }
+        cells += w
+        if text.byte(i) == ' ' {
+            space = next
+            space_at = cells
+        }
+        i = next
+    }
+    end
+}
+
+/// Cut only at grapheme boundaries. A wide character straddling the left edge
+/// stays visible until it has scrolled completely out of view.
+priv fn visible_text(line: str, left: u64, cols: u64) -> str {
+    let start: u64 = 0
+    let end = line.len()
+    if left > 0 || end > cols {
+        if std.text.is_ascii(line) && std.text.str_width(line) == line.len() {
+            start = std.num.min(left, line.len())
+            end = std.num.min(left + cols, line.len())
+        } else {
+            end = 0
+            let col: u64 = 0
+            while end < line.len() && col < left + cols {
+                let next = std.text.next_grapheme(line, end)
+                col += std.text.grapheme_width(line[end..next])
+                end = next
+                if col <= left { start = end }
+            }
+        }
+    }
+    let out: str = line[start..end].clone()
+    out
+}
+
+/// One row of SQL in its colours. What is not ASCII gets a box of its own cells, so a
+/// character from another font moves nothing after it.
+priv fn code_row(mut v: ui.View<app.Act>, text: str, spans: [editor.Span], p: app.Piece, advance: f32) {
+    let font = theme.mono(12.0)
+    let ix: u64 = 0
+    let i = p.start
+    // The first span that ends after the row starts.
+    let k: u64 = 0
+    let hi = spans.len()
+    while k < hi {
+        let mid = k + (hi - k) / 2
+        if spans[mid].end <= i { k = mid + 1 } else { hi = mid }
+    }
+    while i < p.end {
+        while k < spans.len() && spans[k].end <= i { k += 1 }
+        let inside = k < spans.len() && spans[k].start <= i
+        let kind: editor.SpanKind = if inside { spans[k].kind } else { .Plain }
+        let stop = std.num.min(p.end, if inside { spans[k].end } else if k < spans.len() { spans[k].start } else { p.end })
+        let to = i
+        let cells: u64 = 0
+        while to < stop && text.byte(to) < 128 && !(to + 1 < p.end && text.byte(to + 1) >= 128) { to += 1 }
+        if to > i {
+            cells = to - i
+        } else {
+            to = std.num.min(std.text.next_grapheme(text, i), p.end)
+            cells = std.text.grapheme_width(text[i..to])
+        }
+        let style = v.style(ui.Style { font, color: .Some(editor.span_ink(kind)), skip_text_measure: true })
+        let run: str = text[i..to].clone()
+        v.text_box("s$ix", run, .Fixed(cells.to_f32() * advance), .Fixed(app.TEXT_H), style)
+        ix += 1
+        i = to
+    }
+}
+
+/// The text with its size above it. SQL is broken to the width of the sheet, so that no
+/// part of what is about to run is out at the side; anything else scrolls both ways.
+/// `sheet` is how wide the dialog is and `taken` how tall everything else in it.
+priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: app.Look, sheet: f32, sql: bool = false, taken: f32 = 340.0) {
+    let font = theme.mono(12.0)
+    let measured = v.measure_text("0000000000", font) / 10.0
+    let advance = if measured > 1.0 { measured } else { 7.8 }
+    let style = v.style(ui.Style { font, color: .Some(theme.rgb(theme.TEXT)), skip_text_measure: true })
+    let well = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), radius: theme.RADIUS, border_w: 1.0, border: .Some(theme.rgb(theme.SEPARATOR)), clip_children: true })
+    // Only the display expands tabs. Copy and execution use the original bytes.
+    let display = text.replace("\t", "    ")
+    if display.contains("\r") { display = display.replace("\r\n", "\n").replace("\r", "\n") }
+    // Cells across: the sheet without its padding, the well's, the bar and some to spare.
+    let across = std.num.max(((sheet - 40.0 - WELL_X * 2.0 - grid.BAR_W) / advance).to_u64(), 12) - 2
+    let lines: u64 = 0
+    let width: u64 = 0
+    let pieces: Vec<app.Piece> = []
+    if sql {
+        pieces = wrapped(display, across)
+        if !pieces.is_empty() { lines = pieces[pieces.len() - 1].line + 1 }
+    } else {
+        let at: u64 = 0
+        for row in std.text.lines_views(display) {
+            width = std.num.max(width, std.text.str_width(row))
+            pieces.push(app.Piece { line: lines, part: 0, start: at, end: at + row.len() })
+            at += row.len() + 1
+            lines += 1
+        }
+    }
+    let count = pieces.len()
+    let left = scroll.x.to_u64()
+    let summary = ""
+    if sql {
+        let n = sqltext.split_statements(text).len()
+        summary = if n == 1 { "1 statement  ·  " } else { "$n statements  ·  " }
+    }
+    summary.push(if lines == 1 { "1 line" } else { "$lines lines" })
+    if width > across { summary.push("  ·  $width characters wide") }
+    // As tall as the text while the window has room for it. What is under the sheet's
+    // other lines, `taken`, is set aside, so its buttons are never pushed out.
+    let room = std.num.max(((v.vp().h - taken) / app.TEXT_H).to_u64(), 5)
+    let shown = std.num.min(std.num.max(count, 2), room)
+    let place = app.Scroller { at: scroll.y, grab: scroll.grab }
+    let top = place.first(count, shown)
+    if top > 0 && top < count { summary.push("  ·  from line ${pieces[top].line + 1}") }
+    v.row("info", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center }) { mut v =>
+        v.text("summary", summary, l.note)
+        app.gap(mut v, "fill")
+        app.labelled(mut v, "copy", .Copy, "Copy", theme.SECONDARY, l.ghost, .CopyDialog)
+    }
+    let last = std.num.min(count, top + shown + 1)
+    let cols = (v.vp().w / advance).to_u64() + 1
+    let tall = shown.to_f32() * app.TEXT_H + WELL_Y * 2.0
+    let wide = width > across
+    let spans: Vec<editor.Span> = if sql && display.len() < COLOUR_MOST { app.highlight(display) } else { [] }
+    v.col("text", ui.Box { h: .Fixed(tall + if wide { grid.BAR_W } else { 0.0 }), style: well }) { mut v =>
+        v.row("both", ui.Box { h: .Fixed(tall) }) { mut v =>
+            v.col("lines", ui.Box { h: .Fill, pad: ui.Insets.xy(WELL_X, WELL_Y), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                for n in top..last {
+                    let p = pieces[n]
+                    let key = if p.part == 0 { "l${p.line}" } else { "l${p.line}-${p.part}" }
+                    if sql {
+                        v.row(key, ui.Box { h: .Fixed(app.TEXT_H) }) { mut v =>
+                            if p.part > 0 { v.spacer("in", .Fixed(WRAP_IN.to_f32() * advance), .Fixed(1.0)) }
+                            code_row(mut v, display, spans.view_of(), p, advance)
+                        }
+                    } else {
+                        v.text_box(key, visible_text(display[p.start..p.end], left, cols), .Fill, .Fixed(app.TEXT_H), style)
+                    }
+                }
+            }
+            app.scroller_bar(mut v, "bar", place, count, shown, tall, theme.CANVAS)
+        }
+        if wide {
+            let (start, len) = grid.thumb(width.to_f32(), across.to_f32(), scroll.x, sheet - 40.0)
+            grid.horizontal_bar(mut v, "across", start, len)
+        }
+    }
+    let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel).with(.Key)
+    v.on_input_masked(mask, { move e => viewer_input(e, scroll, if wide { width } else { 0 }, across, count, shown, advance) })
+}
+
+priv fn viewer_input(e: ui.InputEvent, scroll: app.DialogScroll, width: u64, across: u64, count: u64, page: u64, advance: f32) -> ui.Reply<app.Act> {
+    let right = (width - std.num.min(width, across)).to_f32()
+    let bottom = (count - std.num.min(count, page)).to_f32()
+    let track = e.rect.h - if right > 0.0 { grid.BAR_W } else { 0.0 }
+    let x = std.num.clamp(scroll.x, 0.0, right)
+    let y = std.num.clamp(scroll.y, 0.0, bottom)
+    // The bar along the bottom.
+    if right > 0.0 {
+        let (start, len) = grid.thumb(width.to_f32(), across.to_f32(), x, e.rect.w)
+        let hold = scroll.grab_x
+        if e.kind is .Down { button: .Left, .. } && e.y >= track { hold = .Some(if e.x < start || e.x > start + len { len / 2.0 } else { e.x - start }) }
+        if hold is .Some(at) {
+            match e.kind {
+                .Down { .. } | .Move => return .Send(.ScrollDialog { scroll: app.DialogScroll { x: grid.thumb_pos(width.to_f32(), across.to_f32(), e.x - at, e.rect.w), y, grab_x: hold } })
+                .Up { .. } | .Cancel => return .Send(.ScrollDialog { scroll: app.DialogScroll { x, y } })
+                _ => {}
+            }
+        }
+    }
+    match e.kind {
+        .Down { .. } | .Move | .Up { .. } | .Cancel => {
+            let place = app.Scroller { at: y, grab: scroll.grab }
+            if place.input(e, count, page, app.TEXT_H, track) is .Some(next) { return .Send(.ScrollDialog { scroll: app.DialogScroll { x, y: next.at, grab: next.grab } }) }
+            return if e.kind is .Down { button: .Left, .. } { .Take } else { .Pass }
+        }
+        .Wheel { dx, dy, .. } => {
+            if e.mods.shift && dx == 0.0 { x += dy / advance }
+            else {
+                x += dx / advance
+                y += dy / app.TEXT_H
+            }
+        }
+        .Key { key, .. } => match key {
+            .Up => y -= 1.0
+            .Down => y += 1.0
+            .PageUp => y -= page.to_f32()
+            .PageDown => y += page.to_f32()
+            .Left => x -= 1.0
+            .Right => x += 1.0
+            .Home => x = 0.0
+            .End => x = right
+            .Char { ch: 'c' } if e.mods.cmd => return .Send(.CopyDialog)
+            _ => return .Pass
+        }
+        _ => return .Pass
+    }
+    .Send(.ScrollDialog { scroll: app.DialogScroll { x: std.num.clamp(x, 0.0, right), y: std.num.clamp(y, 0.0, bottom) } })
+}

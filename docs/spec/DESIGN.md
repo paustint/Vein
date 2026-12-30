@@ -13,7 +13,7 @@ Where the `ui` toolkit cannot do something here, note it and do the closest hone
 |  v tenant_001          | 1 |    1 | row 1           |     1.50 | 2026-12-29 …        |  rows 27
 | SCHEMAS            ... | ...                                                          |
 |  > public              | ● 2 changes: 1 edited, 1 new          Discard  [Review ⌘S]  |  pending 44, only when staged
-| connected              | ‹ 1–300 ›  Count        Auto commit ▾   Idle   Log          |  status 30
+| connected              | ‹ 1–300 ›  Count        Auto commit ⇅   Idle   Log          |  status 30
 ```
 - The first 80 px of the title row belong to the traffic lights. Nothing else goes there.
 - Initial window 1280 × 820. Sidebar 244, resizable if cheap. 4 px spacing grid, 6 px radius.
@@ -81,6 +81,14 @@ results header.
 ## Connect screen
 Saved connections grouped on the left; on the right a form with a permanent label above every field,
 SSL / SSH / Advanced collapsed, Test connection, Save, Connect. Environment is a dropdown.
+
+## Lists, sheets and bars
+- A press outside a menu, dropdown, the Columns list or the palette closes it and does nothing else. Sheets that ask
+  something close only by their buttons or Escape.
+- Menus hang 4 px under what opened them. Columns is such a list, not a sheet: the table it changes stays in view.
+- SQL about to run is wrapped and coloured, never cut at the side. Values and program output scroll both ways instead.
+- A scrollbar stands on the colour of what it scrolls. The editor has a vertical one only.
+- Tick boxes mean on or off; a type or a hint beside a name is 11 px and disabled ink.
 
 ## macOS
 Repaint while resizing. About Vein (mark, version, licences, website). App icon and a `.app` bundle

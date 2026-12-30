@@ -10,7 +10,7 @@ When you open a window, saved connections appear on the left and the connection 
 
 - **Saved connections:** Single-click a saved connection to load it into the form and fetch its password from the system Keychain; **Save** then updates that entry (even if you rename it). Double-click a saved connection to connect right away. Hover over a saved connection to **Duplicate**, **Copy URL** (password omitted), or **Delete** it. Click **+ New** to start a blank form, or search the list by name, folder, host, database, or environment.
 - **Fill from URL:** Paste a `postgres://` or `postgresql://` URL into **Connection URL** and press `Enter` or click **Fill in**. Supported extra libpq parameters (`options`, `connect_timeout`, `sslcert`, `sslkey`, `channel_binding`, etc.) are kept and listed below the URL field with a **Drop those settings** button; unsupported parameters are reported below the form.
-- **Connection fields:** Every field has a label above it (`Name`, `Folder`, `Host`, `Port`, `User`, `Password`, `Database`). Pressing `Enter` in any field connects. Click a **Colour** dot to tag the connection (click the active dot again to clear it), and check **Read-only** to connect with `default_transaction_read_only=on` and disable editing.
+- **Connection fields:** Every field has a label above it (`Name`, `Folder`, `Host`, `Port`, `User`, `Password`, `Database`). Pressing `Enter` in any field connects. Click a **Colour** dot to tag the connection (the crossed circle takes the colour off), and check **Read-only** to connect with `default_transaction_read_only=on` and disable editing.
 - **SSL modes:** Pick an **SSL mode** from the dropdown (`disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`; default `prefer`). For `verify-ca` and `verify-full`, expand **Advanced** and set **SSL root certificate** to your `.crt` or `.pem` file.
 - **Environments:** Pick **Development**, **Staging**, or **Production** from the **Environment** dropdown. `Staging` and `Production` show a badge in the title bar and a 2 px coloured rule beneath it; `Production` also starts in manual-commit mode and asks before running writes or destructive SQL.
 - **SSH tunnels and startup SQL:** Expand **Advanced: SSH tunnel, certificate, startup SQL** to configure:
@@ -29,7 +29,7 @@ Use the **Database | Queries** switch at the top of the sidebar to switch betwee
 - **Search tables (`cmd-shift-F`):** Searches tables across all non-system schemas on the server (up to 100 matches). Use `schema.table` to match both parts; press `Escape` to clear.
 - **Filter schemas (`cmd-L`):** Click **Filter schemas** next to `SCHEMAS` to filter the list locally. Separate words with spaces or commas to match any of them, use `*` for globs, and prefix `-word` to exclude. While focused there, use `Up`/`Down` to highlight a schema, `Enter` to expand it, `cmd-Enter` to pin it, `cmd-Backspace` to hide it, and `Escape` to clear.
 - **Pinning and hiding:** Hover a schema row to click its **Pin** or **Hide** icon. Pinned schemas appear in a **PINNED** section above **ALL SCHEMAS**. Click the **`•••`** button next to `SCHEMAS` for **Show hidden (N)**, **Pinned only**, **System schemas**, **Pin all that match**, **Hide all that match**, **Unhide all**, and **Refresh (`⌘R`)**.
-- **Command palette (`cmd-P`):** Click **Go to a table or command** in the title bar or press `cmd-P` to search tables (server-side), schemas, saved `.sql` files, and every command. On a highlighted schema in the palette, `cmd-Enter` pins it and `cmd-Backspace` hides it.
+- **Command palette (`cmd-P`):** Click **Go to a table or command** in the title bar or press `cmd-P` to search tables (server-side), schemas, saved `.sql` files, and every command. On a highlighted schema in the palette, `cmd-Enter` pins it and `cmd-Backspace` hides it. The line at the foot of the palette says which keys apply; long lists scroll by wheel or by their bar, and a click outside closes it.
 
 ---
 
@@ -37,15 +37,15 @@ Use the **Database | Queries** switch at the top of the sidebar to switch betwee
 
 Click a table or view in the sidebar (or open it from `cmd-P`) to open a table tab. Pages load 300 rows at a time using keyset paging when sorted by the key alone, or `OFFSET` otherwise.
 
-- **Toolbar:** The table toolbar holds **Data | Structure**, **Filter** (with a count badge when active), **+ Row**, **Refresh**, **Columns**, and **`•••` More actions** (Duplicate row, Set cell to NULL, Delete rows `⌘⌫`, Import…, Export…, Copy table DDL, Record sidebar `⌘I`).
+- **Toolbar:** The table toolbar holds **Data | Structure**, **Filter** (with a count badge when active), **+ Row**, **Refresh**, **Columns**, and **`•••` More actions** (Duplicate row, Set cell to NULL, Delete rows `⌘⌫`, Import…, Export…, Copy table DDL, Record sidebar `⌘I`). In **Structure** it holds only what applies there: **Refresh**, **Copy DDL** and **`•••`**.
 - **Paging and Count:** Use `‹` / `›` and **Count** in the bottom status bar. Vein never runs `SELECT count(*)` automatically.
-- **Filtering:** Click **Filter** to open the filter row under the toolbar.
-  - **By column:** Pick a column from the searchable **Column** dropdown (shows column types; press `Enter` to pick the first match), pick an operator from the **Operator** dropdown (`=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `starts with`, `is null`, `is not null`, `in`, `not in`), type a value (comma-separated for `in`/`not in`), and press `Enter` or click **Add filter**.
-  - **By SQL (`cmd-E`):** Click **SQL** in the filter row (or press `cmd-E`) to write a `WHERE` clause. Press `Enter` or click **Filter** to run it, press `Up`/`Down` to step through earlier clauses for this table, or click the clock icon to pick from history.
+- **Filtering:** Click **Filter** to open the filter row under the toolbar; **Column | SQL** at its left picks how to filter.
+  - **By column:** Pick a column from the searchable **Column** dropdown (shows column types; press `Enter` to pick the first match), pick an operator from the **Operator** dropdown (`=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `starts with`, `is null`, `is not null`, `in`, `not in`), type a value (comma-separated for `in`/`not in`), and press `Enter` or click **Add filter**. `is null` and `is not null` take no value.
+  - **By SQL (`cmd-E`):** Pick **SQL** in the filter row (or press `cmd-E`) to write a `WHERE` clause. Press `Enter` or click **Filter** to run it, press `Up`/`Down` to step through earlier clauses for this table, or click the clock icon to pick from history.
   - **From a cell:** Press `cmd-K` to filter to the current cell's value (or `IN (...)` for multiple selected rows in one column), or `cmd-shift-K` to exclude it. Right-clicking a cell also offers these.
   - Active filters and `WHERE` clauses appear as removable chips below the filter bar, with a **Clear all** button on the right.
-- **Sorting and columns:** Click a column header to cycle ascending, descending, and off (`Shift`-click for multi-column sort). Drag a header edge to resize (double-click to auto-fit); drag a header onto another to reorder. Widths and order are remembered per table. Click **Columns** (`cmd-F`) to find, jump to (`Enter`), or toggle (`cmd-Backspace` or click) columns.
-- **Structure, foreign keys, and record sidebar:** Switch to **Structure** to inspect columns, primary keys, foreign keys, indexes, constraints, referencing tables, view SQL, and **Copy DDL**. On a foreign-key cell, press `cmd-B` to jump to the referenced row. Press `cmd-I` (or use `•••`) to open the **Record sidebar**, which shows the current row as a form.
+- **Sorting and columns:** Click a column header to cycle ascending, descending, and off (`Shift`-click for multi-column sort). Drag a header edge to resize (double-click to auto-fit); drag a header onto another to reorder. Widths and order are remembered per table. Click **Columns** (`cmd-F`) for a list under the button to find, jump to (`Enter`), or show and hide (click or `cmd-Enter`) columns while the table stays in view; click outside or press `Escape` to close it.
+- **Structure, foreign keys, and record sidebar:** Switch to **Structure** to inspect columns, primary keys, foreign keys, indexes, constraints, referencing tables, view SQL, and **Copy DDL**. On a foreign-key cell, press `cmd-B` to jump to the referenced row. Press `cmd-I` (or use `•••`) to open the **Record sidebar**, which shows the current row as a form with each column's type. `‹` / `›` step through the rows, and **NULL** beside a nullable column stages a `NULL`. It also shows rows of query results, without editing.
 
 ---
 
@@ -62,7 +62,7 @@ Ordinary and partitioned tables with a primary key or non-null unique index are 
   - Press `cmd-V` in an editable table grid to paste copied rows (or TSV text from the clipboard) as staged `NEW` rows, scrolled into view and selected. The first line names the columns; an empty field is `NULL` and `""` is empty text.
   - `cmd`-click adds a row to the selection or takes it away.
 - **Deleting rows and undoing:** Select whole rows (click a row or press `Shift-Space`) and press `cmd-Backspace` or `Delete` (or choose **Delete rows** in `•••`) to stage or unstage deletion. Press `cmd-Z` in the grid to undo the last staged change.
-- **Reviewing, discarding, and applying (`cmd-S`):** When changes are staged, an amber pending bar appears above the status bar with a summary (`N changes: X edited, Y new, Z deleted`), **Discard** (asks before clearing), and **Review and apply ⌘S**. Press `cmd-S` to preview the exact SQL in a scrollable dialog with a **Copy** button; press `cmd-S` again to apply in one transaction (or a `SAVEPOINT` if a transaction is already open). Every `UPDATE` and `DELETE` checks `xmin` (and `tableoid` on inherited tables) and rolls back the whole batch on a conflict, naming and highlighting the row.
+- **Reviewing, discarding, and applying (`cmd-S`):** When changes are staged, an amber pending bar appears above the status bar with a summary (`N changes: X edited, Y new, Z deleted`), **Discard** (asks before clearing), and **Review and apply ⌘S**. Press `cmd-S` to preview the exact SQL, coloured and with long lines wrapped so none of it is out of sight, in a scrollable dialog with a **Copy** button; press `cmd-S` again to apply in one transaction (or a `SAVEPOINT` if a transaction is already open). Every `UPDATE` and `DELETE` checks `xmin` (and `tableoid` on inherited tables) and rolls back the whole batch on a conflict, naming and highlighting the row.
 
 ---
 
@@ -82,9 +82,9 @@ Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein a
 
 - **Queries sidebar:** Switch the sidebar to **Queries** to browse folders and `.sql` files. Click **+ New query**, the folder-open icon (`cmd-O`, to open any `.sql` file by path or name), or the new-folder icon. Hover a folder to add a query inside it, rename it, or delete an empty folder; hover a file to rename or delete it.
 - **External edits:** Switching to a query tab or pressing `cmd-R` reloads the file if another editor changed it on disk. If both disk and Vein changed, Vein keeps the disk file untouched, writes your copy beside it as `<file>.conflict`, and shows **Reload from disk**.
-- **Running, formatting, and explaining:** Use the query toolbar for **Run (`⌘↩`)** (runs selection or statement at cursor; becomes **Stop `⌘.`** while running), **Run all (`⇧⌘↩`)**, **Format**, **Explain** (`Explain analyze` is in `cmd-P`), and the **Query history** clock icon (`cmd-Y`). Ad-hoc results are capped at 1,000 rows without rewriting your SQL; multiple statements show **Result 1**, **Result 2**, … buttons. Errors highlight the offending line and position.
+- **Running, formatting, and explaining:** Use the query toolbar for **Run (`⌘↩`)** (runs selection or statement at cursor; becomes **Stop `⌘.`** while running, with the elapsed time beside it from the first second), **Run all (`⇧⌘↩`)**, **Format**, **Explain** (`Explain analyze` is in `cmd-P`), and the **Query history** clock icon (`cmd-Y`). Ad-hoc results are capped at 1,000 rows without rewriting your SQL; multiple statements show **Result 1**, **Result 2**, … buttons. Errors highlight the offending line and position. Drag the edge between editor and results to share the space out (double-click puts it back; `cmd-P` has **Split:** commands).
 - **Autocomplete:** While typing, a one-line strip below the editor offers names from loaded schemas and tables; press `cmd-J` to open the keyboard-navigable completion popup.
-- **Query history and statement log:** Press `cmd-Y` to search past user queries and reopen one in a new tab without running it (statements with redacted passwords reopen commented out). Press `cmd-shift-L` or click the log icon in the status bar to toggle the **Statement log** and filter by origin (`all`, `user`, `data`, `edit`, `catalog`, `system`).
+- **Query history and statement log:** Press `cmd-Y` to search past user queries and reopen one in a new tab without running it (statements with redacted passwords reopen commented out). Press `cmd-shift-L` or click the log icon in the status bar to toggle the **Statement log** and filter by origin (`all`, `user`, `data`, `edit`, `catalog`, `system`). It scrolls back over this run's statements; click one to read it whole.
 
 ---
 
@@ -115,7 +115,7 @@ Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein a
 | `cmd-shift-F` | Focus table search in sidebar (switches to Database mode) |
 | `cmd-L` | Focus schema filter in sidebar (switches to Database mode) |
 | `cmd-shift-L` | Toggle statement log panel |
-| `cmd-F` | Open Columns dialog (show, hide, find) |
+| `cmd-F` | Open the Columns list (show, hide, find) |
 | `cmd-E` | Open filter row in SQL (`WHERE`) mode and focus it |
 | `cmd-K` / `cmd-shift-K` | Filter table by / exclude current cell's value |
 | `cmd-B` | Follow foreign key under cursor |
@@ -142,7 +142,7 @@ Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein a
 | Filter column dropdown | `Enter`, `Escape` | Pick first matching column / close |
 | Filter value box | `Enter` | Add column filter |
 | `WHERE` box | `Enter`, `Up` / `Down` | Apply `WHERE` / step through history |
-| Columns dialog (`cmd-F`) | `Up` / `Down`, `Enter`, `cmd-Backspace` | Move, jump to column, toggle visibility |
+| Columns list (`cmd-F`) | `Up` / `Down`, `Enter`, `cmd-Enter` | Move, jump to column, toggle visibility |
 | Copy special (`cmd-shift-C`) | `1`–`8` | Copy as TSV, CSV, JSON, INSERT, UPDATE, IN, WHERE, Markdown |
 | Review / Confirm / Value / Dump viewer | Arrows, `PageUp`/`PageDown`, `Home`/`End`, `cmd-C` | Scroll text / copy full text |
 | WHERE History / Query History / Completion | `Up` / `Down`, `Enter`, `Escape` | Move, accept, close |

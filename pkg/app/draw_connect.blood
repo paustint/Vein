@@ -25,7 +25,7 @@ pub fn form_id(name: str) -> ui.Id {
     if name == "actions" { return form.child(name).child("inner") }
     if name == "status" { return form.child(name) }
     if name == "scroll" { return form.child("center") }
-    let body = form.child("center").child("fields")
+    let body = form.child("center").child("mid").child("fields")
     let row = if name == "name" || name == "folder" { "r_name" }
         else if name == "host" || name == "port" { "r_host" }
         else if name == "user" || name == "password" { "r_user" }
@@ -41,7 +41,7 @@ pub fn form_id(name: str) -> ui.Id {
 
 /// An entry of the open list of the form.
 pub fn form_choice_id(name: str, choice: str) -> ui.Id {
-    ui.key("win").child("all").child("page").child("connect").child("form").child("center").child("fields").child(if name == "env" { "r_env" } else { "r_dbname" }).child("c_$name").child("anchor").child("panel").child(choice)
+    ui.key("win").child("all").child("page").child("connect").child("form").child("center").child("mid").child("fields").child(if name == "env" { "r_env" } else { "r_dbname" }).child("c_$name").child("anchor").child("panel").child(choice)
 }
 
 /// A saved connection in the list.
@@ -94,19 +94,23 @@ priv fn saved_list(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
 
 priv fn saved_card(mut v: ui.View<app.Act>, p: u64, profile: model.Profile, picked: bool, l: app.Look) {
     v.col_ix(p, ui.Box { h: .Hug }) { mut v =>
-        v.row("use", ui.Box { h: .Fixed(50.0), gap: 10.0, align: .Center, style: if picked { l.on } else { l.item }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-            app.dot(mut v, "dot", theme.swatch(profile.colour) ?? theme.HEADER_RULE, 9.0)
-            v.col("words", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
-                v.row("top", ui.Box { h: .Hug, gap: 7.0, align: .Center }) { mut v =>
-                    v.text_box("name", profile.name, .Hug, .Fixed(18.0), l.text)
-                    if app.env_mark(profile.env) is .Some(mark) { app.badge(mut v, "env", mark.0, mark.1) }
+        v.stack("use", ui.Box { h: .Fixed(50.0), style: if picked { l.on } else { l.item }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.row("card", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                app.dot(mut v, "dot", theme.swatch(profile.colour) ?? theme.HEADER_RULE, 9.0)
+                v.col("words", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+                    v.row("top", ui.Box { h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                        v.text_box("name", profile.name, .Hug, .Fixed(18.0), l.text)
+                        if app.env_mark(profile.env) is .Some(mark) { app.badge(mut v, "env", mark.0, mark.1) }
+                    }
+                    v.text_box("where", "${profile.user}@${profile.host}/${profile.dbname}", .Fill, .Fixed(17.0), l.note)
                 }
-                v.text_box("where", "${profile.user}@${profile.host}/${profile.dbname}", .Fill, .Fixed(17.0), l.note)
             }
-            v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
-                app.icon_button(mut v, "duplicate", .Copy, "Duplicate ${profile.name}", theme.MUTED, l.reveal, .DuplicateProfile { index: p }, 24.0, 14.0)
-                app.icon_button(mut v, "url", .Link2, "Copy the URL of ${profile.name}", theme.MUTED, l.reveal, .CopyProfileUrl { index: p }, 24.0, 14.0)
-                app.icon_button(mut v, "forget", .Trash2, "Delete ${profile.name}", theme.MUTED, l.reveal, .AskForgetProfile { index: p }, 24.0, 14.0)
+            // Over the words, which have the whole width until the pointer is here.
+            let plate = v.style(ui.Style { opacity: 0.0005, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true, border_w: app.RING_W, border: .Some(ui.Color.clear()), pressed_border: .Some(theme.rgb(theme.ACCENT)), bg: .Some(theme.rgb(if picked { theme.SELECTION } else { theme.HOVER })), hover_bg: .Some(theme.rgb(if picked { theme.SELECTION } else { theme.HOVER })) })
+            v.row("tools", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+                app.icon_button(mut v, "duplicate", .Copy, "Duplicate ${profile.name}", theme.SECONDARY, plate, .DuplicateProfile { index: p }, 26.0, 14.0)
+                app.icon_button(mut v, "url", .Link2, "Copy the URL of ${profile.name}", theme.SECONDARY, plate, .CopyProfileUrl { index: p }, 26.0, 14.0)
+                app.icon_button(mut v, "forget", .Trash2, "Delete ${profile.name}", theme.SECONDARY, plate, .AskForgetProfile { index: p }, 26.0, 14.0)
             }
         }
         v.on_click(.UseProfile { index: p })
@@ -126,7 +130,7 @@ priv fn twice(e: ui.InputEvent, index: u64) -> ui.Reply<app.Act> {
 
 /// A list hanging from the control above it, taking no room of its own.
 pub fn hanging(mut v: ui.View<app.Act>, w: f32, h: f32, l: app.Look, body: |mut ui.View<app.Act>| -> ()) {
-    v.stack("anchor", ui.Box { h: .Fixed(0.0) }) { mut v =>
+    v.stack("anchor", ui.Box { h: .Fixed(0.0), pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), style: l.popup }, body)
     }
 }
@@ -134,7 +138,7 @@ pub fn hanging(mut v: ui.View<app.Act>, w: f32, h: f32, l: app.Look, body: |mut 
 priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let f = w.form
     v.col("form", ui.Box { h: .Fill, style: l.page }) { mut v =>
-        v.scroll("center", ui.Box { h: .Fill, pad: ui.Insets.xy(32.0, 26.0) }) { mut v =>
+        v.scroll("center", ui.Box { h: .Fill, pad: ui.Insets.xy(32.0, 26.0) }) { mut v => v.row("mid", ui.Box { h: .Hug, justify: .Center }) { mut v =>
             v.col("fields", ui.Box { h: .Hug, max_w: FORM_W, gap: 14.0 }) { mut v =>
                 v.col("head", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
                     v.text("title", if f.editing.is_empty() { "New connection" } else { f.editing.clone() }, l.heading)
@@ -165,8 +169,9 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                 }
                 v.row("r_dbname", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
                     app.labelled_field(mut v, "dbname", "Database", "postgres", f.dbname, l, .Connect, .Fill, { move t => app.Act.FormDbname { text: t } })
-                    v.col("c_sslmode", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
+                    v.col("c_sslmode", ui.Box { h: .Hug }) { mut v =>
                         v.text("label", "SSL mode", l.label)
+                        v.spacer("under", .Fill, .Fixed(5.0))
                         app.dropdown(mut v, "sslmode", f.sslmode, .Fill, theme.FIELD_H, l.pick, l, .FormMenu { menu: .Ssl })
                         if w.form_menu == .Ssl {
                             hanging(mut v, 330.0, SSL_LIST.len().to_f64().to_f32() * app.LINE_H + 10.0, l) { mut v =>
@@ -176,8 +181,9 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                     }
                 }
                 v.row("r_env", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
-                    v.col("c_env", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
+                    v.col("c_env", ui.Box { h: .Hug }) { mut v =>
                         v.text("label", "Environment", l.label)
+                        v.spacer("under", .Fill, .Fixed(5.0))
                         app.dropdown(mut v, "env", env_name(f.env), .Fill, theme.FIELD_H, l.pick, l, .FormMenu { menu: .Env })
                         if w.form_menu == .Env {
                             hanging(mut v, 330.0, ENVS.len().to_f64().to_f32() * app.LINE_H + 10.0, l) { mut v =>
@@ -187,15 +193,9 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                     }
                     v.col("c_colour", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
                         v.text("label", "Colour", l.label)
-                        v.row("colour", ui.Box { h: .Fixed(theme.FIELD_H), gap: 4.0, align: .Center }) { mut v =>
-                            for name in std.text.split(model.COLOURS, " ") {
-                                let rgb = theme.swatch(name) ?? theme.MUTED
-                                let on = f.colour == name
-                                v.row(name, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: if on { l.on } else { l.ghost }, pad: ui.Insets.xy(0.0, 0.0) }) { mut v => app.dot(mut v, "dot", rgb, 13.0) }
-                                v.on_click(.PickColour { name: name.clone() })
-                                v.describe_label("Colour $name")
-                                if on { v.describe(ui.SELECTED | ui.SELECTABLE, "") }
-                            }
+                        v.row("colour", ui.Box { h: .Fixed(theme.FIELD_H), gap: 6.0, align: .Center }) { mut v =>
+                            swatch(mut v, "none", "", f.colour.is_empty())
+                            for name in std.text.split(model.COLOURS, " ") { swatch(mut v, name, name, f.colour == name) }
                         }
                     }
                 }
@@ -210,10 +210,10 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                     }
                 }
             }
-        }
+        } }
         outcome(w, l, mut v)
         app.rule_h(mut v, "rule", l)
-        v.row("actions", ui.Box { h: .Fixed(56.0), gap: 8.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(32.0, 0.0) }) { mut v =>
+        v.row("actions", ui.Box { h: .Fixed(56.0), gap: 8.0, align: .Center, justify: .Center, style: l.chrome, pad: ui.Insets.xy(32.0, 0.0) }) { mut v =>
             v.row("inner", ui.Box { h: .Hug, max_w: FORM_W, gap: 8.0, align: .Center }) { mut v =>
                 if w.trial.running { app.button(mut v, "test", "Stop testing", l.outline, .CancelConnect) }
                 else { app.button(mut v, "test", "Test connection", l.outline, .TestConnection) }
@@ -224,6 +224,24 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
             }
         }
     }
+}
+
+/// A colour to pick, ringed when it is the one; `name` is empty for no colour.
+priv fn swatch(mut v: ui.View<app.Act>, key: str, name: str, on: bool) {
+    let ring = v.style(ui.Style {
+        corners: .Circle, border_w: 1.5
+        border: .Some(if on { theme.rgb(theme.TEXT) } else { ui.Color.clear() })
+        hover_border: .Some(theme.rgb(if on { theme.TEXT } else { theme.HEADER_RULE }))
+        pressed_border: .Some(theme.rgb(theme.ACCENT))
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+    })
+    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: ring }) { mut v =>
+        if name.is_empty() { theme.icon(mut v, "none", .Ban, if on { theme.TEXT } else { theme.MUTED }, 15.0) }
+        else { app.dot(mut v, "dot", theme.swatch(name) ?? theme.MUTED, 14.0) }
+    }
+    v.on_click(.PickColour { name: name.clone() })
+    v.describe_label(if name.is_empty() { "No colour" } else { "Colour $name" })
+    if on { v.describe(ui.SELECTED | ui.SELECTABLE, "") }
 }
 
 /// What came of the last thing asked for, in the colour of how it went.
@@ -242,8 +260,10 @@ priv fn outcome(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         (w.status.clone(), l.soft, theme.Icon.Info, theme.MUTED)
     }
     if text.is_empty() { return }
-    v.row("status", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.xy(32.0, 10.0) }) { mut v =>
-        theme.icon(mut v, "icon", icon, ink, 15.0)
-        v.col("words", ui.Box { h: .Hug, max_w: FORM_W - 24.0 }) { mut v => v.text("t", text, look) }
+    v.row("status", ui.Box { h: .Hug, justify: .Center, pad: ui.Insets.xy(32.0, 10.0) }) { mut v =>
+        v.row("inner", ui.Box { h: .Hug, max_w: FORM_W, gap: 8.0 }) { mut v =>
+            theme.icon(mut v, "icon", icon, ink, 15.0)
+            v.col("words", ui.Box { h: .Hug }) { mut v => v.text("t", text, look) }
+        }
     }
 }

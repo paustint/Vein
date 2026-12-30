@@ -129,6 +129,9 @@ priv fn ink(kind: editor.SpanKind, p: Palette) -> ui.Color {
     }
 }
 
+/// The colour a span of SQL has, for SQL shown elsewhere.
+pub fn span_ink(kind: editor.SpanKind) -> ui.Color { ink(kind, palette()) }
+
 priv fn mono() -> ui.Font {
     ui.Font { face: ui.FACE_MONO, explicit_face: true, size_pt: 14.0 }
 }
@@ -232,6 +235,16 @@ priv fn put_run(mut v: ui.View<editor.Msg>, mut ix: u64, text: str, cells: u64, 
     ix += 1
 }
 
+/// The line between the numbers and the text, painted down the whole of the node being
+/// drawn. Call it before that node's first child.
+pub fn gutter_rule<Msg>(s: editor.State, mut v: ui.View<Msg>) {
+    let measured = v.measure_text("0000000000", mono()) / 10.0
+    let adv = if measured > 1.0 { measured } else { 8.4 }
+    let digits = std.num.max("${s.lines.len()}".len(), 3)
+    let x = std.f32.floor((digits.to_f32() + 2.0) * adv)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, 4000.0), fill: theme.rgb(theme.GRID_RULE) })
+}
+
 /// Draw the editor, filling the parent. Put each instance in its own `v.scope` (which also
 /// maps its messages into the parent's `Msg`); `spans` highlight `s.text_lf()`.
 pub fn draw(s: editor.State, spans: [editor.Span], mut v: ui.View<editor.Msg>) {
@@ -250,6 +263,7 @@ pub fn draw(s: editor.State, spans: [editor.Span], mut v: ui.View<editor.Msg>) {
     }
     let bg = v.style(ui.Style { bg: .Some(palette().bg), clip_children: true })
     v.col("editor-area", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        gutter_rule(s, mut v)
         let count = std.num.max(g.rows + 1, MIN_DRAWN)
         let last = std.num.min(g.top + count, g.lines)
         for n in g.top..last {

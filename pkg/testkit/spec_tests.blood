@@ -103,7 +103,7 @@ test "[WIN-02] table and query tabs open, switch and close inside one window" {
         assert t.s.app.windows[0].tabs.len() == 3 && t.s.app.windows[0].active == 1 && !t.shows("apple")
         t.chord(']')
         assert t.s.app.windows[0].active == 2
-        t.click(sp_tabs("tab$first").child("x"))
+        t.click(sp_tabs("tab$first").child("close").child("x"))
         assert t.s.app.windows[0].tabs.len() == 2 && t.s.app.windows[0].tabs[0].title == "shop.tag"
         t.cmd('w')
         t.cmd('w')
@@ -1135,7 +1135,7 @@ test "[CONN-07] a connection that fails with tabs open can be given its password
         defer t.close()
         assert t.s.app.windows[0].conn is .Failed
         assert t.shows("Back to tabs") && !t.shows("Loading")
-        t.click(testkit.root().child("title").child("back"))
+        t.click(testkit.root().child("title").child("right").child("back"))
         assert t.shows("Not connected")
         t.click(testkit.banner("edit"))
         t.fill(testkit.form("password"), testkit.PASSWORD)

@@ -160,7 +160,7 @@ test "[DATA-06] find a column, hide and show it" {
         br_open(mut t, "dbx_br_cols")
         t.cmd('f')
         t.type_text("pri")
-        t.key(.Backspace, ui.Mods { cmd: true })
+        t.key(.Enter, ui.Mods { cmd: true })
         let tab = t.s.app.windows[0].tabs[0]
         assert tab.column_hidden(2) && t.shows("price")
         t.key(.Escape)

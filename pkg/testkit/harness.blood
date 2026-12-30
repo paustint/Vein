@@ -235,7 +235,7 @@ pub fn Harness.open_filter(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs,
     let i = t.window()
     let n = t.s.app.windows[i].active
     if !t.s.app.windows[i].tabs[n].table.filter_open { t.click(testkit.action("filter")) }
-    if t.s.app.windows[i].tabs[n].table.filter_sql { t.click(testkit.in_body("filter").child("by_column")) }
+    if t.s.app.windows[i].tabs[n].table.filter_sql { t.click(testkit.in_body("filter").child("mode").child("by_column")) }
 }
 
 pub fn pending(name: str) -> ui.Id { testkit.root().child("cols").child("main").child("pending").child(name) }

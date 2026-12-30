@@ -108,6 +108,8 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
     let statement = dbcore.Statement { sql: sql.clone(), row_cap: app.QUERY_ROW_CAP }
     let job = app.send(mut x, w, w.session_key(), .User, move statement, .Query { tab: w.tabs[i].id })
     w.tabs[i].query.running = true
+    w.tabs[i].query.since = 0
+    x.outbox.push(app.Effect.ReadClock { win: w.id })
     w.tabs[i].query.job = job
     w.tabs[i].query.ran_at = at
     w.tabs[i].query.ran_rev = w.tabs[i].query.editor.revision()
@@ -199,7 +201,7 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
     for i in 0..results.len() {
         if !results[i].columns.is_empty() { shown = i }
     }
-    t.query.message = "Done in $ms ms"
+    t.query.message = "Done in ${app.took(ms)}"
     if dbcore.first_error(results) is .Some(e) {
         let where_ = if e.sqlstate.is_empty() { "" } else { " [${e.sqlstate}]" }
         t.query.message = "ERROR$where_: ${e.message}"
@@ -217,11 +219,11 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
         let r = results[shown]
         if r.columns.is_empty() {
             let tag = r.tag.clone()
-            t.query.message = "$tag in $ms ms"
+            t.query.message = "$tag in ${app.took(ms)}"
         } else {
             let n = r.rows.len()
             let more = if r.truncated { " (first rows only)" } else { "" }
-            t.query.message = "$n rows$more in $ms ms"
+            t.query.message = "${app.rows_of(n)}$more in ${app.took(ms)}"
         }
     }
     t.query.results = move results
@@ -229,6 +231,28 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
     t.query.data = grid.Data {}
     t.grid.reset()
     app.show_result(mut t.query, shown)
+}
+
+pub fn rows_of(n: u64) -> str { if n == 1 { "1 row" } else { "${app.grouped(n)} rows" } }
+
+/// `ms` milliseconds as they are read: 840 ms, 2.4 s, 3m 12s.
+pub fn took(ms: u64) -> str {
+    if ms == 0 { return "<1 ms" }
+    if ms < 1000 { return "$ms ms" }
+    if ms < 60_000 { return "${ms / 1000}.${ms % 1000 / 100} s" }
+    app.lasted(ms / 1000)
+}
+
+/// Moves the edge between the editor and its results, within bounds that leave both of use.
+pub fn set_split(mut q: app.QueryTab, to: f32) { q.split = std.f32.min(std.f32.max(to, app.SPLIT_LEAST), app.SPLIT_MOST) }
+
+pub fn drag_split(mut q: app.QueryTab, phase: grid.Phase, y: f32, h: f32) {
+    if h <= 0.0 { return }
+    match phase {
+        .Down => q.split_grab = .Some(y - q.split * h)
+        .Move => if q.split_grab is .Some(at) { app.set_split(mut q, (y - at) / h) }
+        _ => q.split_grab = .None
+    }
 }
 
 priv fn unused_name(files: Vec<str>, folder: str) -> str {

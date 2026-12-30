@@ -1,0 +1,329 @@
+/// How the window behaves around the data: the split, lists that scroll, what closes on a
+/// press outside, the record sidebar and the time a statement has taken.
+namespace testkit
+
+priv fn po_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.item(id serial primary key, name text not null, price int, note text);
+        insert into shop.item(name, price, note) values ('one', 1, 'first'), ('two', null, null), ('three', 3, '');
+        """)
+}
+
+priv fn po_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn po_open(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table("item")
+}
+
+priv fn po_rect(t: testkit.Harness, id: ui.Id) -> ui.Rect {
+    let r = t.w.rect_of(id)
+    assert r.is_some()
+    r ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+/// Presses at one point, moves to another and lets go there.
+priv fn po_drag(mut t: testkit.Harness, x: f32, from: f32, to: f32) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.send(.Down { x, y: from })
+    t.send(.Move { x, y: to })
+    t.send(.Up { x, y: to })
+}
+
+priv fn po_run(mut t: testkit.Harness, sql: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.cmd('t')
+    t.type_text(sql)
+    t.key(.Enter, ui.Mods { cmd: true })
+}
+
+priv fn po_record() -> ui.Id { testkit.root().child("cols").child("record") }
+
+test "[SQL-06] a running statement shows its age beside Stop, and Stop ends it" {
+    provide { pq.Libpq, std.sys.Host } {
+        po_seed("dbx_po_age")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_po_age")
+        t.wait(5000)
+        t.hold = true
+        po_run(mut t, "select pg_sleep(60)")
+        let age = testkit.in_body("actions").child("age").child("t")
+        t.wait(500)
+        assert t.shows("Stop") && !t.shows("Run all")
+        let stop = po_rect(t, testkit.in_body("actions").child("cancel"))
+        let format = po_rect(t, testkit.in_body("actions").child("format"))
+        t.wait(3000)
+        assert t.shows("3s")
+        t.wait(69000)
+        assert t.shows("1m 12s") && po_rect(t, age).x > stop.x + stop.w - 1.0
+        // What stands after it has not moved.
+        assert po_rect(t, testkit.in_body("actions").child("format")) == format
+        t.hold = false
+        t.cmd('.')
+        assert t.shows("Run all") && !t.shows("1m 12s")
+        po_drop("dbx_po_age")
+    }
+}
+
+test "[SQL-04] the edge between editor and results is dragged, stepped and put back" {
+    provide { pq.Libpq, std.sys.Host } {
+        po_seed("dbx_po_split")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_po_split")
+        po_run(mut t, "select 1 as one")
+        let edge = testkit.in_body("split")
+        let was = po_rect(t, edge)
+        let x = was.x + was.w / 2.0
+        let y = was.y + was.h / 2.0
+        po_drag(mut t, x, y, y + 120.0)
+        let after = po_rect(t, edge)
+        assert std.f32.abs(after.y - was.y - 120.0) < 1.5
+        // Let go, it stays where it is.
+        t.send(.Move { x, y: y - 100.0 })
+        assert po_rect(t, edge) == after
+        // Neither part can be dragged away altogether.
+        po_drag(mut t, x, after.y + 4.0, 4000.0)
+        let low = po_rect(t, edge)
+        assert low.y < po_rect(t, testkit.root()).h - 60.0 && t.w.rect_of(testkit.in_body("head").child("export")).is_some()
+        po_drag(mut t, x, low.y + 4.0, 0.0)
+        assert po_rect(t, edge).y > po_rect(t, testkit.in_body("editor_area")).y + 60.0
+        t.run_command("split: put it back")
+        assert po_rect(t, edge) == was
+        t.run_command("split: more room for the editor")
+        assert po_rect(t, edge).y > was.y
+        // Pressed twice, it goes back.
+        let now = po_rect(t, edge)
+        t.send(.Down { x, y: now.y + 4.0 })
+        t.send(.Up { x, y: now.y + 4.0 })
+        t.send(.Down { x, y: now.y + 4.0 })
+        t.send(.Up { x, y: now.y + 4.0 })
+        assert po_rect(t, edge) == was
+        po_drop("dbx_po_split")
+    }
+}
+
+test "[SQL-04] a script longer than the editor has a bar that is dragged" {
+    provide { pq.Libpq, std.sys.Host } {
+        po_seed("dbx_po_bar")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_po_bar")
+        let sql = "select 1 as one"
+        for n in 2..121 { sql.push("\n-- line $n") }
+        po_run(mut t, "select 1 as one")
+        let hold = testkit.in_body("editor_area").child("hold")
+        assert t.w.rect_of(hold).is_none()
+        t.cmd('a')
+        t.type_text(sql)
+        let bar = po_rect(t, hold)
+        let x = bar.x + bar.w / 2.0
+        let text = "${t.s.app.windows[0].tabs[0].query.editor.text_lf()}"
+        let top = t.s.app.windows[0].tabs[0].query.editor.top
+        assert top > 0
+        let thumb = po_rect(t, hold.child("bar").child("thumb"))
+        po_drag(mut t, x, thumb.y + 4.0, bar.y - 50.0)
+        assert t.s.app.windows[0].tabs[0].query.editor.top == 0
+        let first = po_rect(t, hold.child("bar").child("thumb"))
+        po_drag(mut t, x, first.y + 4.0, bar.y + bar.h + 50.0)
+        assert t.s.app.windows[0].tabs[0].query.editor.top > 90
+        // The wheel works over the bar too, and none of it touches the text.
+        let low = t.s.app.windows[0].tabs[0].query.editor.top
+        t.send(.Wheel { x, y: bar.y + 40.0, dy: -210.0, precise: true })
+        assert t.s.app.windows[0].tabs[0].query.editor.top == low - 10
+        assert t.s.app.windows[0].tabs[0].query.editor.text_lf() == text
+        po_drop("dbx_po_bar")
+    }
+}
+
+test "[DATA-08] the record sidebar says each column's type, steps through rows and sets NULL" {
+    provide { pq.Libpq, std.sys.Host } {
+        po_seed("dbx_po_record")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        po_open(mut t, "dbx_po_record")
+        t.run_command("record sidebar")
+        let head = po_record().child("head")
+        let fields = po_record().child("fields")
+        assert t.shows("Row 1") && t.shows("integer") && t.shows("text")
+        // The key and a NOT NULL column offer no NULL.
+        assert t.w.rect_of(fields.child("n0").child("null")).is_none() && t.w.rect_of(fields.child("n1").child("null")).is_none()
+        t.click(head.child("before"))
+        assert t.shows("Row 1")
+        t.click(head.child("after"))
+        assert t.shows("Row 2")
+        t.click(head.child("after"))
+        t.click(head.child("after"))
+        assert t.shows("Row 3") && t.s.app.windows[0].tabs[0].grid.cursor.row == 2
+        t.run_command("record: previous row")
+        t.run_command("record: previous row")
+        assert t.shows("Row 1") && t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        t.click(fields.child("n2").child("null"))
+        assert t.shows("1 change")
+        t.cmd('s')
+        assert t.shows("set \"price\" = null") || t.shows("NULL")
+        t.click(testkit.sheet().child("actions").child("apply"))
+        let r = testkit.query("dbx_po_record", "select price is null, note from shop.item where id = 1")
+        assert r.rows[0][0] == .Some("t") && r.rows[0][1] == .Some("first")
+        let others = testkit.query("dbx_po_record", "select count(*) from shop.item where price is null")
+        assert others.rows[0][0] == .Some("2")
+        po_drop("dbx_po_record")
+    }
+}
+
+test "[DATA-04] a filter for NULL has no value to fill in" {
+    provide { pq.Libpq, std.sys.Host } {
+        po_seed("dbx_po_null")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        po_open(mut t, "dbx_po_null")
+        t.pick_filter_column("price")
+        t.click(testkit.in_body("filter").child("op_box").child("op"))
+        t.click(testkit.in_body("filter").child("op_box").child("anchor").child("panel").child("opt8"))
+        assert t.w.rect_of(testkit.in_body("filter").child("value")).is_none()
+        // The keyboard is on the button that adds it.
+        t.key(.Enter)
+        assert t.shows("price is null") && t.shows("two") && !t.shows("three")
+        po_drop("dbx_po_null")
+    }
+}
+
+test "[WIN-04] a press outside closes a list, the columns and the palette, and does nothing else" {
+    provide { pq.Libpq, std.sys.Host } {
+        po_seed("dbx_po_out")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.click(testkit.form("sslmode"))
+        assert t.w.rect_of(app.form_choice_id("sslmode", "verify-full")).is_some()
+        let connect = po_rect(t, testkit.form("actions").child("connect"))
+        t.click_at(connect.x + 5.0, connect.y + 5.0)
+        assert t.w.rect_of(app.form_choice_id("sslmode", "verify-full")).is_none()
+        assert t.s.app.windows[0].conn is .Disconnected && t.shows("Saved connections")
+        po_open(mut t, "dbx_po_out")
+        let cursor = t.s.app.windows[0].tabs[0].grid.cursor
+        let (x, y) = t.cell(2, 1)
+        t.click(testkit.action("columns"))
+        t.click(testkit.sheet().child("list").child("col3"))
+        assert t.s.app.windows[0].tabs[0].column_hidden(3) && t.s.app.windows[0].dialog is .Columns { .. }
+        t.click_at(x, y)
+        assert t.s.app.windows[0].dialog is .Closed && t.s.app.windows[0].tabs[0].grid.cursor == cursor
+        assert t.shows("1 column hidden")
+        t.cmd('p')
+        assert t.s.app.windows[0].palette.is_some()
+        t.click_at(20.0, 700.0)
+        assert t.s.app.windows[0].palette.is_none() && t.s.app.windows[0].tabs[0].grid.cursor == cursor
+        po_drop("dbx_po_out")
+    }
+}
+
+test "[WIN-03] the palette scrolls by wheel and by its bar, and a click opens what it shows" {
+    provide { pq.Libpq, std.sys.Host } {
+        po_seed("dbx_po_pal")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        testkit.exec("dbx_po_pal", "do $$$$ begin for i in 1..40 loop execute format('create table shop.t%s(id int primary key)', lpad(i::text, 2, '0')); end loop; end $$$$")
+        t.connect("dbx_po_pal")
+        t.cmd('p')
+        t.type_text("shop.t")
+        let list = ui.key("win").child("all").child("float").child("middle").child("palette").child("list")
+        assert t.shows("shop.t01") && !t.shows("shop.t30") && t.shows("found")
+        let r = po_rect(t, list)
+        t.send(.Wheel { x: r.x + 60.0, y: r.y + 60.0, dy: app.LINE_H * 5.0, precise: true })
+        assert !t.shows("shop.t01")
+        let x = r.x + r.w - 4.0
+        po_drag(mut t, x, po_rect(t, list.child("bar").child("thumb")).y + 4.0, r.y + r.h + 200.0)
+        assert t.s.app.windows[0].palette.is_some()
+        t.key(.Down)
+        // The arrows bring what they choose into view.
+        assert t.shows("shop.t02")
+        t.click(list.child("rows").child("p1"))
+        assert t.s.app.windows[0].palette.is_none() && t.s.app.windows[0].tabs.len() == 1
+        po_drop("dbx_po_pal")
+    }
+}
+
+test "[LOG-02] the log scrolls back over everything it holds, and a click shows a statement whole" {
+    provide { pq.Libpq, std.sys.Host } {
+        po_seed("dbx_po_log")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_po_log")
+        let tail = ""
+        for n in 0..60 { tail.push(" + $n") }
+        po_run(mut t, "select 7001$tail")
+        for n in 0..12 {
+            t.cmd('a')
+            t.type_text("select ${7100 + n}")
+            t.key(.Enter, ui.Mods { cmd: true })
+        }
+        t.run_command("log: show user")
+        let list = testkit.root().child("cols").child("main").child("log").child("list")
+        let r = po_rect(t, list)
+        assert t.w.rect_of(list.child("bar")).is_some()
+        let shown = t.s.app.log.len()
+        t.send(.Wheel { x: r.x + 60.0, y: r.y + 40.0, dy: -100000.0, precise: true })
+        let first: u64 = 0
+        for k in 0..shown { if t.s.app.log[k].sql.starts_with("select 7001") { first = k } }
+        let row = list.child("rows").child("e$first")
+        assert t.w.rect_of(row).is_some() && t.shows("1 row")
+        t.click(row)
+        assert t.s.app.windows[0].dialog is .Value { .. } && t.shows("+ 59")
+        t.key(.Escape)
+        assert t.s.app.windows[0].dialog is .Closed
+        // Back at the newest, what arrives is seen.
+        t.send(.Wheel { x: r.x + 60.0, y: r.y + 40.0, dy: 100000.0, precise: true })
+        assert t.w.rect_of(row).is_none() && t.s.app.windows[0].log_back == 0.0
+        po_drop("dbx_po_log")
+    }
+}
+
+test "[CONN-07] a connection's colour can be taken off again" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("name"), "plain")
+        t.click(testkit.form("colour").child("teal"))
+        assert t.s.app.windows[0].form.colour == "teal"
+        t.click(testkit.form("colour").child("none"))
+        assert t.s.app.windows[0].form.colour.is_empty()
+    }
+}
+
+test "[EDIT-02] SQL for review is broken into rows that hold every character" {
+    let text = "update \"shop\".\"item\" set \"name\" = '東京é and a rather longer value than fits' where \"id\" = 1;\n\ndelete from averyveryveryverylongnamewithoutanyspaces_at_all_in_it_whatever;"
+    for cols in 12..90 {
+        let pieces = app.wrapped(text, cols)
+        let at: u64 = 0
+        let back = ""
+        for n in 0..pieces.len() {
+            let p = pieces[n]
+            if n > 0 && p.part == 0 { back.push("\n") }
+            assert p.end > p.start || p.part == 0
+            assert std.text.str_width(text[p.start..p.end]) <= cols
+            back.push(text[p.start..p.end])
+            at = p.end
+        }
+        assert back == text && at == text.len()
+    }
+}

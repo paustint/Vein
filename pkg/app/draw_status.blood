@@ -48,9 +48,23 @@ priv fn transaction_controls(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         }
         .Idle => {
             v.text("tx", "Idle", l.note)
-            v.button_box("begin", "Begin", .Hug, .Fixed(22.0), l.dim, .Begin)
+            split(mut v, "after_tx", l)
+            v.button_box("begin", "Begin", .Hug, .Fixed(22.0), l.outline, .Begin)
         }
         _ => {}
     }
-    v.button_box("manual", if w.manual { "Manual commit" } else { "Auto commit" }, .Hug, .Fixed(22.0), if w.manual { l.item } else { l.dim }, .ToggleManual)
+    let label = if w.manual { "Manual commit" } else { "Auto commit" }
+    // Two arrows, not one: a click changes it, there is no menu to open.
+    v.row("manual", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 4.0, align: .Center, style: l.ghost }) { mut v =>
+        v.text("text", label, if w.manual { l.text } else { l.soft })
+        v.decorative()
+        theme.icon(mut v, "flip", .ChevronsUpDown, theme.MUTED, 12.0)
+    }
+    v.on_click(.ToggleManual)
+    v.describe_label(label)
+}
+
+/// A short line between what is only said and what can be pressed.
+priv fn split(mut v: ui.View<app.Act>, key: str, l: app.Look) {
+    v.row(key, ui.Box { w: .Fixed(13.0), h: .Fixed(14.0), justify: .Center }) { mut v => app.rule_v(mut v, "line", l) }
 }
