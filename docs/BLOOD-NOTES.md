@@ -93,3 +93,7 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `v.text` with a hugging height can cut the underscore off 12 pt mono text at some offsets: give it a `text_box` of the row's height.
 - A `v.scroll` with `align: .Center` does not centre its child: wrap it in a row with `justify: .Center`.
 - An overlay rect with `blocks_input: false` and an `on_click`, declared before the page, is above the page and below popups declared later.
+- A `v.field` keeps caret and undo by its `ui.Id` for as long as it is drawn, and resets them only when the drawn value differs. A field that comes to stand for something else (another row, tab, connection) with an equal value takes the old undo along: put the identity in its key.
+- An unannotated `[...]` literal is a fixed-size array without `.contains`: write `let xs: Vec<str> = [...]`.
+- A `catch` arm names the error type in full: `ui.desktop.Error.Unsupported => …`.
+- The test harness drops the `cmds` of messages the host answers with, so focus set there is not seen in tests.

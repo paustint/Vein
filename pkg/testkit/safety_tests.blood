@@ -33,7 +33,7 @@ test "[SAFE-01] a read-only connection refuses writes and says why editing is of
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.click(testkit.form("readonly"))
+        t.click(t.form("readonly"))
         sf_open(mut t, "dbx_sf_ro")
         assert t.shows("Read-only: this connection is read-only") && t.shows("READ-ONLY")
         t.edit_cell(0, 1, "nope")

@@ -147,15 +147,15 @@ test "[CONN-01] edit, duplicate, search and delete saved connections, with their
         let root = dir.join(".")?
         let t = testkit.start(root)
         defer t.close()
-        t.fill(testkit.form("name"), "shop")
-        t.fill(testkit.form("folder"), "work")
-        t.fill(testkit.form("password"), "hunter2")
+        t.fill(t.form("name"), "shop")
+        t.fill(t.form("folder"), "work")
+        t.fill(t.form("password"), "hunter2")
         t.choose("env", "staging")
-        t.click(testkit.form("actions").child("save"))
+        t.click(t.form("actions").child("save"))
         assert t.shows("STAGING") && t.shows("work")
         t.click(saved(0, "use"))
-        t.fill(testkit.form("name"), "store")
-        t.click(testkit.form("actions").child("save"))
+        t.fill(t.form("name"), "store")
+        t.click(t.form("actions").child("save"))
         assert t.s.app.profiles.len() == 1 && t.s.app.profiles[0].name == "store" && t.s.app.profiles[0].env == "staging"
         t.click(saved(0, "duplicate"))
         assert t.s.app.profiles.len() == 2 && t.shows("store copy")
@@ -178,9 +178,9 @@ test "[CONN-02] copy a connection as a URL without the password" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("url"), "postgres://u:topsecret@db.example:6432/app?sslmode=require")
-        t.click(testkit.form("apply_url"))
-        t.click(testkit.form("actions").child("save"))
+        t.fill(t.form("url"), "postgres://u:topsecret@db.example:6432/app?sslmode=require")
+        t.click(t.form("apply_url"))
+        t.click(t.form("actions").child("save"))
         t.click(saved(0, "url"))
         assert t.clipboard == "postgresql://u@db.example:6432/app?sslmode=require"
     }
@@ -192,13 +192,13 @@ test "[CONN-04] the root certificate and SSL mode reach libpq, and its error sho
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("port"), "54329")
-        t.fill(testkit.form("host"), testkit.HOST)
-        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.fill(t.form("port"), "54329")
+        t.fill(t.form("host"), testkit.HOST)
+        t.fill(t.form("password"), testkit.PASSWORD)
         t.choose("sslmode", "require")
         t.show_advanced()
-        t.fill(testkit.form("rootcert"), "/no/such/ca.pem")
-        t.click(testkit.form("actions").child("connect"))
+        t.fill(t.form("rootcert"), "/no/such/ca.pem")
+        t.click(t.form("actions").child("connect"))
         // libpq would go on without checking the certificate at all.
         assert t.shows("certificate file /no/such/ca.pem does not exist")
         let p = t.s.app.windows[0].profile
@@ -206,8 +206,8 @@ test "[CONN-04] the root certificate and SSL mode reach libpq, and its error sho
         let root = dir.join(".")?
         std.sys.write_text("$root/ca.pem", "")?
         t.host.home = root.clone()
-        t.fill(testkit.form("rootcert"), "~/ca.pem")
-        t.click(testkit.form("actions").child("connect"))
+        t.fill(t.form("rootcert"), "~/ca.pem")
+        t.click(t.form("actions").child("connect"))
         assert t.shows("does not support SSL")
     }
 }
@@ -220,7 +220,7 @@ test "[CONN-06] startup SQL runs on every connect, and a failure says so" {
         let t = testkit.start(dir.join(".")?)
         defer t.close()
         t.show_advanced()
-        t.fill(testkit.form("startup"), "set search_path = shop")
+        t.fill(t.form("startup"), "set search_path = shop")
         t.connect("dbx_tl_startup")
         t.cmd('t')
         t.type_text("select name from customer where id = 1")
@@ -230,7 +230,7 @@ test "[CONN-06] startup SQL runs on every connect, and a failure says so" {
         t.s.win = 2
         t.paint()
         t.show_advanced()
-        t.fill(testkit.form("startup"), "set nonsense = 1")
+        t.fill(t.form("startup"), "set nonsense = 1")
         t.connect("dbx_tl_startup")
         assert t.shows("Startup SQL failed")
         tl_drop("dbx_tl_startup")
@@ -314,8 +314,7 @@ test "[DATA-08] one row as a form, whose fields stage edits" {
         t.cmd('i')
         assert t.shows("Row 2")
         let w = t.s.app.windows[0]
-        let page = w.tabs[w.active].table.loaded
-        t.fill(testkit.root().child("cols").child("record").child("fields").child("f1-$page"), "beatrix")
+        t.fill(t.record_field(1), "beatrix")
         assert t.shows("1 change")
         t.cmd('s')
         t.cmd('s')

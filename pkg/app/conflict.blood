@@ -1,0 +1,121 @@
+/// A row someone else changed under a staged edit: what they made of it, and the
+/// choice between the two, without touching the other staged changes (EDIT-10).
+namespace app
+
+pub enum TheirRow {
+    Reading
+    /// What the row says now, for the columns staged here, and the version that says it.
+    Found { xmin: str, cells: Vec<model.CellEdit> }
+    Gone
+    Unread { why: str }
+}
+
+/// Columns named on the bar before it only counts the rest.
+priv const CONFLICT_COLUMNS: u64 = 3
+
+/// Reads the row that stopped the last apply, by its key, wherever the page now is.
+pub fn read_theirs(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    let t = w.tabs[i].table
+    if t.conflict.is_empty() || !(w.conn is .Connected) || w.apply.is_some() { return }
+    let .Some(meta) = t.meta else { return }
+    let .Some(n) = t.staged.find(t.conflict) else { return }
+    let sql = model.row_sql(t.rel, meta, t.staged.rows[n])
+    let job = app.bound(mut x, w, .Data, move sql, .Theirs { tab: w.tabs[i].id })
+    w.tabs[i].table.theirs = .Reading
+    w.tabs[i].table.theirs_job = job
+}
+
+pub fn theirs_arrived(mut t: app.TableTab, job: u64, results: Vec<dbcore.ResultSet>, message: str) {
+    if t.theirs_job != job { return }
+    t.theirs_job = 0
+    if !message.is_empty() || results.is_empty() {
+        t.theirs = .Unread { why: if message.is_empty() { "no answer" } else { message.clone() } }
+        return
+    }
+    let r = results[0]
+    if r.rows.is_empty() {
+        t.theirs = .Gone
+        return
+    }
+    let cells: Vec<model.CellEdit> = []
+    for c in 1..r.columns.len() {
+        let bad = r.invalid.any({ p => p.row == 0 && p.col == c })
+        cells.push(model.CellEdit { column: r.columns[c].name.clone(), value: if bad { .Some(app.NOT_TEXT) } else { r.rows[0][c].clone() } })
+    }
+    t.theirs = .Found { xmin: model.cell(r.rows[0], 0), cells: move cells }
+}
+
+priv fn settled(mut t: app.TableTab, notice: str) {
+    t.conflict = []
+    t.theirs = .Reading
+    t.theirs_job = 0
+    t.notice = notice.clone()
+    t.refresh()
+}
+
+/// Drops this row's edits alone.
+pub fn keep_theirs(mut t: app.TableTab) {
+    if t.applying { return }
+    let .Some(n) = t.staged.find(t.conflict) else { return }
+    t.staged.remember()
+    t.staged.drop_row(n)
+    settled(mut t, "Your change to that row was dropped. ⌘Z brings it back")
+}
+
+/// Puts this row's edits on top of the version that was just shown. They stay staged:
+/// saving them is still asked for, and fails again if the row changes once more.
+pub fn keep_mine(mut t: app.TableTab) {
+    if t.applying { return }
+    let .Some(n) = t.staged.find(t.conflict) else { return }
+    let seen = match t.theirs { .Found { xmin, .. } => xmin.clone(), _ => return }
+    t.staged.remember()
+    t.staged.rebase(n, seen)
+    settled(mut t, "Your change to that row now replaces theirs. Review and apply to save it")
+}
+
+priv fn said(v: Option<str>) -> str { match v { .Some(text) => "“${grid.display_text(text, 40)}”", .None => "NULL" } }
+
+pub fn conflict_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
+    if t.conflict.is_empty() || t.applying { return }
+    let .Some(n) = t.staged.find(t.conflict) else { return }
+    let .Some(meta) = t.meta else { return }
+    let edit = t.staged.rows[n]
+    let name = model.row_label(meta, edit.row)
+    let lines: Vec<str> = []
+    let head = "Reading what row $name says now…"
+    let found = false
+    let gone = false
+    match t.theirs {
+        .Reading => {}
+        .Gone => {
+            gone = true
+            head = if edit.delete { "Row $name has already been deleted" } else { "Row $name was deleted by someone else, so your change has nowhere to go" }
+        }
+        .Unread { why } => head = "Row $name could not be read: $why"
+        .Found { cells, .. } => {
+            found = true
+            head = if edit.delete { "Row $name was changed by someone else after you marked it for deletion" } else { "Row $name was changed by someone else" }
+            if !edit.delete {
+                for c in edit.cells {
+                    if lines.len() == CONFLICT_COLUMNS { break }
+                    for now in cells {
+                        if now.column == c.column { lines.push("${c.column}: yours ${said(c.value)}, theirs ${said(now.value)}") }
+                    }
+                }
+                let more = edit.cells.len() - std.num.min(edit.cells.len(), lines.len())
+                if more > 0 { lines.push(if more == 1 { "and 1 more column" } else { "and $more more columns" }) }
+            }
+        }
+    }
+    v.row("conflict", ui.Box { h: .Hug, min_h: 40.0, gap: 10.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        theme.icon(mut v, "icon", .CircleAlert, theme.ACCENT_TEXT, 14.0)
+        v.col("words", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+            v.text("head", head, l.text)
+            for k in 0..lines.len() { v.text("line$k", lines[k], l.note) }
+        }
+        if t.theirs is .Unread { .. } { app.button(mut v, "again", "Look again", l.outline, .ReadTheirs) }
+        if found { app.button(mut v, "mine", if edit.delete { "Delete it anyway" } else { "Keep mine" }, l.outline, .KeepMine) }
+        app.button(mut v, "theirs", if gone { "Drop my change" } else if edit.delete { "Keep the row" } else { "Keep theirs" }, l.outline, .KeepTheirs)
+    }
+    app.rule_h(mut v, "conflict_rule", l)
+}

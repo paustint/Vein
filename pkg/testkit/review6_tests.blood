@@ -364,7 +364,7 @@ test "[EDIT-02] U14 an edited row marked for deletion takes no more edits" {
         assert t.s.app.windows[0].tabs[0].grid.editing is .None && t.shows("marked for deletion")
         t.run_command("set cell to null")
         let page = r5_table(t).loaded
-        r4_act(mut t, .RecordField { row: 0, col: 1, page, text: "twice" })
+        r4_act(mut t, .RecordField { row: 0, id: t.s.app.windows[0].tabs[0].table.data.id_of(0), col: 1, page, text: "twice" })
         assert r4_shown(t, 0, 1) == "once"
         // Taking the mark back brings the edit back.
         t.cmd('z')

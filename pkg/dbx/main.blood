@@ -112,14 +112,18 @@ pub fn main() -> u8 {
         provide { ui.WindowHost } {
             provide { pq.Libpq } {
                 provide { ui.desktop.KeychainSys } {
-                    provide { ui.desktop.CredentialHost.Live } { run() }
+                    provide { ui.desktop.CredentialHost.Live } {
+                        provide { ui.desktop.DesktopSys } {
+                            provide { ui.desktop.Host.Live } { run() }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let dirs = folders()
     let h = host.open(dirs.0, dirs.1)
     defer h.shutdown()
@@ -180,7 +184,7 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
 }
 
 /// Runs queued effects and delivers what the database sent, until neither has more.
-priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.Msg>) needs { ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.Msg>) needs { ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     for _ in 0..100 {
         let msgs: Vec<app.Msg> = []
         let platform: Vec<app.Effect> = []
@@ -217,6 +221,7 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
                 .SetCursor { win, shape } => {
                     let _ = r.with_window(win, { mut sh => { let _ = sh.set_cursor(shape) } })
                 }
+                .Pick { ask } => { if picked(ask) is .Some(act) { msgs.push(app.Msg { win: ask.win, act: move act }) } }
                 .ReadClock { win } => msgs.push(app.Msg { win, act: .Clock { ms: now_ms() } })
                 _ => {}
             }
@@ -229,6 +234,23 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
         if msgs.is_empty() && s.ctx.outbox.is_empty() { break }
         for m in move msgs { deliver(mut s, mut r, move m) }
     }
+}
+
+/// Shows the system's file panel and waits for it. Nothing when it was cancelled.
+priv fn picked(ask: app.PickFile) -> Option<app.Act> needs { ui.desktop.Host } {
+    let kinds = [k.clone() for k in ask.kinds]
+    let path: Option<str> = .None
+    try {
+        if ask.save {
+            path = ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some(ask.title.clone()), default_name: if ask.name.is_empty() { .None } else { .Some(ask.name.clone()) }, allowed_extensions: move kinds })?
+        } else if ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(ask.title.clone()), allowed_extensions: move kinds })? is .Some(paths) && !paths.is_empty() {
+            path = .Some(paths[0].clone())
+        }
+    } catch {
+        ui.desktop.Error.Unsupported => return .Some(.Status { text: "This system has no file panel here: type the path" }),
+        _ => return .Some(.Status { text: "The file panel could not be opened: type the path" }),
+    }
+    match path { .Some(p) => .Some(.FilePicked { path: p.clone() }), .None => .None }
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } {
@@ -328,6 +350,28 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
         apply(mut s, .Grid { tab, msg: .CommitEdit { advance: false } })
         if what == "review" { apply(mut s, .Review) }
     }
+    if what == "conflict" {
+        // The first row, edited, was changed by someone else meanwhile.
+        let tab = s.windows[0].tabs[s.windows[0].active].id
+        apply(mut s, .Grid { tab, msg: .Key { key: .Home, shift: false, cmd: true, w: 1000.0, h: 600.0 } })
+        let keys: Vec<ui.KeyIn> = [.Right, .Enter]
+        for key in keys { apply(mut s, .Grid { tab, msg: .Key { key, shift: false, cmd: false, w: 1000.0, h: 600.0 } }) }
+        apply(mut s, .Grid { tab, msg: .Draft { text: "Edited here" } })
+        apply(mut s, .Grid { tab, msg: .CommitEdit { advance: false } })
+        s.windows[0].tabs[s.windows[0].active].table.staged.rebase(0, "3")
+        apply(mut s, .Review)
+        apply(mut s, .ApplyChanges)
+        settle(mut h, mut s)
+    }
+    if what == "import" {
+        apply(mut s, .ImportDialog)
+        apply(mut s, .DialogPath { text: setting("FILE") ?? "" })
+        apply(mut s, .Import)
+        settle(mut h, mut s)
+        apply(mut s, .ImportMap { col: 1 })
+    }
+    if what == "history" { apply(mut s, .QueryHistory) }
+    if what == "dump" { apply(mut s, .DumpDialog { restore: false }) }
     if what == "columns" { apply(mut s, .ColumnsDialog) }
     if what == "more" { apply(mut s, .Menu { menu: .More }) }
     if what == "connection" { apply(mut s, .Menu { menu: .Connection }) }
@@ -346,5 +390,17 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
         apply(mut s, .FormMenu { menu: .Ssl })
     }
     if what == "log" { apply(mut s, .ToggleLog) }
+    if what == "find" {
+        apply(mut s, .Find)
+        apply(mut s, .FindText { text: "e" })
+    }
+    if what == "cell" {
+        // The first cell that wants the big editor.
+        let t = s.windows[0].active
+        let data = s.windows[0].tabs[t].table.data
+        let col: u64 = 0
+        for c in 0..data.columns.len() { if data.is_long(c) { col = c } }
+        apply(mut s, .OpenCell { row: 0, id: data.id_of(0), col, page: s.windows[0].tabs[t].table.loaded })
+    }
     settle(mut h, mut s)
 }

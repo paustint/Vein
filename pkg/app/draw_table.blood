@@ -30,10 +30,11 @@ pub fn table_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         app.labelled(mut v, "columns", .Columns3, "Columns", theme.SECONDARY, if w.dialog is .Columns { .. } { l.lit } else { l.ghost }, .ColumnsDialog)
         app.icon_button(mut v, "more", .Ellipsis, "More actions", theme.SECONDARY, more, .Menu { menu: .More })
     }
-    if t.filter_open && !t.show_structure { filter_row(t, l, mut v) }
+    if t.filter_open && !t.show_structure { filter_row(tab, t, l, mut v) }
     if !t.show_structure { chips(t, l, mut v) }
     app.rule_h(mut v, "rule", l)
     note(w.tabs[w.active], l, mut v)
+    app.conflict_bar(t, l, mut v)
     if t.show_structure {
         structure(t, l, mut v)
     } else {
@@ -44,7 +45,7 @@ pub fn table_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
 }
 
 /// Picks rows by a column, or by SQL.
-priv fn filter_row(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
+priv fn filter_row(tab: u64, t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     app.rule_h(mut v, "filter_rule", l)
     app.bar(mut v, "filter", l.strip) { mut v =>
         app.segments(mut v, "mode") { mut v =>
@@ -53,7 +54,7 @@ priv fn filter_row(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
         }
         if t.filter_sql {
             v.text("lead", "WHERE", l.section)
-            v.field("where", "price > 10 and name like 'a%'", t.where_draft, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field, font: .Some(theme.mono(12.0)) }, { move x => app.Act.WhereText { text: x } })
+            v.field("where$tab", "price > 10 and name like 'a%'", t.where_draft, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field, font: .Some(theme.mono(12.0)) }, { move x => app.Act.WhereText { text: x } })
             v.describe_label("WHERE")
             v.on_key(.Enter, ui.Mods {}, app.Act.ApplyWhere)
             v.on_key(.Up, ui.Mods {}, app.Act.HistoryStep { delta: 1 })
@@ -70,7 +71,7 @@ priv fn filter_row(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
                 if t.filter_menu == .Op { op_menu(t, l, mut v) }
             }
             if t.filter_op.takes_value() {
-                v.field("value", "Value", t.filter_value, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field }, { move x => app.Act.FilterValue { text: x } })
+                v.field("value$tab", "Value", t.filter_value, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field }, { move x => app.Act.FilterValue { text: x } })
                 v.on_key(.Enter, ui.Mods {}, app.Act.AddFilter)
             } else {
                 app.gap(mut v, "no_value")
@@ -275,9 +276,12 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         }
         let t = w.tabs[w.active]
         let names = t.data_columns()
+        let id = if is_table { t.table.data.id_of(row) } else { "" }
         v.scroll("fields", ui.Box { h: .Fill, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
             for c in 0..names.len() {
                 let value = if is_table { t.table.data.value(row, c) } else { t.query.data.value(row, c) }
+                // A generated column, or a value that is not text, has nothing to edit with.
+                let writable = is_table && t.table.editable() && cell_refusal(t.table, row, c) is .None
                 // The name stands close to its own value and apart from the one before.
                 v.row("n$c", ui.Box { h: .Fixed(30.0), gap: 6.0, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 5.0, specified: true } }) { mut v =>
                     if is_table && t.table.data.is_key(c) { v.row("key", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v => theme.icon(mut v, "icon", .KeyRound, theme.WARNING, 12.0) } }
@@ -286,9 +290,9 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                     if is_table && t.table.meta is .Some(m) { for info in m.columns { if info.name == names[c] { type_name = info.type_name.clone() } } }
                     if !type_name.is_empty() { v.text("type", type_name, l.faint) }
                     let unset = is_table && t.table.data.by_default(row, c)
-                    if is_table && t.table.editable() && !t.table.data.is_required(c) {
+                    if writable && !t.table.data.is_required(c) {
                         let page = t.table.loaded
-                        null_pill(mut v, value.is_none() && !unset, names[c], .RecordNull { row, col: c, page })
+                        null_pill(mut v, value.is_none() && !unset, names[c], .RecordNull { row, id: id.clone(), col: c, page })
                     } else if value.is_none() {
                         v.text("null", if unset { "DEFAULT" } else { "NULL" }, l.note)
                     }
@@ -296,15 +300,24 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                 let text = value ?? ""
                 // A one-line field would rewrite line breaks, tabs and control
                 // characters: such a value is only shown.
-                if is_table && t.table.editable() && ui.field_single_line(text) == text && text.len() <= 2000 {
-                    // A new page makes new fields, so the keyboard does not stay on another row.
+                if writable && ui.field_single_line(text) == text && text.len() <= 2000 {
+                    // Another row or page makes new fields, so the keyboard does not stay on another row
+                    // and undo does not bring back what another row held.
                     let page = t.table.loaded
                     // Nothing in the field is one of three things, and it says which.
                     let blank = if value.is_some() { "Empty" } else if t.table.data.by_default(row, c) { "DEFAULT" } else { "NULL" }
-                    v.field("f$c-$page", blank, text, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field }, { move x => app.Act.RecordField { row, col: c, page, text: x } })
+                    let row_id: str = id.clone()
+                    v.field(app.record_field_key(c, page, id), blank, text, ui.FieldSpec { h: .Fixed(theme.CONTROL_H), style: l.field }, { move x => app.Act.RecordField { row, id: row_id.clone(), col: c, page, text: x } })
                     v.describe_label(names[c])
                 } else {
                     v.col("f$c", ui.Box { h: .Hug, min_h: 24.0, pad: ui.Insets.xy(2.0, 3.0) }) { mut v => v.text("t", grid.display_text(text, 400), l.code) }
+                }
+                // Read or edited in full, in a window of its own.
+                let page = if is_table { t.table.loaded } else { t.query.job }
+                let json = is_table && t.table.data.is_long(c)
+                if json || text.len() > LONG_VALUE || ui.field_single_line(text) != text {
+                    v.button_box("open$c", "Open in full", .Hug, .Fixed(22.0), l.dim, .OpenCell { row, id: id.clone(), col: c, page })
+                    v.describe_label("Open ${names[c]} in full")
                 }
             }
             v.spacer("end", .Fill, .Fixed(12.0))
@@ -356,6 +369,15 @@ priv fn split_input(e: ui.InputEvent, held: bool, shape: ui.PointerCursor, h: f3
 }
 
 priv const SPLIT_H: f32 = 9.0
+/// Longer values than this do not fit their line of the record sidebar.
+priv const LONG_VALUE: u64 = 60
+
+/// A statement's place, and how much it answered.
+priv fn result_name(r: dbcore.ResultSet, n: u64) -> str {
+    if r.columns.is_empty() { return "Result ${n + 1}" }
+    let rows = r.rows.len()
+    "Result ${n + 1} · ${app.grouped(rows)}${if r.truncated { "+" } else { "" }} ${if rows == 1 { "row" } else { "rows" }}"
+}
 
 pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
@@ -375,11 +397,15 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         app.labelled(mut v, "format", .AlignLeft, "Format", theme.SECONDARY, l.ghost, .FormatSql)
         app.labelled(mut v, "explain", .Route, "Explain", theme.SECONDARY, l.ghost, .Explain { analyze: false })
         app.gap(mut v, "fill")
-        if t.query.conflicted { app.button(mut v, "reload", "Reload from disk", l.danger, .ReloadScratch) }
+        if t.query.conflicted {
+            app.button(mut v, "reload", "Reload from disk", l.outline, .ReloadScratch)
+            app.button(mut v, "overwrite", "Overwrite the file", l.danger, .OverwriteScratch)
+        }
         v.text("file", if t.query.file.is_empty() { "Not saved yet" } else { t.query.file.clone() }, l.note)
         app.icon_button(mut v, "history", .History, "Query history", theme.SECONDARY, l.ghost, .QueryHistory)
     }
     app.rule_h(mut v, "actions_rule", l)
+    app.find_bar(tab, t.query, l, mut v)
     // The editor takes the top part; with no results yet it takes everything.
     let editor_h: ui.Sizing = if t.query.data.columns.is_empty() { .Fill } else { .Fixed(v.vp().h * t.query.split) }
     v.row("editor_area", ui.Box { h: editor_h, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
@@ -387,19 +413,8 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         v.scope("e$tab", { move m: editor.Msg => app.Act.Editor { tab, msg: m } }) { mut c =>
             editor.draw(t.query.editor, t.query.spans.view_of(), mut c)
         }
-        let lines = t.query.editor.line_count()
         let rows = if editor_h is .Fixed { pt } { ((pt - 12.0) / editor.LINE_H).to_u64() } else { t.query.editor.rows }
-        if lines > rows {
-            let place = app.Scroller { at: t.query.editor.top.to_f32(), grab: t.query.bar_grab }
-            let track = rows.to_f32() * editor.LINE_H
-            let cols = t.query.editor.cols
-            v.col("hold", ui.Box { w: .Fixed(grid.BAR_W), h: .Fill }) { mut v => app.scroller_bar(mut v, "bar", place, lines, rows, track, theme.CANVAS) }
-            v.on_input({ move e =>
-                if e.kind is .Wheel { dx, dy, .. } { .Send(.Editor { tab, msg: editor.Msg { act: .Scroll { dy, dx }, rows, cols } }) }
-                else if place.input(e, lines, rows, editor.LINE_H, track) is .Some(to) { .Send(.EditorBar { tab, top: std.f32.round(to.at).to_u64(), grab: to.grab }) }
-                else { .Pass }
-            })
-        }
+        app.editor_scrollbar(mut v, tab, t.query.editor, t.query.bar_grab, rows)
     }
     // A text cursor over the editor.
     let shape = w.pointer
@@ -423,7 +438,7 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     if t.query.results.len() > 1 {
         v.row("results_bar", ui.Box { h: .Fixed(34.0), gap: 4.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             for n in 0..t.query.results.len() {
-                v.button_box("res$n", "Result ${n + 1}", .Hug, .Fixed(24.0), if n == t.query.shown { l.on } else { l.item }, .ShowResult { index: n })
+                v.button_box("res$n", result_name(t.query.results[n], n), .Hug, .Fixed(24.0), if n == t.query.shown { l.on } else { l.item }, .ShowResult { index: n })
             }
         }
     }

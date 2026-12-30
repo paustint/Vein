@@ -212,18 +212,23 @@ test "[EDIT-02] R45 a value the one-line field would rewrite is not edited in it
         let (x, y) = t.cell(0, 1)
         t.click_at(x, y)
         t.key(.Enter)
+        // The editor of long values takes it, and keeps every character of it.
+        assert t.s.app.windows[0].dialog is .Cell { .. }
         t.type_text("X")
-        t.key(.Enter)
-        assert r4_staged(t) == 0
-        t.key(.Escape)
+        t.cmd('s')
+        assert r4_staged(t) == 1
+        r4_apply(mut t)
+        assert r4_value("dbx_r4_field", "select encode(convert_to(name, 'UTF8'), 'hex') from shop.item where id = 1") == "58$before"
+        testkit.exec("dbx_r4_field", "update shop.item set name = substr(name, 2) where id = 1")
+        t.cmd('r')
         // In the record panel: no field for it, and a rewritten value is refused.
         let (x, y) = t.cell(0, 1)
         t.click_at(x, y)
         t.run_command("record")
-        assert t.w.rect_of(app.record_field_id(0, t.s.app.windows[0].tabs[0].table.loaded)).is_some()
-        assert t.w.rect_of(app.record_field_id(1, t.s.app.windows[0].tabs[0].table.loaded)).is_none()
+        assert t.w.rect_of(t.record_field(0)).is_some()
+        assert t.w.rect_of(t.record_field(1)).is_none()
         let page = t.s.app.windows[0].tabs[0].table.loaded
-        r4_act(mut t, .RecordField { row: 0, col: 1, page, text: "a b c d" })
+        r4_act(mut t, .RecordField { row: 0, id: t.s.app.windows[0].tabs[0].table.data.id_of(0), col: 1, page, text: "a b c d" })
         assert r4_staged(t) == 0
         r4_apply(mut t)
         assert r4_value("dbx_r4_field", "select encode(convert_to(name, 'UTF8'), 'hex') from shop.item where id = 1") == before
@@ -258,14 +263,14 @@ test "[EDIT-08] R47 staged rows do not follow to another saved connection or ser
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("name"), "other place")
-        t.fill(testkit.form("port"), "54329")
-        t.fill(testkit.form("host"), testkit.HOST)
-        t.fill(testkit.form("password"), testkit.PASSWORD)
-        t.fill(testkit.form("dbname"), "dbx_r4_server")
+        t.fill(t.form("name"), "other place")
+        t.fill(t.form("port"), "54329")
+        t.fill(t.form("host"), testkit.HOST)
+        t.fill(t.form("password"), testkit.PASSWORD)
+        t.fill(t.form("dbname"), "dbx_r4_server")
         t.choose("sslmode", "disable")
-        t.click(testkit.form("actions").child("save"))
-        t.fill(testkit.form("name"), "here")
+        t.click(t.form("actions").child("save"))
+        t.fill(t.form("name"), "here")
         r4_open(mut t, "dbx_r4_server")
         assert !t.s.app.windows[0].server.is_empty()
         t.edit_cell(0, 1, "staged")
@@ -360,10 +365,10 @@ test "[CONN-02] R50 settings in a URL are kept, or said to be ignored" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("url"), "postgres://postgres:${testkit.PASSWORD}@127.0.0.1:54329/dbx_r4_url?sslmode=disable&options=-c%20default_transaction_read_only%3Don&target_session_attrs=any&wibble=1")
-        t.click(testkit.form("apply_url"))
+        t.fill(t.form("url"), "postgres://postgres:${testkit.PASSWORD}@127.0.0.1:54329/dbx_r4_url?sslmode=disable&options=-c%20default_transaction_read_only%3Don&target_session_attrs=any&wibble=1")
+        t.click(t.form("apply_url"))
         assert t.shows("Ignored from the URL: wibble") && t.shows("target_session_attrs=any")
-        t.click(testkit.form("actions").child("connect"))
+        t.click(t.form("actions").child("connect"))
         t.pump()
         assert t.s.app.windows[0].conn is .Connected
         t.click_schema("shop")

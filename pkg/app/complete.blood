@@ -214,7 +214,7 @@ pub fn shown_suggestion(w: app.Win, t: app.Tab) -> bool {
 pub fn suggestion_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(c) = w.suggest else { return }
     v.row("suggest", ui.Box { h: .Fixed(app.LINE_H), gap: 4.0, align: .Center, style: l.raised, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-        v.text("key", "⌘J", l.note)
+        v.text("key", "⇥ takes the first, ⌘J lists them", l.note)
         for n in 0..c.all.len() {
             v.button_box("s$n", c.all[n].text, .Hug, .Fixed(22.0), l.item, .SuggestPick { index: n })
         }

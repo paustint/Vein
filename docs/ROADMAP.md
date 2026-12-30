@@ -45,6 +45,7 @@ Not ticked on purpose: CONN-03 (real Keychain untried), PERF-06 (memory, see STA
 - [x] IO-03  - [x] IO-04  - [x] IO-05  - [x] CONN-05  - [x] CONN-06
 - [x] CAT-06  - [x] CAT-07  - [x] DATA-08  - [x] DATA-09  - [x] DATA-10
 - [x] SQL-09  - [x] SQL-10  - [x] LOG-03  - [x] WIN-05  - [ ] PERF-06
+- [x] EDIT-09  - [x] EDIT-10  - [x] SQL-11  - [x] IO-06 (the panels themselves are unseen until the Mac)
 
 ## M7 P2
 - [x] CAT-08  - [x] DDL-01

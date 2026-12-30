@@ -92,7 +92,7 @@ test "[EDIT-08] R55 rows read from an unknown server are not taken for the next 
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("user"), "dbx_r5_user")
+        t.fill(t.form("user"), "dbx_r5_user")
         r4_open(mut t, "dbx_r5_unknown")
         // Within one session an answer is not needed.
         t.edit_cell(0, 1, "same session")
@@ -238,7 +238,7 @@ test "[SAFE-01] R64 a read-only connection is refused writes here too, and says 
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.click(testkit.form("readonly"))
+        t.click(t.form("readonly"))
         r4_open(mut t, "dbx_r5_readonly")
         assert !t.shows("does not enforce read-only")
         // As a pooler that drops `options` leaves the session.
@@ -378,8 +378,8 @@ test "[EDIT-01] R70 deleting is not undone by a mixed selection, and an erased N
 
         // The record's field, and the grid's.
         let page = r5_table(t).loaded
-        r4_act(mut t, .RecordField { row: 0, col: 3, page, text: "x" })
-        r4_act(mut t, .RecordField { row: 0, col: 3, page, text: "" })
+        r4_act(mut t, .RecordField { row: 0, id: t.s.app.windows[0].tabs[0].table.data.id_of(0), col: 3, page, text: "x" })
+        r4_act(mut t, .RecordField { row: 0, id: t.s.app.windows[0].tabs[0].table.data.id_of(0), col: 3, page, text: "" })
         assert r4_staged(t) == 0
         let (x, y) = t.cell(0, 3)
         t.click_at(x, y)
@@ -534,7 +534,7 @@ test "[CONN-03] R73 a bullet deleted from the masked password clears it rather t
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("password"), "abc")
+        t.fill(t.form("password"), "abc")
         assert t.s.app.windows[0].form.password == "abc"
         // Deletes the "b"; from the bullets alone it could be any of the three.
         t.key(.Left)
@@ -635,19 +635,19 @@ test "[CONN-03] C5 the old password goes only once its replacement is stored" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("name"), "work")
-        t.fill(testkit.form("host"), "old.example")
-        t.fill(testkit.form("password"), "secret")
-        t.click(testkit.form("actions").child("save"))
+        t.fill(t.form("name"), "work")
+        t.fill(t.form("host"), "old.example")
+        t.fill(t.form("password"), "secret")
+        t.click(t.form("actions").child("save"))
         let old = t.s.app.profiles[0].account()
         assert t.keychain.get_cloned(old) == .Some("secret")
         t.keychain_denied = true
-        t.fill(testkit.form("host"), "new.example")
-        t.click(testkit.form("actions").child("save"))
+        t.fill(t.form("host"), "new.example")
+        t.click(t.form("actions").child("save"))
         assert t.keychain.get_cloned(old) == .Some("secret") && t.shows("keychain refused")
         t.keychain_denied = false
-        t.fill(testkit.form("host"), "newer.example")
-        t.click(testkit.form("actions").child("save"))
+        t.fill(t.form("host"), "newer.example")
+        t.click(t.form("actions").child("save"))
         assert t.keychain.get_cloned(t.s.app.profiles[0].account()) == .Some("secret")
 
         // A restored window whose password is withheld does not connect without it.
@@ -731,11 +731,11 @@ test "[IO-05] A2 a URL's sslmode is neither a command to paste nor a mode to con
         let url = "postgres://u@127.0.0.1:1/app?sslmode=prefer;curl%20x|sh"
         let .Some(pair) = model.profile_from_url(url) else { assert false; return }
         assert app.dump_command(app.Dump { path: "/tmp/x.sql" }, pair.0).contains("PGSSLMODE='prefer;curl x|sh' ")
-        t.fill(testkit.form("url"), url)
-        t.click(testkit.form("apply_url"))
-        t.click(testkit.form("actions").child("connect"))
+        t.fill(t.form("url"), url)
+        t.click(t.form("apply_url"))
+        t.click(t.form("actions").child("connect"))
         assert t.shows("invalid sslmode value") && t.s.app.windows[0].conn is .Disconnected
-        t.click(testkit.form("actions").child("save"))
+        t.click(t.form("actions").child("save"))
         assert t.s.app.profiles.is_empty()
     }
 }

@@ -13,10 +13,10 @@ priv fn require_bigcat() needs { pq.Libpq } {
 
 /// Fills the connection form without connecting, so that only connecting is timed.
 priv fn fill_form(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    t.fill(testkit.form("port"), "54329")
-    t.fill(testkit.form("host"), testkit.HOST)
-    t.fill(testkit.form("password"), testkit.PASSWORD)
-    t.fill(testkit.form("dbname"), db)
+    t.fill(t.form("port"), "54329")
+    t.fill(t.form("host"), testkit.HOST)
+    t.fill(t.form("password"), testkit.PASSWORD)
+    t.fill(t.form("dbname"), db)
 }
 
 /// Connects the way `dbx.main`'s loop does: while a connection is being set up it only looks at
@@ -63,7 +63,7 @@ test "[PERF-01] connect to a usable sidebar, 300 schemas" {
             defer t.close()
             fill_form(mut t, perf.BIG)
             let t0 = std.perf.now_ns()
-            t.click(testkit.form("actions").child("connect"))
+            t.click(t.form("actions").child("connect"))
             samples.push(perf.since_us(t0))
             assert t.lists("tenant_001")
         }

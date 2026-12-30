@@ -30,3 +30,10 @@ Worked through the 15 items of `reviews/2026-12-29-antigravity-design.md`: centr
 Review, bars on their own ground, draggable split, Structure toolbar, sidebar footer, menus and palette that close on a press
 outside, Columns as a list under its button, record sidebar with types, NULL and row steps, a log that scrolls and opens.
 Elapsed time beside Stop. New: `app/viewer.blood`, `app/scroller.blood`, `testkit/polish_tests.blood`. Not followed: see DECISIONS 36, 37.
+
+## 2026-12-29 usability audit and fourth Codex review
+Fixed first: a record-sidebar field kept its undo across rows and could write one row's value into another (fields are keyed by
+row now, and the act checks the row). Tabs and CR inside literals are marked in Review; generated columns take no edits. New: cell
+editor, find/replace, conflicts settled per row, Browse… with the system's panels, separator and mapping list in Import, plain reads
+that leave no transaction in manual commit, overwrite for a file changed on disk, Tab takes the offered name, sidebar folds (cmd-\).
+cmd-R reads columns and keys again; following a key keeps other tabs' filters. Tests in `testkit/usability_tests.blood`.

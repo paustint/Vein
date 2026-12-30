@@ -104,8 +104,12 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
         return
     }
     if w.tabs[i].query.running { return }
-    app.begin_if_manual(mut x, mut w, sql)
-    let statement = dbcore.Statement { sql: sql.clone(), row_cap: app.QUERY_ROW_CAP }
+    // In manual mode a plain read outside a transaction leaves none open behind it: it
+    // runs in one of its own that the server keeps from writing, and that ends with it.
+    let alone = w.manual && w.tx is .Idle && !x.session_busy(w.id) && sqltext.plainly_reads(sql)
+    if !alone { app.begin_if_manual(mut x, mut w, sql) }
+    w.tabs[i].query.alone = alone
+    let statement = dbcore.Statement { sql: sql.clone(), row_cap: app.QUERY_ROW_CAP, read_only: alone }
     let job = app.send(mut x, w, w.session_key(), .User, move statement, .Query { tab: w.tabs[i].id })
     w.tabs[i].query.running = true
     w.tabs[i].query.since = 0
@@ -118,12 +122,15 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
     w.tabs[i].query.notices = ""
 }
 
+/// The selection is what to run, unless it is only the match the find bar stands on.
+priv fn QueryTab.runs_selection(q: app.QueryTab) -> bool { q.editor.has_selection() && q.at_match().is_none() }
+
 /// Runs, or asks first when the SQL is destructive.
 pub fn request_run(mut x: app.Ctx, mut w: app.Win, i: u64, all: bool) {
     let text = w.tabs[i].query.editor.text_lf().to_owned()
     let sql = ""
     let at: u64 = 0
-    if w.tabs[i].query.editor.has_selection() {
+    if w.tabs[i].query.runs_selection() {
         sql = w.tabs[i].query.editor.selected_text()
         at = std.num.min(w.tabs[i].query.editor.caret(), w.tabs[i].query.editor.anchor())
     } else if all {
@@ -152,7 +159,7 @@ pub fn explain(mut x: app.Ctx, mut w: app.Win, i: u64, analyze: bool) {
     let text = w.tabs[i].query.editor.text_lf().to_owned()
     let sql = ""
     let at: u64 = 0
-    if w.tabs[i].query.editor.has_selection() {
+    if w.tabs[i].query.runs_selection() {
         sql = w.tabs[i].query.editor.selected_text()
         at = std.num.min(w.tabs[i].query.editor.caret(), w.tabs[i].query.editor.anchor())
     } else if sqltext.statement_at(text, w.tabs[i].query.editor.caret()) is .Some(s) {
@@ -209,6 +216,12 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
             let detail = e.detail.clone()
             t.query.message.push(" — $detail")
         }
+        if !e.hint.is_empty() {
+            let hint = e.hint.clone()
+            t.query.message.push(" — Hint: $hint")
+        }
+        // Something under the query writes: that is for a transaction the user ends.
+        if t.query.alone && e.sqlstate == "25006" { t.query.message.push(" — Nothing was changed. This query writes: press Begin, then run it again") }
         if e.position > 0 && t.query.editor.revision() == t.query.ran_rev {
             let at = t.query.editor.byte_after_chars(t.query.ran_at, e.position - 1 - std.num.min(e.position - 1, added_before(t.query.ran_sql)))
             let _ = editor.update(mut t.query.editor, editor.Msg { act: .ShowError { at } })
@@ -278,6 +291,7 @@ pub fn editor_message(mut x: app.Ctx, mut w: app.Win, i: u64, move msg: editor.M
     if w.tabs[i].query.editor.revision() == before { return }
     let _ = editor.update(mut w.tabs[i].query.editor, editor.Msg { act: .ClearError })
     w.tabs[i].query.spans = app.highlight(w.tabs[i].query.editor.text_lf())
+    app.look_again(mut w.tabs[i].query)
     let fresh = w.tabs[i].query.file.is_empty()
     if fresh {
         let name = unused_name(x.scratch_files, w.tabs[i].query.folder)

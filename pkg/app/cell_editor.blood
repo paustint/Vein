@@ -1,0 +1,280 @@
+/// The editor for a value that does not fit one line of the grid (EDIT-09).
+namespace app
+
+/// Longer JSON than this is shown in one colour and not checked as it is typed.
+priv const JSON_MOST: u64 = 200_000
+/// Lines of the editor in a window with room for them.
+priv const CELL_LINES: u64 = 24
+
+pub struct CellText {
+    /// The cell by what it is, not where: rows move while the dialog is open.
+    pub tab: u64
+    pub row: str
+    pub column: str
+    pub type_name: str = ""
+    pub json: bool = false
+    /// jsonb: the server keeps no blanks, so they are no change.
+    pub loose: bool = false
+    pub required: bool = false
+    /// What the cell held when it was opened.
+    pub original: Option<str> = .None
+    pub by_default: bool = false
+    pub editor: editor.State
+    pub spans: Vec<editor.Span> = []
+    /// The text's revision that holds nothing typed.
+    pub clean: u64 = 0
+    pub error: str = ""
+    /// Escape was pressed once over a text not saved.
+    pub leaving: bool = false
+    pub bar_grab: Option<f32> = .None
+}
+
+pub fn cell_scope_id() -> ui.Id { app.dialog_id().child("text").child("cell") }
+
+pub fn cell_editor_id() -> ui.Id { editor.area_id(app.cell_scope_id()) }
+
+priv fn json_spans(text: str) -> Vec<editor.Span> {
+    if text.len() > JSON_MOST { return [] }
+    let out: Vec<editor.Span> = []
+    for t in sqltext.json_tokens(text) {
+        let kind: editor.SpanKind = match t.kind { .Key => .Ident, .Text => .String, .Number => .Number, .Word => .Keyword, .Mark => .Operator }
+        out.push(editor.Span { start: t.start, end: t.end, kind })
+    }
+    out
+}
+
+/// Whether anything was typed that the cell does not hold.
+pub fn CellText.changed(c: app.CellText) -> bool {
+    if c.editor.revision() == c.clean { return false }
+    let text = c.editor.text()
+    let .Some(was) = c.original else { return true }
+    if text == was { return false }
+    if !c.loose { return true }
+    let now = sqltext.format_json(text)
+    now is .None || now != sqltext.format_json(was)
+}
+
+/// The value in reading form, with the stored form beside it when that differs.
+priv fn read_value(title: str, value: Option<str>) -> app.Dialog {
+    let .Some(text) = value else { return .Value { title: title.clone(), text: "NULL" } }
+    if (text.starts_with("{") || text.starts_with("[")) && text.len() < JSON_MOST {
+        if sqltext.format_json(text) is .Some(shown) && shown != text {
+            return .Value { title: title.clone(), text: shown.clone(), other: text.clone() }
+        }
+    }
+    .Value { title: title.clone(), text: text.clone() }
+}
+
+/// Swaps a value between the two ways of writing it.
+pub fn swap_value(mut dialog: app.Dialog) {
+    let old = std.mem.replace(mut dialog, .Closed)
+    dialog = match move old {
+        .Value { title, text, sql, other, .. } if !other.is_empty() => app.Dialog.Value { title, text: other, sql, other: text }
+        kept => move kept
+    }
+}
+
+/// Opens a cell of tab `i`: to edit when it can be, else to read.
+pub fn open_cell(mut w: app.Win, i: u64, row: u64, col: u64, mut cmds: ui.Cmds<app.Msg>) {
+    let is_table = w.tabs[i].kind is .Table
+    let value = if is_table { w.tabs[i].table.data.value(row, col) } else { w.tabs[i].query.data.value(row, col) }
+    let names = w.tabs[i].data_columns()
+    if col >= names.len() { return }
+    let name = names[col].clone()
+    let known = is_table && row < w.tabs[i].table.data.ids.len()
+    if !known || !w.tabs[i].table.editable() || cell_refusal(w.tabs[i].table, row, col).is_some() {
+        w.dialog = read_value(name, value)
+        return
+    }
+    let t = w.tabs[i].table
+    let type_name = ""
+    if t.meta is .Some(m) { for info in m.columns { if info.name == name { type_name = info.type_name.clone() } } }
+    let oid: u32 = 0
+    if t.columns_result is .Some(r) && col < r.columns.len() { oid = r.columns[col].type_oid }
+    let json = app.column_kind(oid) is .Json
+    let loose = oid == JSONB
+    let text = value.clone() ?? ""
+    // A long line of jsonb is not for reading, and its blanks mean nothing.
+    if loose && text.len() < JSON_MOST && sqltext.format_json(text) is .Some(shown) { text = shown.clone() }
+    let state = editor.State.new(text)
+    state.focused = true
+    let clean = state.revision()
+    let spans = if json { json_spans(state.text_lf()) } else { [] }
+    let cell = app.CellText {
+        tab: w.tabs[i].id, row: t.data.ids[row].clone(), column: name, type_name, json, loose
+        required: t.data.is_required(col), original: value.clone(), by_default: t.data.by_default(row, col)
+        editor: move state, spans: move spans, clean
+    }
+    w.dialog = .Cell { cell: move cell }
+    cmds.focus(app.cell_editor_id())
+}
+
+priv const JSONB: u32 = 3802
+
+/// Applies `body` to the open cell editor, if there is one.
+pub fn edit_cell_text(mut w: app.Win, body: |mut app.CellText| -> ()) {
+    if !(w.dialog is .Cell { .. }) { return }
+    let .Cell { cell } = std.mem.replace(mut w.dialog, .Closed) else { return }
+    let c = move cell
+    body(mut c)
+    w.dialog = .Cell { cell: move c }
+}
+
+pub fn cell_message(mut x: app.Ctx, mut w: app.Win, move msg: editor.Msg) {
+    if !(w.dialog is .Cell { .. }) { return }
+    let .Cell { cell } = std.mem.replace(mut w.dialog, .Closed) else { return }
+    let c = move cell
+    let before = c.editor.revision()
+    match editor.update(mut c.editor, move msg) {
+        .Some(.WriteClipboard { text }) => app.copy_out(mut x, text)
+        .Some(.ReadClipboard) => x.outbox.push(app.Effect.Paste { win: w.id, tab: 0 })
+        .None => {}
+    }
+    if c.editor.revision() != before {
+        c.error = ""
+        c.leaving = false
+        if c.json { c.spans = json_spans(c.editor.text_lf()) }
+    }
+    w.dialog = .Cell { cell: move c }
+}
+
+/// Lays the JSON out over lines, as one step that cmd-Z takes back.
+pub fn format_cell(mut w: app.Win) {
+    app.edit_cell_text(mut w, { mut c => {
+        let text = c.editor.text_lf().to_owned()
+        match sqltext.format_json(text) {
+            .Some(next) => {
+                if next != text {
+                    let _ = editor.update(mut c.editor, editor.Msg { act: .SelectAll })
+                    let _ = editor.update(mut c.editor, editor.Msg { act: .Insert { text: next.clone() } })
+                    let _ = editor.update(mut c.editor, editor.Msg { act: .Move { to: .DocStart, extend: false } })
+                    if c.json { c.spans = json_spans(c.editor.text_lf()) }
+                }
+                c.error = ""
+            }
+            .None => c.error = "Not JSON: line ${sqltext.json_fault(text) ?? 1} cannot be read"
+        }
+    } })
+}
+
+/// Stages `value` for the cell being edited, or says why it cannot be. Nothing is
+/// written over a cell that has come to hold something else.
+priv fn stage_text(mut w: app.Win, value: Option<str>) -> str {
+    let tab: u64 = 0
+    let row = ""
+    let column = ""
+    let original: Option<str> = .None
+    match w.dialog {
+        .Cell { cell } => {
+            tab = cell.tab
+            row = cell.row.clone()
+            column = cell.column.clone()
+            original = cell.original.clone()
+        }
+        _ => return ""
+    }
+    let .Some(i) = w.find_tab(tab) else { return "The table was closed: copy the text to keep it" }
+    if !w.tabs[i].table.editable() { return w.tabs[i].table.data.read_only.clone() ?? "This table cannot be edited now" }
+    let r = w.tabs[i].table.data.ids.len()
+    for n in 0..w.tabs[i].table.data.ids.len() { if w.tabs[i].table.data.ids[n] == row { r = n } }
+    let .Some(col) = column_index(w.tabs[i].table.data.columns, column) else { return "The table has no column $column any more" }
+    if r == w.tabs[i].table.data.ids.len() { return "This row was changed by someone else or is not on this page any more. Copy the text to keep it" }
+    if w.tabs[i].table.data.value(r, col) != original { return "This cell was changed meanwhile. Copy the text to keep it" }
+    if cell_refusal(w.tabs[i].table, r, col) is .Some(why) { return why.clone() }
+    app.stage_cell(mut w.tabs[i].table, r, col, value)
+    ""
+}
+
+/// Ends the editor with its text staged. False when it could not be, and then the
+/// dialog stays and says so.
+pub fn save_cell(mut w: app.Win) -> bool {
+    let text: Option<str> = match w.dialog {
+        .Cell { cell } => if cell.changed() { .Some(cell.editor.text()) } else { .None }
+        _ => return true
+    }
+    if text is .Some(_) {
+        let why = stage_text(mut w, text)
+        if !why.is_empty() {
+            app.edit_cell_text(mut w, { mut c => c.error = why.clone() })
+            return false
+        }
+    }
+    w.dialog = .Closed
+    true
+}
+
+pub fn null_cell(mut w: app.Win) -> bool {
+    let already = match w.dialog { .Cell { cell } => cell.original is .None && !cell.by_default, _ => return true }
+    let why = if already { "" } else { stage_text(mut w, .None) }
+    if !why.is_empty() {
+        app.edit_cell_text(mut w, { mut c => c.error = why.clone() })
+        return false
+    }
+    w.dialog = .Closed
+    true
+}
+
+/// Escape: at once when nothing was typed, else only when pressed again.
+pub fn leave_cell(mut w: app.Win) -> bool {
+    let stay = match w.dialog { .Cell { cell } => cell.changed() && !cell.leaving, _ => false }
+    if stay {
+        app.edit_cell_text(mut w, { mut c => {
+            c.leaving = true
+            c.error = "Not staged yet. Press Escape again to throw the text away, or ⌘S to stage it"
+        } })
+        return false
+    }
+    w.dialog = .Closed
+    true
+}
+
+pub fn cell_dialog(c: app.CellText, l: app.Look, mut v: ui.View<app.Act>) {
+    v.row("head", ui.Box { h: .Fixed(22.0), gap: 8.0, align: .Center }) { mut v =>
+        v.text("title", c.column, l.title)
+        if !c.type_name.is_empty() { v.text("type", c.type_name, l.note) }
+        app.gap(mut v, "fill")
+        let was = if c.by_default { "DEFAULT" } else if c.original is .None { "NULL" } else { "" }
+        if !was.is_empty() && !c.changed() { v.text("null", was, l.note) }
+    }
+    let lines = c.editor.line_count()
+    let room = std.num.max(((v.vp().h - 300.0) / editor.LINE_H).to_u64(), 4)
+    let rows = std.num.min(room, CELL_LINES)
+    let tall = rows.to_f32() * editor.LINE_H
+    let well = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), radius: theme.RADIUS, border_w: 1.0, border: .Some(theme.rgb(theme.SEPARATOR)), clip_children: true })
+    v.row("text", ui.Box { h: .Fixed(tall + 12.0), style: well, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        editor.gutter_rule(c.editor, mut v)
+        v.scope("cell", { move m: editor.Msg => app.Act.Editor { tab: 0, msg: m } }) { mut e => editor.draw(c.editor, c.spans.view_of(), mut e) }
+        app.editor_scrollbar(mut v, 0, c.editor, c.bar_grab, rows)
+    }
+    if !c.error.is_empty() {
+        app.text_line(mut v, "error", c.error, if c.leaving { l.caution } else { l.bad })
+    } else if c.json && c.editor.text_lf().len() < JSON_MOST && !(c.original is .None && !c.changed()) {
+        let fault = sqltext.json_fault(c.editor.text_lf().to_owned())
+        app.text_line(mut v, "json", match fault { .Some(n) => "Not valid JSON: see line $n", .None => "Valid JSON" }, if fault is .Some(_) { l.caution } else { l.note })
+    } else {
+        app.text_line(mut v, "size", if lines == 1 { "1 line" } else { "$lines lines" }, l.note)
+    }
+    app.dialog_actions(mut v) { mut v =>
+        app.labelled(mut v, "copy", .Copy, "Copy", theme.SECONDARY, l.ghost, .CopyDialog)
+        if c.json || c.editor.text_lf().starts_with("{") || c.editor.text_lf().starts_with("[") { app.labelled(mut v, "format", .AlignLeft, "Format JSON", theme.SECONDARY, l.ghost, .CellFormat) }
+        if !c.required { app.labelled(mut v, "null", .Ban, "Set NULL", theme.SECONDARY, l.ghost, .CellNull) }
+        app.gap(mut v, "fill")
+        app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
+        app.button(mut v, "save", "Stage change  ⌘S", l.primary, .CellSave)
+    }
+}
+
+/// The bar beside an editor `rows` lines tall that holds more; `tab` 0 is the cell's.
+pub fn editor_scrollbar(mut v: ui.View<app.Act>, tab: u64, st: editor.State, grab: Option<f32>, rows: u64) {
+    let lines = st.line_count()
+    if lines <= rows { return }
+    let place = app.Scroller { at: st.top.to_f32(), grab }
+    let track = rows.to_f32() * editor.LINE_H
+    let cols = st.cols
+    v.col("hold", ui.Box { w: .Fixed(grid.BAR_W), h: .Fill }) { mut v => app.scroller_bar(mut v, "bar", place, lines, rows, track, theme.CANVAS) }
+    v.on_input({ move e =>
+        if e.kind is .Wheel { dx, dy, .. } { .Send(.Editor { tab, msg: editor.Msg { act: .Scroll { dy, dx }, rows, cols } }) }
+        else if place.input(e, lines, rows, editor.LINE_H, track) is .Some(to) { .Send(.EditorBar { tab, top: std.f32.round(to.at).to_u64(), grab: to.grab }) }
+        else { .Pass }
+    })
+}

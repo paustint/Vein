@@ -30,7 +30,7 @@ priv fn paging(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     app.icon_button(mut v, "prev", .ChevronLeft, "Previous page", if t.query.page > 0 { theme.TEXT } else { theme.HEADER_RULE }, l.ghost, .PrevPage, 24.0, 15.0)
     v.text("range", range, l.soft)
     app.icon_button(mut v, "next", .ChevronRight, "Next page", if t.has_more { theme.TEXT } else { theme.HEADER_RULE }, l.ghost, .NextPage, 24.0, 15.0)
-    if t.count.is_empty() { v.button_box("count", if t.count_job != 0 && t.loading { "Counting…" } else { "Count" }, .Hug, .Fixed(22.0), l.dim, .CountRows) }
+    if t.count.is_empty() { v.button_box("count", if t.count_job != 0 { "Counting…" } else { "Count" }, .Hug, .Fixed(22.0), l.dim, .CountRows) }
     else { v.button_box("count", t.count, .Hug, .Fixed(22.0), l.dim, .CountRows) }
 }
 

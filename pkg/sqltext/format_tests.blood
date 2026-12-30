@@ -139,3 +139,14 @@ test "[IO-01] R75 the text \\N is not left bare, where others read NULL" {
     rows.push(move row)
     assert copy_tsv(keys("a"), rows, false) == "\"\\N\"\t"
 }
+
+test "[EDIT-09] JSON is laid out over lines and keeps every number, escape and key as written" {
+    let text = "{\"b\":12345678901234567890.10,\"a\":[1,2,{\"x\":null}],\"a\":\"q\\n\\u00e9 {,}\",\"e\":{},\"f\":[ ]}"
+    let .Some(shown) = format_json(text) else { assert false; return }
+    assert shown == "{\n  \"b\": 12345678901234567890.10,\n  \"a\": [\n    1,\n    2,\n    {\n      \"x\": null\n    }\n  ],\n  \"a\": \"q\\n\\u00e9 {,}\",\n  \"e\": {},\n  \"f\": []\n}"
+    assert format_json(shown) == .Some(shown.clone())
+    assert format_json(" 5 ") == .Some("5")
+    for bad in ["", "{", "{\"a\":}", "[1,]", "{} x", "nope"] { assert format_json(bad) is .None }
+    assert json_fault("{\"a\": 1,\n\"b\": oops}") == .Some(2)
+    assert json_fault("[]") is .None
+}

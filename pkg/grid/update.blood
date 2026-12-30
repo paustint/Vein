@@ -615,6 +615,10 @@ priv fn begin_edit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
         out.push(.EditRefused { reason: reason.clone() })
         return
     }
+    if d.is_long(col) {
+        out.push(.ViewRequested { row, col })
+        return
+    }
     let original = d.value(row, col)
     let draft = ""
     if original is .Some(t) {

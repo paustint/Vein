@@ -111,7 +111,7 @@ pub fn load_profile(mut s: app.App, i: u64, index: u64, editing: bool) {
     if index >= s.profiles.len() { return }
     let form = app.form_of(s.profiles[index])
     if editing { form.editing = s.profiles[index].name.clone() }
-    s.windows[i].form = move form
+    s.windows[i].show_form(move form)
     s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: s.profiles[index].account() })
 }
 
@@ -129,7 +129,7 @@ pub fn duplicate_profile(mut s: app.App, i: u64, index: u64) {
     store(mut s)
     let form = app.form_of(p)
     form.editing = name.clone()
-    s.windows[i].form = move form
+    s.windows[i].show_form(move form)
     s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: p.account() })
 }
 

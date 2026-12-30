@@ -59,7 +59,9 @@ priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
     if !term.is_empty() {
         out.push(.Title { text: "TABLES" })
         for r in side.matches { out.push(.Table { rel: app.copy_relation(r), label: "${r.schema}.${r.name}", depth: 0 }) }
-        if side.matches.is_empty() { out.push(.Note { text: "No table matches", depth: 0 }) }
+        if side.search_job != 0 { out.push(.Note { text: "Searching…", depth: 0 }) }
+        else if side.matches.is_empty() { out.push(.Note { text: "No table matches", depth: 0 }) }
+        else if side.matches.len() >= model.SEARCH_MAX { out.push(.Note { text: "Only the first ${model.SEARCH_MAX} are listed", depth: 0 }) }
         out.push(.Title { text: "SCHEMAS" })
     }
     let rows = app.listed_schemas(s, i)
@@ -103,7 +105,12 @@ priv fn list_height(w: app.Win, window_h: f32) -> f32 {
 pub fn show_library(mut w: app.Win, queries: bool) {
     if w.sidebar.queries != queries { w.sidebar.view_h = 0.0 }
     w.sidebar.queries = queries
+    // Whatever asks for one of its lists wants to see it.
+    w.side_hidden = false
 }
+
+/// What the sidebar takes of the window's width.
+pub fn side_width(w: app.Win) -> f32 { if w.side_hidden { 0.0 } else { theme.SIDE_W } }
 
 priv fn whole_rows(view_h: f32) -> u64 { std.num.max((view_h / app.LINE_H).to_u64(), 1) }
 

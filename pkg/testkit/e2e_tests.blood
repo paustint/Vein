@@ -42,7 +42,7 @@ test "[CONN-07] connect from the form, see schemas, and a wrong password says wh
         assert t.shows("postgres@127.0.0.1:54329/dbx_e2e_conn")
         t.connection_menu("disconnect")
         assert t.shows("Saved connections") && !t.lists("shop")
-        t.click(testkit.form("actions").child("connect"))
+        t.click(t.form("actions").child("connect"))
         assert t.shows("postgres@127.0.0.1:54329")
         t.cmd('n')
         t.s.win = 2
@@ -197,16 +197,16 @@ test "[CONN-01] a saved connection keeps its password in the keychain, not in fi
         t.cmd('n')
         t.s.win = 2
         t.paint()
-        t.fill(testkit.form("name"), "my local")
-        t.fill(testkit.form("password"), "sup3r-secret")
+        t.fill(t.form("name"), "my local")
+        t.fill(t.form("password"), "sup3r-secret")
         assert !t.shows("sup3r-secret") && t.shows("••••••••••••")
-        t.click(testkit.form("actions").child("save"))
+        t.click(t.form("actions").child("save"))
         assert t.shows("my local")
         let saved = std.sys.Fs.read_text("$root/config/connections.json")?
         assert saved.contains("my local") && !saved.contains("secret")
         assert !std.sys.Fs.read_text("$root/config/log.jsonl")?.contains("secret")
         assert t.keychain.len() == 1
-        t.fill(testkit.form("password"), "x")
+        t.fill(t.form("password"), "x")
         t.click(app.saved_id(0))
         assert t.s.app.windows[1].form.password == "sup3r-secret"
         drop("dbx_e2e_save")

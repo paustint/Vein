@@ -20,12 +20,13 @@ priv fn ssl_note(mode: str) -> str {
 }
 
 /// Where a control of the form sits, by its name.
-pub fn form_id(name: str) -> ui.Id {
+/// `no` is the window's `form_no`.
+pub fn form_id(name: str, no: u64) -> ui.Id {
     let form = ui.key("win").child("all").child("page").child("connect").child("form")
     if name == "actions" { return form.child(name).child("inner") }
     if name == "status" { return form.child(name) }
     if name == "scroll" { return form.child("center") }
-    let body = form.child("center").child("mid").child("fields")
+    let body = form.child("center").child("mid").child("fields$no")
     let row = if name == "name" || name == "folder" { "r_name" }
         else if name == "host" || name == "port" { "r_host" }
         else if name == "user" || name == "password" { "r_user" }
@@ -40,8 +41,8 @@ pub fn form_id(name: str) -> ui.Id {
 }
 
 /// An entry of the open list of the form.
-pub fn form_choice_id(name: str, choice: str) -> ui.Id {
-    ui.key("win").child("all").child("page").child("connect").child("form").child("center").child("mid").child("fields").child(if name == "env" { "r_env" } else { "r_dbname" }).child("c_$name").child("anchor").child("panel").child(choice)
+pub fn form_choice_id(name: str, choice: str, no: u64) -> ui.Id {
+    ui.key("win").child("all").child("page").child("connect").child("form").child("center").child("mid").child("fields$no").child(if name == "env" { "r_env" } else { "r_dbname" }).child("c_$name").child("anchor").child("panel").child(choice)
 }
 
 /// A saved connection in the list.
@@ -139,7 +140,7 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let f = w.form
     v.col("form", ui.Box { h: .Fill, style: l.page }) { mut v =>
         v.scroll("center", ui.Box { h: .Fill, pad: ui.Insets.xy(32.0, 26.0) }) { mut v => v.row("mid", ui.Box { h: .Hug, justify: .Center }) { mut v =>
-            v.col("fields", ui.Box { h: .Hug, max_w: FORM_W, gap: 14.0 }) { mut v =>
+            v.col("fields${w.form_no}", ui.Box { h: .Hug, max_w: FORM_W, gap: 14.0 }) { mut v =>
                 v.col("head", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
                     v.text("title", if f.editing.is_empty() { "New connection" } else { f.editing.clone() }, l.heading)
                     v.text("sub", if f.editing.is_empty() { "Connect to a PostgreSQL server, or save it for next time." } else { "Saving replaces this connection. New starts another." }, l.note)

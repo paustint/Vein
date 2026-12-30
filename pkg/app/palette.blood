@@ -50,6 +50,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
             item(mut out, "Explain statement", "", .Explain { analyze: false })
             item(mut out, "Explain analyze (runs the statement)", "", .Explain { analyze: true })
             item(mut out, "Format SQL", "", .FormatSql)
+            item(mut out, "Find and replace in the editor", "cmd-F", .Find)
         }
         item(mut out, "Cancel running query", "cmd-.", .Cancel)
         item(mut out, "Close tab", "cmd-W", .CloseActiveTab)
@@ -58,7 +59,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Focus results grid", "", .FocusGrid)
         item(mut out, "Copy selection", "cmd-C", .CopyCells)
         item(mut out, "Copy special… (INSERT, UPDATE, IN list, Markdown)", "cmd-shift-C", .CopySpecial)
-        item(mut out, "Columns: show, hide, find…", "cmd-F", .ColumnsDialog)
+        item(mut out, "Columns: show, hide, find…", if query { "" } else { "cmd-F" }, .ColumnsDialog)
         item(mut out, "Show all columns", "", .ShowAllColumns)
         item(mut out, "Hide current column", "", .HideCurrentColumn)
         item(mut out, "Move current column left", "", .MoveColumn { delta: -1 })
@@ -97,6 +98,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Edit the row in the record sidebar", "", .FocusRecord)
     }
     if table || query { item(mut out, "Record sidebar", "cmd-I", .ToggleRecord) }
+    item(mut out, "Sidebar: show or hide", "cmd-\\", .ToggleSide)
     if w.show_record && (table || query) {
         item(mut out, "Record: next row", "", .RecordRow { delta: 1 })
         item(mut out, "Record: previous row", "", .RecordRow { delta: -1 })
@@ -113,6 +115,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
             item(mut out, "Rename this scratch file…", "", .RenameScratch { file: file.clone() })
             item(mut out, "Delete this scratch file…", "", .DeleteScratch { file: file.clone() })
             item(mut out, "Reload file from disk", "", .ReloadScratch)
+            if w.tabs[w.active].query.conflicted { item(mut out, "Overwrite the file on disk with this text", "", .OverwriteScratch) }
         }
     }
     if table {

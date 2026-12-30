@@ -1,0 +1,701 @@
+/// What the usability audit asked for (docs/reviews/2026-12-29-antigravity-usability.md).
+namespace testkit
+
+priv const Z_NOTE: str = "create table shop.item(id int primary key, x text, y jsonb, z json not null); insert into shop.item values (1, E'one\\n  two\\tthree', '{\"b\": 12345678901234567890, \"a\": [1, 2]}', '{\"k\":  1}'), (2, 'short', null, '[]')"
+
+priv fn z_foot(name: str) -> ui.Id { testkit.sheet().child("actions").child(name) }
+
+/// Opens the big editor on a cell by a double click, as Enter would.
+priv fn z_open(mut t: testkit.Harness, row: u64, col: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    u_click(mut t, row, col)
+    t.key(.Enter)
+    assert t.s.app.windows[0].dialog is .Cell { .. }
+}
+
+priv fn z_text(t: testkit.Harness) -> str {
+    match t.s.app.windows[0].dialog { .Cell { cell } => cell.editor.text(), _ => "?" }
+}
+
+test "[EDIT-09] a value of several lines is edited in a big editor and staged with its line breaks" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_lines"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, Z_NOTE)
+        z_open(mut t, 0, 1)
+        assert z_text(t) == "one\n  two\tthree"
+        // The keyboard is in it at once: a new line goes in at the caret.
+        t.type_text("zero")
+        t.key(.Enter)
+        assert z_text(t) == "zero\none\n  two\tthree"
+        t.cmd('s')
+        assert t.s.app.windows[0].dialog is .Closed && r4_staged(t) == 1
+        assert r4_value(db, "select x from shop.item where id = 1") == "one\n  two\tthree"
+        r4_apply(mut t)
+        assert r4_value(db, "select x from shop.item where id = 1") == "zero\none\n  two\tthree"
+        // Nothing typed is no change.
+        z_open(mut t, 0, 1)
+        t.click(z_foot("save"))
+        assert t.s.app.windows[0].dialog is .Closed && r4_staged(t) == 0
+    }
+}
+
+test "[EDIT-09] JSON opens laid out, says whether it is valid, and the layout alone is no change" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_json"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, Z_NOTE)
+        z_open(mut t, 0, 2)
+        assert z_text(t).contains("\n  \"b\": 12345678901234567890") && t.shows("Valid JSON")
+        t.key(.Backspace, ui.Mods { cmd: true })
+        t.type_text(" ")
+        t.click(z_foot("format"))
+        t.cmd('s')
+        assert t.s.app.windows[0].dialog is .Closed && r4_staged(t) == 0
+        // `json` keeps its blanks, so it is shown as it is until asked.
+        z_open(mut t, 0, 3)
+        assert z_text(t) == "{\"k\":  1}"
+        t.click(z_foot("format"))
+        assert z_text(t) == "{\n  \"k\": 1\n}"
+        t.type_text("oops ")
+        assert t.shows("Not valid JSON: see line 1")
+        t.click(z_foot("format"))
+        assert t.shows("Not JSON: line 1")
+        t.cmd('z')
+        t.click(z_foot("copy"))
+        assert t.clipboard == "{\n  \"k\": 1\n}"
+        // Not NULL: there is nothing to set.
+        assert t.w.rect_of(z_foot("null")) is .None
+        t.click(z_foot("save"))
+        assert r4_staged(t) == 1
+        // A NULL is typed over in the same place.
+        z_open(mut t, 1, 2)
+        assert t.shows("NULL") && z_text(t).is_empty()
+        t.type_text("{\"n\": 1}")
+        t.cmd('s')
+        z_open(mut t, 0, 2)
+        t.click(z_foot("null"))
+        assert r4_staged(t) == 2
+        r4_apply(mut t)
+        assert r4_value(db, "select string_agg(coalesce(y::text, 'NULL') || z::text, ';' order by id) from shop.item") == "NULL{\n  \"k\": 1\n};{\"n\": 1}[]"
+    }
+}
+
+test "[EDIT-09] what is typed in the big editor is not lost by Escape, a paste goes there, and a row changed meanwhile is not written" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_keep"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, Z_NOTE)
+        z_open(mut t, 0, 1)
+        t.key(.Escape)
+        assert t.s.app.windows[0].dialog is .Closed
+        z_open(mut t, 0, 1)
+        t.cmd('a')
+        t.clipboard = "pasted\nlines"
+        t.cmd('v')
+        assert z_text(t) == "pasted\nlines" && t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        t.key(.Escape)
+        assert z_text(t) == "pasted\nlines" && t.shows("Press Escape again")
+        // Someone else changes the row, and the page is read again behind the dialog.
+        testkit.exec(db, "update shop.item set x = 'theirs' where id = 1")
+        r4_act(mut t, .Tick)
+        let w = t.s.app.windows[0].id
+        app.load_page(mut t.s.app.ctx, mut t.s.app.windows[0], 0)
+        t.pump()
+        t.cmd('s')
+        assert z_text(t) == "pasted\nlines" && t.shows("changed by someone else") && r4_staged(t) == 0 && w == 1
+        t.click(z_foot("close"))
+        assert t.s.app.windows[0].dialog is .Closed && r4_staged(t) == 0
+        // Quitting stages it and then asks, as for a cell of the grid.
+        z_open(mut t, 0, 3)
+        t.type_text(" ")
+        t.send(.Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } })
+        assert t.s.app.windows[0].dialog is .Cell { .. }
+        t.close_window()
+        assert t.s.app.windows[0].dialog is .Leave { .. } && r4_staged(t) == 1
+    }
+}
+
+test "[EDIT-09] the record sidebar opens a long value in full, to edit in a table and to read in a result" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_side"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, Z_NOTE)
+        u_click(mut t, 0, 0)
+        t.cmd('i')
+        let fields = testkit.root().child("cols").child("record").child("fields")
+        t.click(fields.child("open1"))
+        t.type_text("A ")
+        t.click(z_foot("save"))
+        assert r4_staged(t) == 1 && t.s.app.windows[0].tabs[0].table.data.rows[0][1] == .Some("A one\n  two\tthree")
+        t.cmd('t')
+        t.type_text("select '{\"a\":1}'::json as doc")
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.run_command("view cell value")
+        assert t.s.app.windows[0].dialog is .Value { .. } && t.shows("\"a\": 1")
+        t.click(z_foot("swap"))
+        assert t.shows("{\"a\":1}")
+        t.click(testkit.sheet().child("info").child("copy"))
+        assert t.clipboard == "{\"a\":1}"
+    }
+}
+
+priv fn z_find(name: str) -> ui.Id { app.body_id().child("find").child(name) }
+
+priv fn z_sql(t: testkit.Harness) -> str { t.s.app.windows[0].tabs[t.s.app.windows[0].active].query.editor.text() }
+
+priv fn z_picked(t: testkit.Harness) -> (u64, str) {
+    let e = t.s.app.windows[0].tabs[t.s.app.windows[0].active].query.editor
+    (std.num.min(e.caret(), e.anchor()), e.selected_text())
+}
+
+test "[SQL-11] cmd-F finds in the editor as it is typed, goes round, and replaces one or all" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_find"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, Z_NOTE)
+        t.cmd('t')
+        t.type_text("select 1 as Item;\nselect 2 as item;\nselect 3 as other, 'ITEM' as x")
+        t.key(.Up, ui.Mods { cmd: true })
+        t.cmd('f')
+        t.type_text("item")
+        assert z_picked(t).0 == 12 && z_picked(t).1 == "Item" && t.shows("1 of 3")
+        assert t.s.app.windows[0].tabs[1].query.editor.found.len() == 3
+        t.key(.Enter)
+        assert t.shows("2 of 3") && z_picked(t).1 == "item"
+        t.key(.Enter, ui.Mods { shift: true })
+        t.key(.Enter, ui.Mods { shift: true })
+        assert t.shows("3 of 3") && z_picked(t).1 == "ITEM"
+        t.cmd('g')
+        assert t.shows("1 of 3")
+        // Standing on a match is not a selection to run.
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("1 row in") && !t.shows("ERROR")
+        t.click(z_find("exact"))
+        assert t.shows("1 found") || t.shows("of 1")
+        t.click(z_find("exact"))
+        t.fill(z_find("with${t.s.app.windows[0].tabs[1].id}"), "thing")
+        t.click(z_find("one"))
+        assert z_sql(t).starts_with("select 1 as thing;\nselect 2 as item") && t.shows("1 of 2")
+        t.click(z_find("all"))
+        assert z_sql(t) == "select 1 as thing;\nselect 2 as thing;\nselect 3 as other, 'thing' as x" && t.shows("2 replaced") && t.shows("None")
+        t.key(.Escape)
+        assert t.w.rect_of(z_find("exact")) is .None
+        // The keyboard is back in the editor, where one undo takes all of it back.
+        t.cmd('z')
+        assert z_sql(t).ends_with("select 2 as item;\nselect 3 as other, 'ITEM' as x")
+        // A table has its columns there.
+        t.click(testkit.root().child("cols").child("main").child("body"))
+        r4_act(mut t, .SelectTab { index: 0 })
+        t.pump()
+        t.cmd('f')
+        assert t.s.app.windows[0].dialog is .Columns { .. }
+    }
+}
+
+priv fn z_bar(name: str) -> ui.Id { app.body_id().child("conflict").child(name) }
+
+test "[EDIT-10] a conflict is settled for its own row, theirs or mine, and the other changes stay staged" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_conflict"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text, y text); insert into shop.item values (1,'a','a'),(2,'b','b'),(3,'c','c')")
+        t.edit_cell(0, 1, "mine-1")
+        t.edit_cell(1, 1, "mine-2")
+        t.edit_cell(2, 1, "mine-3")
+        testkit.exec(db, "update shop.item set x = 'theirs', y = 'also' where id < 3")
+        r4_apply(mut t)
+        assert t.shows("Row id=1 was changed by someone else") && t.shows("x: yours “mine-1”, theirs “theirs”")
+        assert r4_staged(t) == 3
+        t.click(z_bar("theirs"))
+        assert r4_staged(t) == 2 && t.w.rect_of(z_bar("mine")) is .None && t.s.app.windows[0].tabs[0].table.data.rows[0][1] == .Some("theirs")
+        r4_apply(mut t)
+        assert t.shows("Row id=2 was changed by someone else")
+        // Choosing mine saves nothing by itself, and a newer change still stops it.
+        t.click(z_bar("mine"))
+        assert r4_staged(t) == 2 && r4_value(db, "select x from shop.item where id = 2") == "theirs"
+        testkit.exec(db, "update shop.item set x = 'newer' where id = 2")
+        r4_apply(mut t)
+        assert t.shows("theirs “newer”") && r4_value(db, "select x from shop.item where id = 2") == "newer"
+        t.click(z_bar("mine"))
+        r4_apply(mut t)
+        assert t.shows("Applied 2 changes") && r4_staged(t) == 0
+        // The column they changed and this side did not is theirs still.
+        assert r4_value(db, "select string_agg(x || '/' || y, ',' order by id) from shop.item") == "theirs/also,mine-2/also,mine-3/c"
+    }
+}
+
+test "[EDIT-10] a conflict with a deleted row, with a deletion, and off the page can be settled too" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_gone"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text, y text); insert into shop.item values (1,'a','a'),(2,'b','b'),(3,'c','c')")
+        t.edit_cell(0, 1, "mine")
+        u_click(mut t, 1, 0)
+        t.key(.Backspace, ui.Mods { cmd: true })
+        assert r4_staged(t) == 2
+        testkit.exec(db, "delete from shop.item where id = 1; update shop.item set x = 'theirs' where id = 2")
+        // Deletions go first.
+        r4_apply(mut t)
+        assert t.shows("Row id=2 was changed by someone else after you marked it for deletion")
+        // The rows on screen need not hold it.
+        r4_act(mut t, .FilterByCell { exclude: false })
+        t.pump()
+        t.click(z_bar("mine"))
+        r4_apply(mut t)
+        assert t.shows("Row id=1 was deleted by someone else") && t.w.rect_of(z_bar("mine")) is .None
+        assert r4_value(db, "select count(*)::text from shop.item") == "2"
+        t.click(z_bar("theirs"))
+        assert r4_staged(t) == 1
+        // Taking the drop back brings the change back, and the row is still protected.
+        t.cmd('z')
+        assert r4_staged(t) == 2
+        r4_act(mut t, .KeepTheirs)
+        r4_apply(mut t)
+        assert t.shows("Row id=1 was deleted by someone else")
+        t.click(z_bar("theirs"))
+        r4_apply(mut t)
+        assert t.shows("Applied 1 change") && r4_value(db, "select string_agg(id::text, ',') from shop.item") == "3"
+    }
+}
+
+test "[DATA-08] undo in the record sidebar stays in its row, even where two rows say the same" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_undo"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text, twice int generated always as (id * 2) stored); insert into shop.item(id, x) values (1,'one'),(2,'two'),(3,'three')")
+        u_click(mut t, 0, 1)
+        t.cmd('i')
+        let head = testkit.root().child("cols").child("record").child("head")
+        let first = t.record_field(1)
+        t.fill(first, "two")
+        t.click(head.child("after"))
+        assert t.shows("Row 2") && t.w.rect_of(first) is .None
+        t.click(t.record_field(1))
+        t.cmd('z')
+        let table = t.s.app.windows[0].tabs[0].table
+        assert table.data.value(1, 1) == .Some("two") && r4_staged(t) <= 1
+        // What was drawn for one row is not taken for another.
+        let page = t.s.app.windows[0].tabs[0].table.loaded
+        let id = t.s.app.windows[0].tabs[0].table.data.id_of(0)
+        r4_act(mut t, .RecordField { row: 1, id: id.clone(), col: 1, page, text: "wrong" })
+        r4_act(mut t, .RecordNull { row: 1, id: id.clone(), col: 1, page })
+        assert t.s.app.windows[0].tabs[0].table.data.value(1, 1) == .Some("two")
+        // A new row has fields of its own too.
+        r4_act(mut t, .InsertRow)
+        t.pump()
+        r4_act(mut t, .InsertRow)
+        t.pump()
+        t.fill(t.record_field(1), "new")
+        t.click(head.child("before"))
+        assert t.s.app.windows[0].tabs[0].table.data.value(3, 1) is .None && t.s.app.windows[0].tabs[0].table.data.value(4, 1) == .Some("new")
+        t.key(.Escape)
+        u_click(mut t, 0, 1)
+        // A generated column has nothing to press or type in.
+        assert t.w.rect_of(t.record_field(2)) is .None
+        assert t.w.rect_of(testkit.root().child("cols").child("record").child("fields").child("n2").child("null")) is .None
+    }
+}
+
+test "[EDIT-01] undo in a cell, a filter or the find bar does not cross to another cell or tab" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_cross"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text); insert into shop.item values (1,'one'),(2,'two'); create table shop.other(id int primary key, x text)")
+        // The editor of the grid: straight from one cell to the next, with the same text.
+        t.edit_cell(0, 1, "two")
+        let (x, y) = t.cell(1, 1)
+        t.click_at(x, y)
+        t.key(.Enter)
+        t.cmd('z')
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[0].table.data.value(1, 1) == .Some("two")
+        // The WHERE of two tables, both empty again.
+        t.cmd('e')
+        t.fill(t.where_field(), "drop me")
+        t.fill(t.where_field(), "")
+        t.click_table("other")
+        t.cmd('e')
+        t.click(t.where_field())
+        t.cmd('z')
+        assert t.s.app.windows[0].tabs[1].table.where_draft.is_empty()
+        // The find bar of two queries.
+        t.cmd('t')
+        t.cmd('f')
+        t.type_text("abc")
+        t.cmd('t')
+        t.cmd('f')
+        t.type_text("abc")
+        r4_act(mut t, .SelectTab { index: 2 })
+        t.pump()
+        t.cmd('f')
+        r4_act(mut t, .SelectTab { index: 3 })
+        t.pump()
+        t.cmd('f')
+        t.cmd('z')
+        assert t.s.app.windows[0].tabs[2].query.find is .Some(f) && f.text == "abc"
+    }
+}
+
+test "[CONN-01] undo in the connection form does not bring back the connection shown before" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.fill(t.form("password"), "alpha")
+        t.fill(t.form("password"), "gamma")
+        let before = t.form("password")
+        r4_act(mut t, .NewConnection)
+        t.pump()
+        assert t.w.rect_of(before) is .None
+        t.fill(t.form("password"), "omega")
+        t.cmd('z')
+        t.cmd('z')
+        t.cmd('z')
+        assert !t.s.app.windows[0].form.password.contains("a") || t.s.app.windows[0].form.password == "omega"
+    }
+}
+
+test "[SAFE-03] a tab, a carriage return or an invisible character inside SQL text is marked where it is confirmed and reviewed" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_marks"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, Z_NOTE)
+        t.cmd('t')
+        t.type_text("update shop.item\n\tset x = 'a\tb\u{a0}c'")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.s.app.windows[0].dialog is .Confirm { .. }
+        // A tab that only sets a line in stays a gap.
+        assert t.shows("→") && t.shows("→ is a tab") && t.shows("⟨00A0⟩ is the character U+00A0") && !t.shows("a    b")
+        t.click(testkit.sheet().child("actions").child("confirm"))
+        assert r4_value(db, "select count(*)::text from shop.item where x = E'a\\tb\\u00a0c'") == "2"
+        r4_act(mut t, .SelectTab { index: 0 })
+        t.pump()
+        t.cmd('r')
+        z_open(mut t, 0, 1)
+        t.cmd('a')
+        t.clipboard = "p\tq"
+        t.cmd('v')
+        t.cmd('s')
+        t.cmd('s')
+        assert t.s.app.windows[0].dialog is .Review { .. } && t.shows("→ is a tab")
+        let seen = app.shown_sql("select 1\r\n\t, 'x\r\ny' -- \u{202e}z")
+        assert seen.text == "select 1\n    , 'x␍\ny' -- ⟨202E⟩z" && seen.marks.len() == 2
+    }
+}
+
+test "[IO-06] Browse asks the system for the file of each dialog, and typing a path still works" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_browse"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id;name;y\n7;seven;[1]\n")?
+        std.sys.write_text("$root/mine.sql", "select 42 as answer")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text, y text)")
+        // Import: the file is read as soon as it is picked, and its `;` is seen.
+        t.more("import")
+        assert ui.Scene.focused(t.w) == app.path_field_id()
+        t.click(z_foot("browse"))
+        assert t.asked == "open  [csv,tsv,txt,json]" && t.s.app.windows[0].dialog is .Import { path, .. } && path.is_empty()
+        t.picks = .Some("$root/in.csv")
+        t.click(z_foot("browse"))
+        assert t.shows("Fields: Semicolon") && t.shows("id  →  id") && t.shows("name  →  (leave out)")
+        let plan = testkit.sheet().child("plan")
+        t.click(plan.child("map1"))
+        assert t.shows("y   ← y")
+        t.click(plan.child("to1").child("to-x"))
+        assert t.shows("name  →  x") && t.shows("x=seven")
+        t.click(testkit.sheet().child("options").child("delimiter"))
+        assert t.shows("Fields: Tab") && t.shows("id;name;y  →")
+        for _ in 0..3 { t.click(testkit.sheet().child("options").child("delimiter")) }
+        assert t.shows("Fields: Semicolon") && t.shows("name  →  (leave out)")
+        t.key(.Escape)
+        // Export: a name is offered, and what is picked can still be changed.
+        t.picks = .Some("$root/out.csv")
+        t.export()
+        assert ui.Scene.focused(t.w) == app.path_field_id()
+        t.click(z_foot("browse"))
+        assert t.asked.starts_with("save ") && t.asked.contains("item.csv [csv,json,sql]")
+        assert t.s.app.windows[0].dialog is .Export { path, .. } && path == "$root/out.csv"
+        t.click(app.path_field_id())
+        t.key(.Enter)
+        assert tl_read("$root/out.csv").starts_with("id,x,y")
+        // Open: the picked query opens.
+        t.picks = .Some("$root/mine.sql")
+        t.cmd('o')
+        t.click(z_foot("browse"))
+        assert z_sql(t) == "select 42 as answer"
+        // A dump keeps to its format.
+        r4_act(mut t, .DumpDialog { restore: false })
+        t.pump()
+        t.picks = .Some("$root/all.sql")
+        t.click(z_foot("browse"))
+        assert t.asked.ends_with(".sql [sql]") && t.s.app.windows[0].dialog is .Dump { dump, .. } && dump.path == "$root/all.sql"
+    }
+}
+
+test "[IO-04] a table that cannot be edited refuses an import before a file is asked for" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_noimport"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int, x text)")
+        r4_act(mut t, .ImportDialog)
+        t.pump()
+        assert t.s.app.windows[0].dialog is .Closed && t.shows("Nothing can be imported here")
+    }
+}
+
+test "[SAFE-02] in manual commit a plain read leaves no transaction open, and nothing gets to write that way" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_manual"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text); insert into shop.item values (1,'a'); create function shop.poke() returns int language sql volatile as 'insert into shop.item values (99, ''poked'') returning id'; create view shop.sly as select shop.poke() as id")
+        t.run_command("switch to manual commit")
+        t.cmd('t')
+        t.type_text("select count(*) from shop.item")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("1 row in") && t.s.app.windows[0].tx is .Idle && t.shows("Idle")
+        // A view that writes underneath is refused by the server, and it says what to do.
+        t.cmd('a')
+        t.type_text("select * from shop.sly")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("read-only transaction") && t.shows("press Begin, then run it again") && t.s.app.windows[0].tx is .Idle
+        assert r4_value(db, "select count(*)::text from shop.item") == "1"
+        // A function of the user's own opens the transaction, as every write does.
+        t.cmd('a')
+        t.type_text("select shop.poke()")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.s.app.windows[0].tx is .InTransaction && r4_value(db, "select count(*)::text from shop.item") == "1"
+        // And a read inside it sees it and stays in it.
+        t.cmd('a')
+        t.type_text("select count(*) from shop.item")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.s.app.windows[0].tx is .InTransaction && t.s.app.windows[0].tabs[1].query.data.rows[0][0] == .Some("2")
+        t.run_command("rollback")
+        assert t.s.app.windows[0].tx is .Idle && r4_value(db, "select count(*)::text from shop.item") == "1"
+    }
+}
+
+test "[SQL-01] a file changed by another program can be written over, and only as it was read" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch")?
+        std.sys.write_text("$root/scratch/mine.sql", "select 1")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("postgres")
+        t.cmd('o')
+        t.type_text("mine.sql")
+        t.key(.Enter)
+        t.click(app.editor_focus_id(t.active_tab()))
+        std.sys.write_text("$root/scratch/mine.sql", "select 'theirs'")?
+        t.type_text("x")
+        assert t.shows("changed on disk") && rv_read("$root/scratch/mine.sql") == "select 'theirs'"
+        t.click(testkit.in_body("actions").child("overwrite"))
+        assert t.shows("Saved over what was on disk") && rv_read("$root/scratch/mine.sql") == t.s.app.windows[0].tabs[0].query.editor.text()
+        // It is an ordinary file again, saved as it is typed in, and ⌘S says so.
+        t.type_text("y")
+        assert !t.shows("Overwrite the file") && rv_read("$root/scratch/mine.sql").contains("y")
+        t.cmd('s')
+        assert t.shows("mine.sql is saved as you type")
+    }
+}
+
+test "[DATA-09] following a key leaves the filters of a table already open alone" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_follow"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text); insert into shop.item values (1,'one'),(2,'two'); create table shop.sale(id int primary key, item int references shop.item); insert into shop.sale values (1,2),(2,1)")
+        t.cmd('e')
+        t.type_text("id = 1")
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[0].table.base.len() == 1
+        t.click_table("sale")
+        let (x, y) = t.cell(0, 1)
+        t.click_at(x, y)
+        t.run_command("follow foreign key")
+        assert t.s.app.windows[0].tabs.len() == 3 && t.s.app.windows[0].active == 2 && t.shows("two") && t.shows("id = 2")
+        assert t.s.app.windows[0].tabs[0].table.query.raw_where == "id = 1"
+        // The same row again goes to the tab that shows it.
+        t.chord('[')
+        t.cmd('b')
+        assert t.s.app.windows[0].tabs.len() == 3 && t.s.app.windows[0].active == 2
+    }
+}
+
+/// Whether the first tab takes the second column for NOT NULL.
+priv fn u_not_null(t: testkit.Harness) -> bool {
+    let .Some(m) = t.s.app.windows[0].tabs[0].table.meta else { return false }
+    m.columns[1].not_null
+}
+
+test "[DATA-02] refresh reads the columns again, and keeps the filter" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_refresh"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, x text); insert into shop.item values (1,'one'),(2,'two')")
+        t.cmd('e')
+        t.type_text("id = 1")
+        t.key(.Enter)
+        testkit.exec(db, "alter table shop.item alter x set not null")
+        assert !u_not_null(t)
+        t.cmd('r')
+        assert u_not_null(t)
+        assert t.s.app.windows[0].tabs[0].table.base.len() == 1 && !t.s.app.windows[0].tabs[0].table.loading
+    }
+}
+
+test "[DATA-06] a copy says what it took, and DDL asked for early is copied when it is read" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_copied"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int, x text); insert into shop.item values (1,'one'),(2,'two')")
+        let (x, y) = t.cell(0, 1)
+        t.click_at(x, y)
+        t.cmd('c')
+        assert t.shows("Copied 1 row")
+        t.key(.Down, ui.Mods { shift: true })
+        t.cmd('c')
+        assert t.shows("Copied 2 rows")
+        t.key(.Left)
+        t.key(.Right)
+        t.cmd('c')
+        assert t.shows("Copied 1 value") && t.clipboard == "two"
+        // No key, so no UPDATE: the clipboard keeps what it had.
+        let had = t.clipboard.clone()
+        t.chord('c')
+        t.key(.Char { ch: '5' })
+        assert t.shows("Not copied: UPDATE needs a primary key") && t.clipboard == had
+        t.run_command("copy table ddl")
+        assert std.text.ascii_lower_str(t.clipboard.clone()).contains("create table") && t.shows("Copied the DDL of shop.item")
+    }
+}
+
+test "[WIN-02] the sidebar folds away and comes back" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_z_fold"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int, x text); insert into shop.item values (1,'one')")
+        assert t.shows("SCHEMAS")
+        t.cmd('\\')
+        assert !t.shows("SCHEMAS") && t.shows("one")
+        // Going to one of its fields opens it.
+        t.cmd('l')
+        assert t.shows("SCHEMAS")
+        t.click_table("item")
+        t.run_command("sidebar: show or hide")
+        assert !t.shows("SCHEMAS")
+        t.cmd('\\')
+        assert t.shows("SCHEMAS")
+    }
+}
+
+test "[SQL-04] several results say how many rows each has, and an error keeps the server's hint" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("postgres")
+        t.cmd('t')
+        t.type_text("select 1; select generate_series(1, 1200)")
+        t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        assert t.shows("Result 1 · 1 row") && t.shows("Result 2 · 1,000+ rows")
+        t.cmd('a')
+        t.type_text("select lenth('a')")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("ERROR") && t.shows("Hint: No function matches")
+        // What was run before says when.
+        t.now_ms = 4102444800000
+        t.cmd('y')
+        assert t.shows("days ago")
+    }
+}

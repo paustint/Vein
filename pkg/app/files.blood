@@ -47,11 +47,19 @@ pub fn kept_typing(mut t: app.QueryTab) {
     t.conflicted = true
 }
 
+/// Saves the tab's text over a file that holds `disk`.
+pub fn save_over(mut x: app.Ctx, mut w: app.Win, i: u64, disk: str) {
+    w.tabs[i].query.saving += 1
+    w.tabs[i].query.message = "Saved over what was on disk"
+    x.outbox.push(app.Effect.SaveScratch { win: w.id, tab: w.tabs[i].id, file: w.tabs[i].query.file.clone(), base: disk.clone(), text: w.tabs[i].query.editor.text(), fresh: false })
+}
+
 /// Shows what is on disk now.
 pub fn reloaded(mut t: app.QueryTab, text: str) {
     let next = editor.State.new(text)
     t.editor = move next
     t.spans = app.highlight(t.editor.text_lf())
+    app.look_again(mut t)
     t.conflicted = false
     t.unsaved = false
     t.message = "Reloaded: the file changed on disk"

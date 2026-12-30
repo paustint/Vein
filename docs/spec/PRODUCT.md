@@ -71,6 +71,8 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | EDIT-06 | P0 | Staged changes survive paging, sorting and filtering |
 | EDIT-07 | P0 | Manual-commit mode with Commit/Rollback; state (idle / in tx / failed) and age always visible |
 | EDIT-08 | P0 | Closing a window or quitting with staged changes or an open transaction asks first |
+| EDIT-09 | P1 | Multi-line editor for long, multi-line and JSON values: stage, NULL, format, copy |
+| EDIT-10 | P1 | A conflict is settled per row (theirs or mine), without discarding the rest or writing over anything unseen |
 
 ## SQL and scratch files (SQL)
 | ID | P | Requirement |
@@ -85,6 +87,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | SQL-08 | P0 | Errors point at the offending position |
 | SQL-09 | P1 | Schema-aware autocomplete from loaded catalog |
 | SQL-10 | P1 | EXPLAIN view; formatter |
+| SQL-11 | P1 | Find and replace in the editor |
 
 ## Logging (LOG)
 | ID | P | Requirement |
@@ -101,6 +104,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | IO-03 | P1 | Export table/query (with current filter) to CSV, JSON, SQL, streamed |
 | IO-04 | P1 | Import CSV and JSON: preview, column mapping, NULL vs empty control, one transaction, error with line number |
 | IO-05 | P1 | pg_dump / pg_restore wrapper with version check, showing the exact command |
+| IO-06 | P1 | File paths can be picked in the system's Open and Save panels |
 
 ## Safety (SAFE)
 | ID | P | Requirement |

@@ -12,6 +12,14 @@ pub fn draw(win: u64, s: app.App, mut v: ui.View<app.Msg>) {
 priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
     let cmd = ui.Mods { cmd: true }
     let cmd_shift = ui.Mods { cmd: true, shift: true }
+    if w.dialog is .Cell { .. } {
+        // What is typed there is not left by a shortcut for the page under it.
+        v.key(.Char { ch: 's' }, cmd, .CellSave)
+        v.key(.Enter, cmd, .CellSave)
+        v.key(.Char { ch: '.' }, cmd, .Cancel)
+        v.key(.Escape, ui.Mods {}, .CellEscape)
+        return
+    }
     v.key(.Char { ch: 'n' }, cmd, .NewWindow)
     v.key(.Char { ch: 't' }, cmd, .NewQueryTab)
     v.key(.Char { ch: 'j' }, cmd, .Complete)
@@ -23,7 +31,10 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
     v.key(.Char { ch: 'l' }, cmd, .FocusSchemaFilter)
     v.key(.Char { ch: 'l' }, cmd_shift, .ToggleLog)
     v.key(.Char { ch: 'L' }, cmd_shift, .ToggleLog)
-    v.key(.Char { ch: 'f' }, cmd, .ColumnsDialog)
+    v.key(.Char { ch: 'f' }, cmd, .Find)
+    v.key(.Char { ch: 'g' }, cmd, .FindStep { delta: 1 })
+    v.key(.Char { ch: 'g' }, cmd_shift, .FindStep { delta: -1 })
+    v.key(.Char { ch: 'G' }, cmd_shift, .FindStep { delta: -1 })
     v.key(.Char { ch: 'f' }, cmd_shift, .FocusSearch)
     v.key(.Char { ch: 'F' }, cmd_shift, .FocusSearch)
     v.key(.Char { ch: 'e' }, cmd, .FocusWhere)
@@ -32,6 +43,7 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
     v.key(.Char { ch: 'K' }, cmd_shift, .FilterByCell { exclude: true })
     v.key(.Char { ch: 'b' }, cmd, .FollowKey)
     v.key(.Char { ch: 'i' }, cmd, .ToggleRecord)
+    v.key(.Char { ch: '\\' }, cmd, .ToggleSide)
     v.key(.Char { ch: 'o' }, cmd, .OpenFileDialog)
     v.key(.Char { ch: 'c' }, cmd_shift, .CopySpecial)
     v.key(.Char { ch: 'C' }, cmd_shift, .CopySpecial)
@@ -54,6 +66,8 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
         v.key(.Escape, ui.Mods {}, .FilterMenu { menu: w.tabs[w.active].table.filter_menu })
     } else if w.active < w.tabs.len() && app.shown_suggestion(w, w.tabs[w.active]) {
         v.key(.Escape, ui.Mods {}, .SuggestClose)
+    } else if w.active < w.tabs.len() && w.tabs[w.active].kind is .Query && w.tabs[w.active].query.find.is_some() {
+        v.key(.Escape, ui.Mods {}, .FindClose)
     }
     if w.dialog is .History { .. } {
         v.key(.Up, ui.Mods {}, .HistoryMove { delta: -1 })
@@ -358,6 +372,7 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                         entry(mut v, "refresh", .RefreshCw, "Refresh", "⌘R", l, .Refresh)
                         entry(mut v, "copy_url", .Link2, "Copy connection URL", "", l, .CopyConnectionUrl)
                         entry(mut v, "history", .History, "Query history", "⌘Y", l, .QueryHistory)
+                        entry(mut v, "side", .PanelRight, if w.side_hidden { "Show sidebar" } else { "Hide sidebar" }, "⌘\\", l, .ToggleSide)
                         entry(mut v, "log", .ScrollText, "Statement log", "⇧⌘L", l, .ToggleLog)
                         divider(mut v, "d2", l)
                         entry(mut v, "window", .Plus, "New window", "⌘N", l, .NewWindow)
@@ -388,6 +403,7 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                             entry(mut v, "duplicate", .Copy, "Duplicate row", "", l, .DuplicateRow)
                             entry(mut v, "null", .Ban, "Set cell to NULL", "", l, .SetNull)
                             entry(mut v, "delete", .Trash2, "Delete rows", "⌘⌫", l, .DeleteRows)
+                            entry(mut v, "follow", .Link2, "Follow foreign key", "⌘B", l, .FollowKey)
                             divider(mut v, "d1", l)
                         }
                         entry(mut v, "import", .Upload, "Import…", "", l, .ImportDialog)
@@ -404,8 +420,10 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
 
 priv fn workspace(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     v.row("cols", ui.Box { h: .Fill }) { mut v =>
-        app.sidebar(s, i, l, mut v)
-        app.rule_v(mut v, "rule", l)
+        if !s.windows[i].side_hidden {
+            app.sidebar(s, i, l, mut v)
+            app.rule_v(mut v, "rule", l)
+        }
         v.col("main", ui.Box { h: .Fill, style: l.page }) { mut v =>
             let w = s.windows[i]
             if !w.tabs.is_empty() { tab_bar(w, l, mut v) }
@@ -458,7 +476,7 @@ priv fn tabs_shown(w: app.Win, room: f32) -> (u64, u64, f32) {
 }
 
 priv fn tab_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
-    let side = theme.SIDE_W + if w.show_record { app.RECORD_W } else { 0.0 }
+    let side = app.side_width(w) + if w.show_record { app.RECORD_W } else { 0.0 }
     let (first, count, each) = tabs_shown(w, std.f32.max(v.vp().w - side - 90.0, TAB_MIN_W))
     v.row("tabs", ui.Box { h: .Fixed(theme.TABS_H), gap: 4.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         for n in first..first + count {

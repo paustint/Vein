@@ -39,3 +39,7 @@
 | 35 | 2026-12-29 | Review and Confirm wrap SQL to the sheet and show it in the editor's colours; the text run and copied is untouched | A guard or a `drop` past the right edge was easy to miss | |
 | 36 | 2026-12-29 | Commit mode has an up-down mark, not ▾: a click changes it, no menu opens | A ▾ promises a list | there is a third mode |
 | 37 | 2026-12-29 | Columns hides with cmd-Return; the palette and the schema filter keep cmd-Backspace for hiding a schema | In a text field cmd-Backspace deletes to the line's start. In the other two it was in use already and is written at the palette's foot | |
+| 38 | 2026-12-29 | In manual commit, one statement that plainly reads (no unknown function, no row lock) runs in `BEGIN READ ONLY … ROLLBACK` instead of opening a transaction. It is never retried another way | A forgotten SELECT held a transaction open on production. The text check decides only which way to go; the server is what refuses a write hidden in a view | functions' volatility is read from the catalog |
+| 39 | 2026-12-29 | Tab takes the first name offered; Enter stays the editor's | Every SQL client does so, and the strip is only there after typing part of a name | names are offered at the caret |
+| 40 | 2026-12-29 | Keep mine moves the staged row to the `xmin` that was shown beside it and writes nothing; the apply checks it like any other | Never write over a version nobody saw | |
+| 41 | 2026-12-29 | Overwriting a changed scratch file reads it first and replaces only what was read | The same, for files | |

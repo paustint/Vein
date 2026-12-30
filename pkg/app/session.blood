@@ -41,6 +41,7 @@ pub struct SessionWindow {
     pub active: u64 = 0
     pub show_log: bool = false
     pub show_record: bool = false
+    pub side_hidden: bool = false
     /// Zero in a file from before sizes were kept.
     pub width: u64 = 0
     pub height: u64 = 0
@@ -83,7 +84,7 @@ priv fn window_of(w: app.Win) -> app.SessionWindow {
             tabs.push(app.SessionTab { kind: "query", file: t.query.file.clone() })
         }
     }
-    app.SessionWindow { profile: w.profile.duplicate(), connected: w.conn is .Connected || w.conn is .Connecting, tabs: move tabs, active, show_log: w.show_log, show_record: w.show_record, width: w.width.to_u64(), height: w.height.to_u64() }
+    app.SessionWindow { profile: w.profile.duplicate(), connected: w.conn is .Connected || w.conn is .Connecting, tabs: move tabs, active, show_log: w.show_log, show_record: w.show_record, side_hidden: w.side_hidden, width: w.width.to_u64(), height: w.height.to_u64() }
 }
 
 /// Saves the arrangement when it has changed. Not while quitting, which takes
@@ -119,9 +120,10 @@ pub fn App.restore(mut s: app.App, json: str) {
         let saved = file.windows[n]
         let id = s.windows[n].id
         s.windows[n].profile = saved.profile.duplicate()
-        s.windows[n].form = app.form_of(saved.profile)
+        s.windows[n].show_form(app.form_of(saved.profile))
         s.windows[n].show_log = saved.show_log
         s.windows[n].show_record = saved.show_record
+        s.windows[n].side_hidden = saved.side_hidden
         if saved.width >= 200 && saved.height >= 150 {
             s.windows[n].width = saved.width.to_f64().to_f32()
             s.windows[n].height = saved.height.to_f64().to_f32()

@@ -13,6 +13,15 @@ pub struct QueryLog {
 
 pub fn query_log_field_id() -> ui.Id { app.dialog_id().child("find") }
 
+/// Where and when a statement ran, and how long it took.
+priv fn about(now: u64, e: dbcore.LogEntry) -> str {
+    let out = e.connection.clone()
+    let when = app.ago(now, e.at_ms)
+    if !when.is_empty() { out.push(" · $when") }
+    if e.ms >= 1000 { out.push(" · took ${app.lasted(e.ms / 1000)}") }
+    out
+}
+
 /// Entries whose statement or connection holds every word typed.
 pub fn found_queries(h: app.QueryLog) -> Vec<u64> {
     let words = std.text.split(std.text.ascii_lower_str(h.find.clone()), " ")
@@ -46,6 +55,19 @@ pub fn reopened_sql(e: dbcore.LogEntry) -> str {
     out
 }
 
+/// How long before `now` something was.
+pub fn ago(now: u64, at: u64) -> str {
+    if at == 0 || now < at { return "" }
+    let secs = (now - at) / 1000
+    if secs < 60 { return "just now" }
+    let m = secs / 60
+    if m < 60 { return "$m min ago" }
+    let h = m / 60
+    if h < 24 { return "$h h ago" }
+    let d = h / 24
+    if d == 1 { "yesterday" } else { "$d days ago" }
+}
+
 pub fn query_log_dialog(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(h) = w.query_log else { return }
     app.dialog_head(mut v, "Query history", "↩ opens one in a new tab, without running it.", l)
@@ -59,7 +81,7 @@ pub fn query_log_dialog(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     for n in first..std.num.min(found.len(), first + HISTORY_SHOWN) {
         let e = h.entries[found[n]]
         let failed = if e.error.is_empty() { "" } else { "(failed) " }
-        app.list_row(mut v, "q$n", if e.error.is_empty() { .FileCode } else { .CircleAlert }, "$failed${grid.display_text(e.sql, 80)}", e.connection, n == h.cursor, l, .UseQuery { index: n })
+        app.list_row(mut v, "q$n", if e.error.is_empty() { .FileCode } else { .CircleAlert }, "$failed${grid.display_text(e.sql, 70)}", about(w.now, e), n == h.cursor, l, .UseQuery { index: n })
     }
     if h.loading { app.text_line(mut v, "none", "Reading…", l.note) }
     else if found.is_empty() { app.text_line(mut v, "none", "Nothing matches", l.note) }

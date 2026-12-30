@@ -1,0 +1,42 @@
+/// Telling a query that only reads, as far as its text can say (SAFE-02).
+namespace sqltext
+
+/// Words that stand before a bracket without calling anything.
+priv const BEFORE_BRACKET: str = " select from where and or not in as on by having exists any all some over filter using lateral case when then else between like ilike is distinct union intersect except limit offset values join group order return array row "
+
+/// Functions of the server that change nothing, whoever calls them. Any other keeps
+/// the query from counting as a plain read.
+priv const HARMLESS: str = " count sum avg min max coalesce nullif greatest least lower upper initcap length char_length octet_length trim btrim ltrim rtrim substring substr left right replace split_part position strpos concat concat_ws format to_char to_date to_timestamp to_number now date_trunc date_part extract age round floor ceil ceiling abs mod power sqrt trunc string_agg array_agg json_agg jsonb_agg json_build_object jsonb_build_object json_object_agg jsonb_object_agg to_json to_jsonb row_to_json jsonb_pretty jsonb_array_elements json_array_elements jsonb_array_elements_text jsonb_each jsonb_each_text jsonb_array_length json_array_length jsonb_typeof unnest array_length cardinality generate_series row_number rank dense_rank lag lead first_value last_value ntile percentile_cont percentile_disc bool_and bool_or every stddev variance md5 encode decode convert_from convert_to cast numeric decimal varchar char character timestamp timestamptz time interval bit pg_size_pretty pg_total_relation_size pg_relation_size pg_table_size pg_indexes_size pg_database_size regexp_replace regexp_matches regexp_match regexp_split_to_table regexp_split_to_array string_to_array array_to_string ascii chr repeat reverse lpad rpad make_date make_interval "
+
+/// One statement that reads, locks nothing and calls only functions known to change
+/// nothing. A view or an operator can still hide a function that writes, so whoever
+/// acts on this has the server refuse writes as well.
+pub fn plainly_reads(sql: str) -> bool {
+    if split_statements(sql).len() != 1 || writes(sql) { return false }
+    let first = ""
+    let before = ""
+    let earlier = ""
+    let quoted = false
+    for t in tokenize(sql) {
+        if t.kind is .Comment { continue }
+        let raw: str = sql[t.start..t.end].clone()
+        let text = std.text.ascii_lower_str(raw)
+        if text == "(" && !before.is_empty() {
+            if quoted { return false }
+            let word = BEFORE_BRACKET.contains(" $before ")
+            let called = HARMLESS.contains(" $before ") && (earlier != ".")
+            let plain = before.byte(0) >= 'a' && before.byte(0) <= 'z' || before.byte(0) == '_' || before.byte(0) >= 128
+            if plain && !word && !called { return false }
+        }
+        if first.is_empty() && text != "(" {
+            first = text.clone()
+            if !(first == "select" || first == "with" || first == "table" || first == "values" || first == "show") { return false }
+        }
+        // `for update`, `for share` and their like keep locks until the end.
+        if before == "for" && (text == "update" || text == "share" || text == "no" || text == "key") { return false }
+        quoted = raw.starts_with("\"") || raw.starts_with("U&\"") || raw.starts_with("u&\"")
+        earlier = move before
+        before = move text
+    }
+    !first.is_empty()
+}

@@ -193,7 +193,7 @@ test "[DATA-04] a filter for NULL has no value to fill in" {
         t.pick_filter_column("price")
         t.click(testkit.in_body("filter").child("op_box").child("op"))
         t.click(testkit.in_body("filter").child("op_box").child("anchor").child("panel").child("opt8"))
-        assert t.w.rect_of(testkit.in_body("filter").child("value")).is_none()
+        assert t.w.rect_of(t.filter_value()).is_none()
         // The keyboard is on the button that adds it.
         t.key(.Enter)
         assert t.shows("price is null") && t.shows("two") && !t.shows("three")
@@ -208,11 +208,11 @@ test "[WIN-04] a press outside closes a list, the columns and the palette, and d
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.click(testkit.form("sslmode"))
-        assert t.w.rect_of(app.form_choice_id("sslmode", "verify-full")).is_some()
-        let connect = po_rect(t, testkit.form("actions").child("connect"))
+        t.click(t.form("sslmode"))
+        assert t.w.rect_of(app.form_choice_id("sslmode", "verify-full", t.form_no())).is_some()
+        let connect = po_rect(t, t.form("actions").child("connect"))
         t.click_at(connect.x + 5.0, connect.y + 5.0)
-        assert t.w.rect_of(app.form_choice_id("sslmode", "verify-full")).is_none()
+        assert t.w.rect_of(app.form_choice_id("sslmode", "verify-full", t.form_no())).is_none()
         assert t.s.app.windows[0].conn is .Disconnected && t.shows("Saved connections")
         po_open(mut t, "dbx_po_out")
         let cursor = t.s.app.windows[0].tabs[0].grid.cursor
@@ -302,10 +302,10 @@ test "[CONN-07] a connection's colour can be taken off again" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("name"), "plain")
-        t.click(testkit.form("colour").child("teal"))
+        t.fill(t.form("name"), "plain")
+        t.click(t.form("colour").child("teal"))
         assert t.s.app.windows[0].form.colour == "teal"
-        t.click(testkit.form("colour").child("none"))
+        t.click(t.form("colour").child("none"))
         assert t.s.app.windows[0].form.colour.is_empty()
     }
 }

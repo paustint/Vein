@@ -1,0 +1,197 @@
+/// Find and replace in the SQL editor (SQL-11).
+namespace app
+
+/// Matches past this many are not marked or counted.
+priv const FIND_MOST: u64 = 10_000
+
+pub struct Find {
+    pub text: str = ""
+    pub with: str = ""
+    pub exact: bool = false
+    pub places: Vec<u64> = []
+    /// Where looking starts as the text is typed: the caret when the bar was opened.
+    pub from: u64 = 0
+}
+
+pub fn find_bar_id() -> ui.Id { app.body_id().child("find") }
+/// Each tab has a field of its own, so that undo stays in the tab.
+pub fn find_field_id(tab: u64) -> ui.Id { find_bar_id().child("text$tab") }
+
+/// Where `find` occurs in `text`, none overlapping. Case counts only when `exact`, and
+/// is told apart for ASCII letters alone, so that every offset stays true.
+pub fn places_of(text: str, find: str, exact: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if find.is_empty() || find.len() > text.len() { return out }
+    let hay = if exact { text.clone() } else { std.text.ascii_lower_str(text.clone()) }
+    let needle = if exact { find.clone() } else { std.text.ascii_lower_str(find.clone()) }
+    let first = needle.byte(0)
+    let last = hay.len() - needle.len()
+    let i: u64 = 0
+    while i <= last && out.len() < FIND_MOST {
+        if hay.byte(i) == first && hay[i..i + needle.len()] == needle {
+            out.push(i)
+            i += needle.len()
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+/// Looks again, after the text or what is looked for changed, and marks the matches.
+pub fn look_again(mut q: app.QueryTab) {
+    q.editor.found = []
+    let .Some(f) = std.mem.replace(mut q.find, .None) else { return }
+    let f = move f
+    f.places = places_of(q.editor.text_lf().to_owned(), f.text, f.exact)
+    let n = f.text.len()
+    q.editor.found = [editor.Found { start: p, end: p + n } for p in f.places]
+    q.find = .Some(move f)
+}
+
+/// The match that is selected, counted from 0.
+pub fn QueryTab.at_match(q: app.QueryTab) -> Option<u64> {
+    let .Some(f) = q.find else { return .None }
+    let start = std.num.min(q.editor.caret(), q.editor.anchor())
+    let end = std.num.max(q.editor.caret(), q.editor.anchor())
+    if end - start != f.text.len() { return .None }
+    for k in 0..f.places.len() { if f.places[k] == start { return .Some(k) } }
+    .None
+}
+
+priv fn select_place(mut q: app.QueryTab, k: u64) {
+    let .Some(f) = q.find else { return }
+    if k >= f.places.len() { return }
+    let at = f.places[k]
+    let end = at + f.text.len()
+    let _ = editor.update(mut q.editor, editor.Msg { act: .Select { anchor: at, caret: end } })
+}
+
+/// Selects the first match at or after `from`, going round at the end.
+priv fn select_from(mut q: app.QueryTab, from: u64) {
+    let .Some(f) = q.find else { return }
+    if f.places.is_empty() { return }
+    let k: u64 = 0
+    for n in 0..f.places.len() {
+        if f.places[n] >= from {
+            k = n
+            break
+        }
+    }
+    select_place(mut q, k)
+}
+
+pub fn open_find(mut q: app.QueryTab) {
+    let f = std.mem.replace(mut q.find, .None) ?? app.Find {}
+    let f = move f
+    let picked = q.editor.selected_text()
+    if !picked.is_empty() && !picked.contains("\n") { f.text = move picked }
+    f.from = std.num.min(q.editor.caret(), q.editor.anchor())
+    q.find = .Some(move f)
+    look_again(mut q)
+}
+
+pub fn close_find(mut q: app.QueryTab) {
+    q.find = .None
+    q.editor.found = []
+}
+
+pub fn find_text(mut q: app.QueryTab, text: str) {
+    let .Some(f) = std.mem.replace(mut q.find, .None) else { return }
+    let f = move f
+    f.text = text.clone()
+    let from = f.from
+    q.find = .Some(move f)
+    look_again(mut q)
+    select_from(mut q, from)
+}
+
+/// The next match, or the one before: from the selection, going round at either end.
+pub fn find_step(mut q: app.QueryTab, delta: i64) {
+    let .Some(f) = q.find else { return }
+    let n = f.places.len()
+    if n == 0 { return }
+    if q.at_match() is .Some(k) {
+        select_place(mut q, if delta < 0 { (k + n - 1) % n } else { (k + 1) % n })
+        return
+    }
+    let at = std.num.min(q.editor.caret(), q.editor.anchor())
+    if delta < 0 {
+        let k = n - 1
+        for m in 0..n { if f.places[m] < at { k = m } }
+        select_place(mut q, k)
+    } else {
+        select_from(mut q, at)
+    }
+}
+
+/// Replaces the selected match and goes to the next. With none selected it only goes
+/// to one, so that nothing unseen is replaced.
+pub fn replace_one(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    let .Some(f) = w.tabs[i].query.find else { return }
+    let with = f.with.clone()
+    if w.tabs[i].query.at_match().is_none() {
+        find_step(mut w.tabs[i].query, 1)
+        return
+    }
+    if with.is_empty() { app.editor_message(mut x, mut w, i, editor.Msg { act: .Delete { forward: true, grain: .Cluster } }) }
+    else { app.editor_message(mut x, mut w, i, editor.Msg { act: .Insert { text: move with } }) }
+    let from = w.tabs[i].query.editor.caret()
+    select_from(mut w.tabs[i].query, from)
+}
+
+/// Replaces every match, as one step for cmd-Z.
+pub fn replace_all(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    let .Some(f) = w.tabs[i].query.find else { return }
+    if f.places.is_empty() { return }
+    let text = w.tabs[i].query.editor.text_lf().to_owned()
+    // Past the limit there may be more than were marked.
+    let places = f.places.clone()
+    let n = f.text.len()
+    let with = f.with.clone()
+    let next = ""
+    let done: u64 = 0
+    for p in places {
+        next.push(text[done..p])
+        next.push(with)
+        done = p + n
+    }
+    next.push(text[done..text.len()])
+    let count = places.len()
+    let caret = w.tabs[i].query.editor.caret()
+    app.editor_message(mut x, mut w, i, editor.Msg { act: .SelectAll })
+    if next.is_empty() { app.editor_message(mut x, mut w, i, editor.Msg { act: .Delete { forward: true, grain: .Cluster } }) }
+    else { app.editor_message(mut x, mut w, i, editor.Msg { act: .Insert { text: move next } }) }
+    let at = std.num.min(caret, w.tabs[i].query.editor.text_lf().len())
+    app.editor_message(mut x, mut w, i, editor.Msg { act: .Select { anchor: at, caret: at } })
+    let more = if count >= FIND_MOST { ": there may be more" } else { "" }
+    w.tabs[i].query.message = if count == 1 { "1 replaced" } else { "${app.grouped(count)} replaced$more" }
+}
+
+pub fn find_bar(tab: u64, q: app.QueryTab, l: app.Look, mut v: ui.View<app.Act>) {
+    let .Some(f) = q.find else { return }
+    app.bar(mut v, "find", l.chrome) { mut v =>
+        let wide = ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(theme.CONTROL_H), style: l.field }
+        v.field("text$tab", "Find", f.text, wide, { move t => app.Act.FindText { text: t } })
+        v.on_key(.Enter, ui.Mods {}, app.Act.FindStep { delta: 1 })
+        v.on_key(.Enter, ui.Mods { shift: true }, app.Act.FindStep { delta: -1 })
+        v.on_key(.Escape, ui.Mods {}, app.Act.FindClose)
+        let n = f.places.len()
+        let count = if f.text.is_empty() { "" } else if n == 0 { "None" } else if q.at_match() is .Some(k) { "${k + 1} of $n" } else { "$n found" }
+        v.row("count", ui.Box { w: .Fixed(76.0), h: .Hug, justify: .Center }) { mut v => v.text("t", count, if n == 0 && !f.text.is_empty() { l.caution } else { l.note }) }
+        app.icon_button(mut v, "before", .ArrowUp, "Previous match", theme.SECONDARY, l.ghost, .FindStep { delta: -1 })
+        app.icon_button(mut v, "after", .ArrowDown, "Next match", theme.SECONDARY, l.ghost, .FindStep { delta: 1 })
+        app.button(mut v, "exact", "Aa", if f.exact { l.lit } else { l.ghost }, .FindExact)
+        v.describe(if f.exact { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "Match case")
+        app.rule_v(mut v, "rule", l, .Fixed(18.0))
+        v.field("with$tab", "Replace with", f.with, ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(theme.CONTROL_H), style: l.field }, { move t => app.Act.ReplaceText { text: t } })
+        v.on_key(.Enter, ui.Mods {}, app.Act.ReplaceOne)
+        v.on_key(.Escape, ui.Mods {}, app.Act.FindClose)
+        app.button(mut v, "one", "Replace", l.outline, .ReplaceOne)
+        app.button(mut v, "all", "All", l.outline, .ReplaceAll)
+        v.describe_label("Replace all")
+        app.gap(mut v, "fill")
+        app.icon_button(mut v, "close", .X, "Close the find bar", theme.MUTED, l.ghost, .FindClose)
+    }
+    app.rule_h(mut v, "find_rule", l)
+}

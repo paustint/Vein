@@ -85,7 +85,7 @@ priv fn gp_type(mut t: testkit.Harness, text: str) needs { pq.Libpq, std.sys.Fs,
     }
 }
 
-test "[SQL-09] names are offered while typing, without taking Enter, Tab or the keyboard" {
+test "[SQL-09] names are offered while typing: Tab takes the first, and Enter stays the editor's" {
     provide { pq.Libpq, std.sys.Host } {
         gp_seed("dbx_gp_sql9")
         let dir = std.r#test.TempDir.with_prefix("dbx")?
@@ -103,13 +103,15 @@ test "[SQL-09] names are offered while typing, without taking Enter, Tab or the 
         assert !t.shows("⌘J")
         gp_type(mut t, "el")
         assert t.shows("⌘J") && t.shows("select") && ui.Scene.focused(t.w) == editor
-        // Enter and Tab stay the editor's.
+        // Enter stays the editor's; Tab takes the first name, and indents when none is offered.
         t.key(.Enter)
         assert gp_text(t) == "sel\n" && !t.shows("⌘J")
         gp_clear(mut t)
         gp_type(mut t, "sel")
         t.key(.Tab)
-        assert gp_text(t).starts_with("sel ") && gp_text(t).trim() == "sel" && !t.shows("⌘J")
+        assert gp_text(t) == "select" && !t.shows("⌘J") && ui.Scene.focused(t.w) == editor
+        t.key(.Tab)
+        assert gp_text(t).starts_with("select ") && gp_text(t).trim() == "select"
         // Escape puts the offer away; backspace brings it back.
         gp_clear(mut t)
         gp_type(mut t, "sele")
@@ -181,14 +183,15 @@ FilterColumn=field;FilterValue=field;WhereText=field;CycleFilterOp=Change filter
 HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;CopyDdl=Copy table DDL;RecordField=Edit the row in the record;RecordNull=tab;RecordRow=Record: next;SplitDrag=Split: more;SplitBy=Split: put
 Editor=Focus editor;RunStatement=Run statement;RunAll=Run all;Cancel=Cancel running;ReloadScratch=Reload file;ShowResult=Show result
 SuggestPick=key;SuggestClose=key;Complete=Complete name;QueryHistory=Query history;FocusWhere=Edit WHERE
-FilterByCell=Filter by this cell;FilterFromMenu=Filter by this cell;FollowKey=Follow foreign;ToggleRecord=Record sidebar
+FilterByCell=Filter by this cell;FilterFromMenu=Filter by this cell;FollowKey=Follow foreign;ToggleRecord=Record sidebar;ToggleSide=Sidebar: show;OverwriteScratch=tab;DumpCopy=tab
 ToggleLog=Show or hide the statement log;LogFilter=Log: show;EditorBar=key;LogScroll=Log: older;ShowStatement=tab;PaletteScroll=key;Refresh=Refresh;Begin=Begin transaction;Commit=Commit;Rollback=Rollback;ToggleManual=Switch to
 CopySpecial=Copy special;CopyAs=key;CopyDialog=tab;ScrollDialog=key;CloseDialog=key;Primary=key
 HistoryMove=key;HistoryAccept=key;UseHistory=key;ColumnsText=field;ColumnsMove=key;ColumnsAccept=key;ColumnsToggle=key;ColumnsToggleCursor=key
 ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab;ConfirmDelete=tab
+OpenCell=View cell value;SwapValue=tab;CellSave=key;CellNull=tab;CellFormat=tab;CellEscape=key;Find=Find and replace;FindText=field;FindStep=key;FindExact=tab;FindClose=key;ReplaceText=field;ReplaceOne=key;ReplaceAll=tab;ReadTheirs=tab;KeepTheirs=tab;KeepMine=tab
 NameText=field;NameAccept=key;FolderText=field;FolderAccept=key
 DumpPath=field;DumpCycleFormat=tab;DumpCycleContent=tab;DumpRun=tab
-DialogPath=field;Import=key;Export=tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab
+Browse=tab;ImportDelimiter=tab;ImportTarget=tab;DialogPath=field;Import=key;Export=tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab
 DdlSchema=field;DdlTable=field;DdlName=field;DdlValue=field;DdlFlag=tab;DdlRun=tab
 QueryLogText=field;QueryLogMove=key;QueryLogAccept=key;UseQuery=key
 CompleteText=field;CompleteMove=key;CompleteAccept=key;CompletePick=key;CompleteClose=key
@@ -258,7 +261,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         let from = std.text.split(state, "pub enum Act {")[1].clone()
         let body = std.text.split(from, "\n}")[0].clone()
         let drawn = ""
-        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "draw_dialog", "viewer", "import", "ddl", "history", "complete"] {
+        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "draw_dialog", "viewer", "import", "ddl", "history", "complete", "cell_editor", "find", "conflict", "browse"] {
             let source = gp_read("$root/pkg/app/$file.blood")
             assert source != "<missing>"
             drawn.push(source)
@@ -278,8 +281,8 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         let t = testkit.start(here)
         defer t.close()
         let labels: Vec<str> = []
-        t.fill(testkit.form("name"), "local")
-        t.click(testkit.form("actions").child("save"))
+        t.fill(t.form("name"), "local")
+        t.click(t.form("actions").child("save"))
         gp_labels(t, mut labels)
         t.connect("dbx_gp_win4")
         t.click_schema("shop")
@@ -287,7 +290,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         t.click_table("item")
         t.pick_filter_column("price")
         t.open_filter()
-        t.fill(testkit.in_body("filter").child("value"), "1")
+        t.fill(t.filter_value(), "1")
         t.key(.Enter)
         gp_labels(t, mut labels)
         t.cmd('t')
@@ -330,7 +333,7 @@ test "[WIN-04] Tab reaches the form, the record sidebar and the buttons of every
         std.sys.write_text("$here/in.csv", "name,price\nfig,1\n")?
         let t = testkit.start(here)
         defer t.close()
-        let form: Vec<ui.Id> = [testkit.form("url"), testkit.form("apply_url"), testkit.form("name"), testkit.form("folder"), testkit.form("host"), testkit.form("port"), testkit.form("user"), testkit.form("password"), testkit.form("dbname"), testkit.form("sslmode"), testkit.form("rootcert"), testkit.form("ssh"), testkit.form("startup"), testkit.form("env"), testkit.form("colour").child("red"), testkit.form("readonly"), testkit.form("actions").child("connect"), testkit.form("actions").child("save"), testkit.root().child("connect").child("saved").child("head").child("new")]
+        let form: Vec<ui.Id> = [t.form("url"), t.form("apply_url"), t.form("name"), t.form("folder"), t.form("host"), t.form("port"), t.form("user"), t.form("password"), t.form("dbname"), t.form("sslmode"), t.form("rootcert"), t.form("ssh"), t.form("startup"), t.form("env"), t.form("colour").child("red"), t.form("readonly"), t.form("actions").child("connect"), t.form("actions").child("save"), testkit.root().child("connect").child("saved").child("head").child("new")]
         t.show_advanced()
         gp_reaches(mut t, form)
         t.connect("dbx_gp_tab")
@@ -340,13 +343,11 @@ test "[WIN-04] Tab reaches the form, the record sidebar and the buttons of every
         let (x, y) = t.cell(0, 1)
         t.click_at(x, y)
         t.cmd('i')
-        let page = t.s.app.windows[0].tabs[0].table.loaded
-        let record = testkit.root().child("cols").child("record").child("fields")
-        gp_reaches(mut t, [record.child("f1-$page"), record.child("f2-$page")], .Some(testkit.filter_field()))
+        gp_reaches(mut t, [t.record_field(1), t.record_field(2)], .Some(testkit.filter_field()))
         // And straight there from the grid.
         t.run_command("edit the row in the record sidebar")
         let at = t.s.app.windows[0].tabs[0].grid.cursor.col
-        assert ui.Scene.focused(t.w) == record.child("f$at-$page")
+        assert ui.Scene.focused(t.w) == t.record_field(at)
         t.cmd('i')
         t.run_command("export to file")
         gp_reaches(mut t, [gp_path(), gp_dialog("csv"), gp_dialog("json"), gp_dialog("sql"), gp_dialog("close")])
@@ -426,7 +427,7 @@ test "[WIN-04] columns, values, objects, the sidebar and folders without the poi
         let narrow = t.s.app.windows[0].tabs[0]
         assert narrow.grid.width(narrow.table.data, 1) < width
         t.run_command("view cell value")
-        assert t.shows("item-1") && t.s.app.windows[0].dialog is .Value { .. }
+        assert t.shows("item-1") && t.s.app.windows[0].dialog is .Cell { .. }
         t.key(.Escape)
         // A window that lost its server goes to the connection form and back.
         t.run_command("disconnect")
@@ -501,13 +502,13 @@ test "[IO-05] a custom-format dump of the database and of one schema restore wit
 }
 
 priv fn gp_tls_form(mut t: testkit.Harness, host: str, mode: str, ca: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    t.fill(testkit.form("port"), GP_TLS_PORT)
-    t.fill(testkit.form("host"), host)
-    t.fill(testkit.form("password"), testkit.PASSWORD)
+    t.fill(t.form("port"), GP_TLS_PORT)
+    t.fill(t.form("host"), host)
+    t.fill(t.form("password"), testkit.PASSWORD)
     t.choose("sslmode", mode)
     t.show_advanced()
-    t.fill(testkit.form("rootcert"), ca)
-    t.click(testkit.form("actions").child("connect"))
+    t.fill(t.form("rootcert"), ca)
+    t.click(t.form("actions").child("connect"))
 }
 
 /// Whether the server says this window's session is encrypted.
@@ -579,13 +580,13 @@ test "[CONN-04] [IO-05] pg_dump is told the same SSL mode and root certificate" 
 priv fn gp_ssh_form(mut t: testkit.Harness, root: str, host: str, port: str, dest: str, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     // The client reads this file only, never ~/.ssh.
     t.host.ssh = ["ssh", "-F", "$root/.local/ssh/config"]
-    t.fill(testkit.form("port"), port)
-    t.fill(testkit.form("host"), host)
-    t.fill(testkit.form("password"), testkit.PASSWORD)
-    t.fill(testkit.form("dbname"), db)
+    t.fill(t.form("port"), port)
+    t.fill(t.form("host"), host)
+    t.fill(t.form("password"), testkit.PASSWORD)
+    t.fill(t.form("dbname"), db)
     t.show_advanced()
-    t.fill(testkit.form("ssh"), dest)
-    t.click(testkit.form("actions").child("connect"))
+    t.fill(t.form("ssh"), dest)
+    t.click(t.form("actions").child("connect"))
 }
 
 /// Connections sshd has been asked to forward to `port` so far.
@@ -651,7 +652,7 @@ test "[CONN-05] a tunnel through a real sshd carries the session, pg_dump and TL
         t.paint()
         t.choose("sslmode", "verify-full")
         t.show_advanced()
-        t.fill(testkit.form("rootcert"), "$root/.local/tls/ca.crt")
+        t.fill(t.form("rootcert"), "$root/.local/tls/ca.crt")
         gp_ssh_form(mut t, root, "localhost", GP_TLS_PORT, "testbox", "postgres")
         assert t.s.app.windows[3].conn is .Connected && gp_encrypted(mut t)
         gp_drop("dbx_gp_ssh")
@@ -674,10 +675,10 @@ test "[WIN-05] filters, WHERE, sort and the window's size come back after a rest
             t.click_table("item")
             t.pick_filter_column("price")
             t.open_filter()
-            t.fill(testkit.in_body("filter").child("value"), "1")
+            t.fill(t.filter_value(), "1")
             t.key(.Enter)
             t.cmd('e')
-            t.fill(app.where_field_id(), "id > 5")
+            t.fill(t.where_field(), "id > 5")
             t.key(.Enter)
             // Descending by id: two clicks on its header.
             let (x, y) = t.cell(0, 0)

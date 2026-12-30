@@ -25,7 +25,7 @@ pub fn scroll_dialog(mut dialog: app.Dialog, scroll: app.DialogScroll) {
     dialog = match move old {
         .Review { tab, preview, .. } => app.Dialog.Review { tab, preview, scroll }
         .Confirm { tab, sql, at, reason, .. } => app.Dialog.Confirm { tab, sql, at, reason, scroll }
-        .Value { title, text, sql, .. } => app.Dialog.Value { title, text, sql, scroll }
+        .Value { title, text, sql, other, .. } => app.Dialog.Value { title, text, sql, other, scroll }
         .Dump { dump, .. } => app.Dialog.Dump { dump, scroll }
         other => move other
     }
@@ -36,6 +36,7 @@ pub fn copy_dialog(mut x: app.Ctx, dialog: app.Dialog) {
         .Review { preview, .. } => preview.clone()
         .Confirm { sql, .. } => sql.clone()
         .Value { text, .. } => text.clone()
+        .Cell { cell } => cell.editor.text()
         .Dump { dump, .. } => dump.output.clone()
         _ => return
     }
@@ -120,6 +121,103 @@ priv fn visible_text(line: str, left: u64, cols: u64) -> str {
     out
 }
 
+/// SQL as it is shown to be agreed to. Outside its tokens a tab is only a gap; inside a
+/// string, a quoted name or a comment every character that would pass for another, or for
+/// nothing, is drawn as a mark in a colour no text has, and the legend says what it is.
+pub struct ShownSql {
+    pub text: str
+    pub marks: Vec<editor.Span> = []
+    pub legend: Vec<str> = []
+}
+
+/// Tabs as gaps, and one kind of line end.
+priv fn spread(text: str) -> str {
+    let out = text.replace("\t", "    ")
+    if out.contains("\r") { out = out.replace("\r\n", "\n").replace("\r", "\n") }
+    out
+}
+
+/// The mark for a character that cannot be told by eye, and what it stands for.
+priv fn unseen(ch: u32) -> Option<(str, str)> {
+    if ch == 9u32 { return .Some(("→", "→ is a tab")) }
+    if ch == 13u32 { return .Some(("␍", "␍ is a carriage return")) }
+    let hidden = ch < 32u32 && ch != 10u32 || ch >= 0x7fu32 && ch <= 0xa0u32 || ch == 0xadu32 || ch == 0x061cu32 || ch == 0x180eu32 || ch >= 0x2000u32 && ch <= 0x200fu32 || ch >= 0x2028u32 && ch <= 0x202fu32 || ch >= 0x205fu32 && ch <= 0x206fu32 || ch == 0x3000u32 || ch == 0xfeffu32
+    if !hidden { return .None }
+    let digits = "0123456789ABCDEF"
+    let code = ""
+    for shift in [12u32, 8u32, 4u32, 0u32] {
+        let d = ((ch >> shift) & 15u32).to_u64()
+        code.push(digits[d..d + 1])
+    }
+    .Some(("⟨$code⟩", "⟨$code⟩ is the character U+$code"))
+}
+
+pub fn shown_sql(text: str) -> app.ShownSql {
+    let out = app.ShownSql { text: "" }
+    let done: u64 = 0
+    for t in sqltext.tokenize(text) {
+        let gap: str = text[done..t.start].clone()
+        mark_unseen(mut out, spread(gap))
+        let part: str = text[t.start..t.end].clone()
+        mark_unseen(mut out, part)
+        done = t.end
+    }
+    let rest: str = text[done..text.len()].clone()
+    mark_unseen(mut out, spread(rest))
+    out
+}
+
+priv fn mark_unseen(mut out: app.ShownSql, part: str) {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < part.len() {
+        let b = part.byte(i)
+        if b >= 32 && b < 127 || b == '\n' {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        while end < part.len() && (part.byte(end) & 0xc0) == 0x80 { end += 1 }
+        let ch: u32 = b.to_u32()
+        if b >= 0xf0 { ch = ch & 7u32 } else if b >= 0xe0 { ch = ch & 15u32 } else if b >= 0xc0 { ch = ch & 31u32 }
+        for k in i + 1..end { ch = (ch << 6u32) | (part.byte(k).to_u32() & 63u32) }
+        if unseen(ch) is .Some(pair) {
+            out.text.push(part[from..i])
+            let start = out.text.len()
+            out.text.push(pair.0)
+            out.marks.push(editor.Span { start, end: out.text.len(), kind: .Unseen })
+            if !out.legend.contains(pair.1) { out.legend.push(pair.1.clone()) }
+            from = end
+        }
+        i = end
+    }
+    out.text.push(part[from..part.len()])
+}
+
+/// `spans` with `marks` laid over them, both in order.
+priv fn over(spans: Vec<editor.Span>, marks: Vec<editor.Span>) -> Vec<editor.Span> {
+    if marks.is_empty() { return [copied(s) for s in spans] }
+    let out: Vec<editor.Span> = []
+    let m: u64 = 0
+    for s in spans {
+        let at = s.start
+        while m < marks.len() && marks[m].start < s.end {
+            if marks[m].start > at { out.push(editor.Span { start: at, end: marks[m].start, kind: s.kind }) }
+            out.push(copied(marks[m]))
+            at = std.num.max(at, marks[m].end)
+            m += 1
+        }
+        if at < s.end { out.push(editor.Span { start: at, end: s.end, kind: s.kind }) }
+    }
+    while m < marks.len() {
+        out.push(copied(marks[m]))
+        m += 1
+    }
+    out
+}
+
+priv fn copied(s: editor.Span) -> editor.Span { editor.Span { start: s.start, end: s.end, kind: s.kind } }
+
 /// One row of SQL in its colours. What is not ASCII gets a box of its own cells, so a
 /// character from another font moves nothing after it.
 priv fn code_row(mut v: ui.View<app.Act>, text: str, spans: [editor.Span], p: app.Piece, advance: f32) {
@@ -164,9 +262,9 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
     let advance = if measured > 1.0 { measured } else { 7.8 }
     let style = v.style(ui.Style { font, color: .Some(theme.rgb(theme.TEXT)), skip_text_measure: true })
     let well = v.style(ui.Style { bg: .Some(theme.rgb(theme.CANVAS)), radius: theme.RADIUS, border_w: 1.0, border: .Some(theme.rgb(theme.SEPARATOR)), clip_children: true })
-    // Only the display expands tabs. Copy and execution use the original bytes.
-    let display = text.replace("\t", "    ")
-    if display.contains("\r") { display = display.replace("\r\n", "\n").replace("\r", "\n") }
+    // Only the display is changed. Copy and execution use the original bytes.
+    let seen = if sql { app.shown_sql(text) } else { app.ShownSql { text: spread(text) } }
+    let display = seen.text.clone()
     // Cells across: the sheet without its padding, the well's, the bar and some to spare.
     let across = std.num.max(((sheet - 40.0 - WELL_X * 2.0 - grid.BAR_W) / advance).to_u64(), 12) - 2
     let lines: u64 = 0
@@ -192,6 +290,7 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
         summary = if n == 1 { "1 statement  ·  " } else { "$n statements  ·  " }
     }
     summary.push(if lines == 1 { "1 line" } else { "$lines lines" })
+    if !seen.marks.is_empty() { summary.push("  ·  ${std.text.join(seen.legend, ", ")}") }
     if width > across { summary.push("  ·  $width characters wide") }
     // As tall as the text while the window has room for it. What is under the sheet's
     // other lines, `taken`, is set aside, so its buttons are never pushed out.
@@ -209,7 +308,7 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
     let cols = (v.vp().w / advance).to_u64() + 1
     let tall = shown.to_f32() * app.TEXT_H + WELL_Y * 2.0
     let wide = width > across
-    let spans: Vec<editor.Span> = if sql && display.len() < COLOUR_MOST { app.highlight(display) } else { [] }
+    let spans: Vec<editor.Span> = if !sql { [] } else { over(if display.len() < COLOUR_MOST { app.highlight(display) } else { [] }, seen.marks) }
     v.col("text", ui.Box { h: .Fixed(tall + if wide { grid.BAR_W } else { 0.0 }), style: well }) { mut v =>
         v.row("both", ui.Box { h: .Fixed(tall) }) { mut v =>
             v.col("lines", ui.Box { h: .Fill, pad: ui.Insets.xy(WELL_X, WELL_Y), style: v.style(ui.Style { clip_children: true }) }) { mut v =>

@@ -165,10 +165,10 @@ priv fn sp_saved(p: u64, name: str) -> ui.Id { (if name == "use" { app.saved_id(
 
 priv fn sp_add(mut t: testkit.Harness, name: str, folder: str, host: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     t.click(testkit.root().child("connect").child("saved").child("head").child("new"))
-    t.fill(testkit.form("name"), name)
-    t.fill(testkit.form("folder"), folder)
-    t.fill(testkit.form("host"), host)
-    t.click(testkit.form("actions").child("save"))
+    t.fill(t.form("name"), name)
+    t.fill(t.form("folder"), folder)
+    t.fill(t.form("host"), host)
+    t.click(t.form("actions").child("save"))
 }
 
 test "[CONN-01] connections are made, filed in folders, searched, coloured, tagged, edited, copied and deleted" {
@@ -192,9 +192,9 @@ test "[CONN-01] connections are made, filed in folders, searched, coloured, tagg
         t.fill(testkit.root().child("connect").child("saved").child("search"), "")
         // Colour and environment tag.
         t.click(sp_saved(0, "use"))
-        t.click(testkit.form("colour").child("orange"))
+        t.click(t.form("colour").child("orange"))
         t.choose("env", "prod")
-        t.click(testkit.form("actions").child("save"))
+        t.click(t.form("actions").child("save"))
         assert t.shows("PRODUCTION") && t.s.app.profiles.len() == 3
         let file = std.sys.Fs.read_text("$root/config/connections.json")?
         assert file.contains("\"colour\":\"orange\"") && file.contains("\"env\":\"prod\"") && file.contains("\"folder\":\"home\"")
@@ -291,7 +291,7 @@ test "[IO-04] import with preview, column mapping and NULL control, one transact
         assert t.shows("ID  →  id") && t.shows("full name  →  (leave out)") && t.shows("First 3 of 3 rows")
         assert t.shows("note=NULL") && t.shows("note=''")
         t.click(sp_import("plan").child("map1"))
-        t.click(sp_import("plan").child("map1"))
+        t.click(sp_import("plan").child("to1").child("to-name"))
         assert t.shows("full name  →  name")
         assert t.shows("name=''")
         // "NA" means NULL instead of the empty field.
@@ -370,7 +370,7 @@ test "[IO-03] a table and a query are exported whole, as they arrive, to CSV, JS
         t.click_schema("shop")
         t.click_table("big")
         t.cmd('e')
-        t.fill(app.where_field_id(), "id <= 2500")
+        t.fill(t.where_field(), "id <= 2500")
         t.key(.Enter)
         t.export()
         t.fill(sp_export(t), "$root/out/big.csv")
@@ -592,7 +592,7 @@ test "[WIN-05] a table dropped since, a removed scratch file and startup SQL are
             let t = testkit.start(root)
             defer t.close()
             t.show_advanced()
-            t.fill(testkit.form("startup"), "insert into shop.ran values (1)")
+            t.fill(t.form("startup"), "insert into shop.ran values (1)")
             t.connect("dbx_sp_win5c")
             // As a saved connection would leave it.
             let _ = t.keychain.insert(t.s.app.windows[t.window()].profile.account(), testkit.PASSWORD.clone())
@@ -720,13 +720,13 @@ test "[CAT-06] the catalog of last time is shown while connecting, then refreshe
         testkit.exec("dbx_sp_cat6", "create schema added; create table shop.newest(id int); drop table shop.tag; drop schema billing cascade")
         let t = testkit.start(root)
         defer t.close()
-        t.fill(testkit.form("port"), "54329")
-        t.fill(testkit.form("host"), testkit.HOST)
-        t.fill(testkit.form("password"), testkit.PASSWORD)
-        t.fill(testkit.form("dbname"), "dbx_sp_cat6")
+        t.fill(t.form("port"), "54329")
+        t.fill(t.form("host"), testkit.HOST)
+        t.fill(t.form("password"), testkit.PASSWORD)
+        t.fill(t.form("dbname"), "dbx_sp_cat6")
         t.choose("sslmode", "disable")
         t.hold = true
-        t.click(testkit.form("actions").child("connect"))
+        t.click(t.form("actions").child("connect"))
         assert t.s.app.windows[0].conn is .Connecting
         assert t.shows("CACHED") && t.lists("billing") && !t.shows("added")
         // Its tables are there too for a schema opened last time.
@@ -907,14 +907,14 @@ priv const SP_FAKE_SSH: str = """
         """
 
 priv fn sp_tunnel_form(mut t: testkit.Harness, db: str, dest: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    t.fill(testkit.form("port"), "54329")
-    t.fill(testkit.form("host"), "db.internal.test")
-    t.fill(testkit.form("password"), testkit.PASSWORD)
-    t.fill(testkit.form("dbname"), db)
+    t.fill(t.form("port"), "54329")
+    t.fill(t.form("host"), "db.internal.test")
+    t.fill(t.form("password"), testkit.PASSWORD)
+    t.fill(t.form("dbname"), db)
     t.choose("sslmode", "disable")
     t.show_advanced()
-    t.fill(testkit.form("ssh"), dest)
-    t.click(testkit.form("actions").child("connect"))
+    t.fill(t.form("ssh"), dest)
+    t.click(t.form("actions").child("connect"))
 }
 
 /// Whether any process of the stand-in is still there, after giving it time to go.
@@ -1138,8 +1138,8 @@ test "[CONN-07] a connection that fails with tabs open can be given its password
         t.click(testkit.root().child("title").child("right").child("back"))
         assert t.shows("Not connected")
         t.click(testkit.banner("edit"))
-        t.fill(testkit.form("password"), testkit.PASSWORD)
-        t.click(testkit.form("actions").child("connect"))
+        t.fill(t.form("password"), testkit.PASSWORD)
+        t.click(t.form("actions").child("connect"))
         assert t.s.app.windows[0].conn is .Connected
         assert t.shows("shop.item") && !t.shows("Not connected")
         drop("dbx_sp_repass")

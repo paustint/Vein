@@ -129,6 +129,7 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
         let _ = row_marks.insert(rows.len(), .Inserted)
         rows.push(move row)
     }
+    if !t.conflict.is_empty() && t.staged.find(t.conflict) is .None { t.conflict = [] }
     if !t.conflict.is_empty() {
         for r in 0..t.base.len() {
             let key = key_of(t, r)
@@ -155,6 +156,8 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
     }
     t.data.numeric = move numeric
     t.data.required = move required
+    let json = t.json_columns()
+    t.data.long = [json.contains(name) for name in t.data.columns]
     t.data.keys = []
     if t.meta is .Some(m) { t.data.keys = [m.key.contains(name) for name in t.data.columns] }
     t.data.rows = move rows
@@ -274,7 +277,7 @@ pub fn next_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let last = w.tabs[i].table.base.len()
     if last == 0 { return }
     if w.tabs[i].table.key_is_bad(last - 1) {
-        w.tabs[i].table.notice = "Cannot page on: the last row's key is ${app.NOT_TEXT}. Sort by another column or raise the page size"
+        w.tabs[i].table.notice = "Cannot page on: the last row's key is ${app.NOT_TEXT}. Sort by another column"
         return
     }
     let key = key_of(w.tabs[i].table, last - 1)
@@ -592,12 +595,15 @@ pub fn copy_text(format: app.CopyFormat, rel: model.Relation, meta: Option<model
                 was.push([(if r < stored.len() { stored[r][c] } else { rows[r][c] }).clone() for c in cols])
                 held.push(if inherited && r < tables.len() { tables[r].clone() } else { "" })
             }
-            sqltext.copy_update(table, all_names, all_kinds, full, keys, was, held) catch { _ => "-- UPDATE needs a primary key" }
+            sqltext.copy_update(table, all_names, all_kinds, full, keys, was, held) catch { _ => app.NO_UPDATE }
         }
         .InList => sqltext.copy_in_list(kinds, picked, 0) catch { _ => "" }
         .Where => sqltext.copy_where(names, kinds, picked) catch { _ => "" }
     }
 }
+
+/// In place of an UPDATE that cannot say which row it is for.
+pub const NO_UPDATE: str = "-- UPDATE needs a primary key"
 
 pub fn TableTab.copy_selection(t: app.TableTab, format: app.CopyFormat, selection: grid.Selection) -> str {
     let types: Vec<dbcore.Column> = []

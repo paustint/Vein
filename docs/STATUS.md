@@ -3,16 +3,17 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-29
 
-## Works (`scripts/check.sh`: 383 tests, trace ok)
+## Works (`scripts/check.sh`: 405 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
-files, completion, EXPLAIN, copy special, import/export, pg_dump, table DDL, multiple windows,
+files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
 restore after restart. The look is `spec/DESIGN.md`, built from `pkg/theme` and `pkg/app/look.blood`. Release budgets on the fixture: sidebar 12 ms, expand 1 ms, search 9 ms,
 300-row page 4 ms. Two code reviews found 40 problems; all are fixed with tests (`REVIEW-2026-12-29.md`).
-Later review rounds are in the same file and in `reviews/`; the second Codex review's 14 findings are fixed (tests V1..V15).
+Later review rounds are in the same file and in `reviews/`; the second Codex review's 14 findings are fixed (tests V1..V15), and so are the three of the fourth
+(`reviews/2026-12-29-codex-fourth.md`). The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 
 ## Not proven
-- On macOS: the redesign itself, fonts, IME, clipboard, Keychain and its move from `dbx` to Vein, native quit/close,
+- On macOS: the Open and Save panels behind Browse… (`ui.desktop`, compiled but never opened here), the renamed Find… menu item, the redesign itself, fonts, IME, clipboard, Keychain and its move from `dbx` to Vein, native quit/close,
   finding Homebrew `pg_dump`. `shim.c` uses pthreads and `poll`. See `MAC.md`.
 - `pkg/dbx/main.blood`: only delivery, launch and quitting have tests; Keychain and clipboard do not.
 - TLS and SSH are tested against local throwaway servers only (`pg-test.sh start-tls`, `ssh-test.sh`).
@@ -30,6 +31,9 @@ Later review rounds are in the same file and in `reviews/`; the second Codex rev
 - Restore does not bring back window position (size, filters, sort and WHERE do come back).
 - A connection's startup SQL is saved as typed, including any password in it.
 - The editor has no horizontal scrollbar.
+- In manual commit a query that calls a function not on the list in `sqltext/plain_read.blood` opens a transaction, even if it only reads.
+- Left from the usability audit: a running dump cannot be cancelled; an apply shows no row-by-row progress; names are offered in a
+  strip, not at the caret; sidebars fold but do not resize; the same scratch file open in two windows is only checked when its tab is switched to or on cmd-R.
 - WHERE history written before the password filter existed is not scrubbed.
 
 ## Next

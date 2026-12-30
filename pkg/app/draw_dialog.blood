@@ -65,11 +65,15 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
             app.dialog_actions(mut v) { mut v => app.button(mut v, "close", "Cancel", l.outline, .CloseDialog) }
         }
-        .Value { title, text, sql, scroll } => {
+        .Value { title, text, sql, other, scroll } => {
             dialog_head(mut v, title, "", l)
             viewer(mut v, text, scroll, l, wide, sql)
-            app.dialog_actions(mut v) { mut v => app.button(mut v, "close", "Close", l.outline, .CloseDialog) }
+            app.dialog_actions(mut v) { mut v =>
+                if !other.is_empty() { app.button(mut v, "swap", if text.contains("\n") && !other.contains("\n") { "Show as stored" } else { "Switch layout" }, l.outline, .SwapValue) }
+                app.button(mut v, "close", "Close", l.outline, .CloseDialog)
+            }
         }
+        .Cell { cell } => app.cell_dialog(cell, l, mut v)
         .Import { path, error, .. } => app.import_dialog(w, path, error, l, mut v)
         .Export { tab, path, replace } => {
             let title = "Export every matching row to a file"
@@ -91,6 +95,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             v.field("path", "File path", path, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.DialogPath { text: x } })
             v.on_key(.Enter, ui.Mods {}, app.Act.Export { format: if path.ends_with(".json") { .Json } else if path.ends_with(".sql") { .Sql } else { .Csv } })
             app.dialog_actions(mut v) { mut v =>
+                app.browse_button(mut v, l)
                 app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
                 app.button(mut v, "json", "Export JSON", l.outline, .Export { format: .Json })
                 app.button(mut v, "sql", "Export SQL", l.outline, .Export { format: .Sql })
@@ -98,7 +103,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
         }
         .DiscardTab { close, .. } => {
-            dialog_head(mut v, if close { "Close without applying?" } else { "Discard the changes?" }, "There are changes that have not been applied.", l)
+            dialog_head(mut v, if close && w.active < w.tabs.len() && w.tabs[w.active].kind is .Query { "Close without saving?" } else if close { "Close without applying?" } else { "Discard the changes?" }, if w.active < w.tabs.len() && w.tabs[w.active].kind is .Query { "What is typed here could not be saved to its file." } else { "There are changes that have not been applied." }, l)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
                 app.button(mut v, "discard", if close { "Discard them and close" } else { "Discard them" }, l.danger, .DiscardAndClose)
@@ -179,6 +184,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
             app.text_line(mut v, "error", error, l.bad)
             app.dialog_actions(mut v) { mut v =>
+                if from.is_empty() { app.browse_button(mut v, l) }
                 app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
                 app.button(mut v, "ok", if from.is_empty() { "Open" } else { "Rename" }, l.primary, .NameAccept)
             }
@@ -247,6 +253,8 @@ priv fn dump_dialog(w: app.Win, d: app.Dump, scroll: app.DialogScroll, l: app.Lo
         }
     }
     app.dialog_actions(mut v) { mut v =>
+        if !d.running { app.browse_button(mut v, l) }
+        app.button(mut v, "copy", "Copy command", l.outline, .DumpCopy)
         app.button(mut v, "close", "Close", l.outline, .CloseDialog)
         app.button(mut v, "run", if d.restore { "Restore" } else { "Run" }, if d.restore { l.danger } else { l.primary }, .DumpRun)
     }

@@ -96,7 +96,19 @@ pub fn segments(s: editor.State, spans: [editor.Span], n: u64, cols: u64) -> Vec
     out
 }
 
+/// Index of the first mark ending after `at`.
+priv fn first_found(found: [editor.Found], at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = found.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if found[mid].end <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
 priv struct Palette {
+    found: ui.Color
     bg: ui.Color
     text: ui.Color
     dim: ui.Color
@@ -107,6 +119,7 @@ priv struct Palette {
 
 priv fn palette() -> Palette {
     Palette {
+        found: theme.rgb(theme.WARNING).with_alpha(0.22)
         bg: theme.rgb(theme.CANVAS)
         text: theme.rgb(theme.TEXT)
         dim: theme.rgb(theme.DISABLED)
@@ -125,6 +138,7 @@ priv fn ink(kind: editor.SpanKind, p: Palette) -> ui.Color {
         .Number => theme.rgb(theme.SQL_NUMBER)
         .Comment => theme.rgb(theme.SQL_COMMENT)
         .Operator => theme.rgb(theme.SECONDARY)
+        .Unseen => theme.rgb(theme.WARNING)
         .Plain | .Ident => p.text
     }
 }
@@ -175,6 +189,11 @@ priv fn draw_line(mut v: ui.View<editor.Msg>, s: editor.State, spans: [editor.Sp
         // Backgrounds must be painted before the first child.
         if caret_here && s.focused && s.sel.is_empty() { mark(mut v, 0.0, 0.0, 4000.0, LINE_H, p.current) }
         if error_here { mark(mut v, 0.0, 0.0, 4000.0, LINE_H, p.error.with_alpha(0.14)) }
+        let k = first_found(s.found, from)
+        while k < s.found.len() && s.found[k].start < to {
+            mark_range(mut v, s, g, n, s.found[k].start, s.found[k].end, 1.0, LINE_H - 2.0, p.found)
+            k += 1
+        }
         mark_range(mut v, s, g, n, s.sel.start(), s.sel.end(), 0.0, LINE_H, p.selection)
         if error_here && s.error_at is .Some(e) {
             let hi = if e >= to { to + 1 } else { step_right(text, e) }

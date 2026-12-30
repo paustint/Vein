@@ -194,7 +194,7 @@
 +
 +    vein_separator(editMenu, editMenu.numberOfItems);
 +    vein_chord(editMenu, editMenu.numberOfItems, @"Find Table\u2026", @"f", true, 'f', kVK_ANSI_F);
-+    vein_chord(editMenu, editMenu.numberOfItems, @"Find Column\u2026", @"f", false, 'f', kVK_ANSI_F);
++    vein_chord(editMenu, editMenu.numberOfItems, @"Find\u2026", @"f", false, 'f', kVK_ANSI_F);
 +    vein_chord(editMenu, editMenu.numberOfItems, @"Filter with WHERE\u2026", @"e", false, 'e', kVK_ANSI_E);
 +
 +    vein_chord(viewMenu, 0, @"Command Palette\u2026", @"p", false, 'p', kVK_ANSI_P);

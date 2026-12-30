@@ -124,8 +124,13 @@ pub struct TableTab {
     /// Indexes, constraints and view text, loaded when the structure is first shown.
     pub parts: Option<Vec<model.StructurePart>> = .None
     pub parts_loading: bool = false
+    /// The DDL was asked for before its parts were read.
+    pub ddl_wanted: bool = false
     /// Row of the last apply that someone else had changed, by key.
     pub conflict: Vec<str> = []
+    /// What that row says now, and the read that will tell.
+    pub theirs: app.TheirRow = app.TheirRow.Reading
+    pub theirs_job: u64 = 0
     /// Staged changes are being written: nothing may be staged or discarded.
     pub applying: bool = false
     /// A page load that waits for the apply to finish.
@@ -168,6 +173,8 @@ pub struct QueryTab {
     pub ran_at: u64 = 0
     /// The text last sent, for exporting its whole result.
     pub ran_sql: str = ""
+    /// It ran by itself, kept from writing, although commits are manual.
+    pub alone: bool = false
     /// The text that produced `results`.
     pub results_sql: str = ""
     pub message: str = ""
@@ -176,8 +183,12 @@ pub struct QueryTab {
     pub folder: str = ""
     /// The file changed on disk and so did the text here; neither is overwritten.
     pub conflicted: bool = false
+    /// What is on disk is being read to be replaced by what is typed here.
+    pub overwriting: bool = false
     /// The last save wrote the text nowhere.
     pub unsaved: bool = false
+    /// The find bar, when it is showing.
+    pub find: Option<app.Find> = .None
     /// Saves on their way that have not been answered yet.
     pub saving: u64 = 0
 }
@@ -219,6 +230,13 @@ pub struct ConnForm {
     pub advanced: bool = false
 }
 
+/// Shows another connection in the form. Its fields are new ones: undo in them must not
+/// bring back the host or the password of the one before.
+pub fn Win.show_form(mut w: app.Win, move form: app.ConnForm) {
+    w.form = move form
+    w.form_no += 1
+}
+
 pub enum Dialog {
     Closed
     /// Show the SQL that will run before applying staged changes (EDIT-03).
@@ -226,7 +244,9 @@ pub enum Dialog {
     /// Ask before running something destructive (SAFE-03).
     Confirm { tab: u64, sql: str, at: u64, reason: str, scroll: app.DialogScroll = app.DialogScroll {} }
     CopyAs { tab: u64, selection: grid.Selection }
-    Value { title: str, text: str, sql: bool = false, scroll: app.DialogScroll = app.DialogScroll {} }
+    /// `other`: the same JSON written the other way, laid out or as it is stored.
+    Value { title: str, text: str, sql: bool = false, other: str = "", scroll: app.DialogScroll = app.DialogScroll {} }
+    Cell { cell: app.CellText }
     Import { tab: u64, path: str, error: str }
     /// `replace`: the file exists and pressing export again overwrites it.
     Export { tab: u64, path: str, replace: bool = false }
@@ -268,6 +288,8 @@ pub struct Apply {
 }
 
 pub struct Win {
+    /// Counts the connections the form has shown, so that each has fields of its own.
+    pub form_no: u64 = 0
     pub id: u64
     pub conn: app.ConnState = .Disconnected
     pub profile: model.Profile = model.Profile {}
@@ -316,6 +338,8 @@ pub struct Win {
     pub status: str = ""
     pub palette: Option<app.Palette> = .None
     pub show_record: bool = false
+    /// The sidebar is folded away.
+    pub side_hidden: bool = false
     /// Manual commit: statements run inside a transaction until Commit (SAFE-02).
     pub manual: bool = false
     /// When the open transaction was first seen, and the latest time heard, in ms.
@@ -336,6 +360,8 @@ pub enum Purpose {
     Keys { tab: u64 }
     Page { tab: u64 }
     Count { tab: u64 }
+    /// The row that stopped an apply, as it is now.
+    Theirs { tab: u64 }
     Query { tab: u64 }
     Apply
     Tx
@@ -406,6 +432,8 @@ pub enum Effect {
     /// Answers `TunnelReady` or `TunnelFailed`.
     OpenTunnel { win: u64, tunnel: u64, ssh: str, host: str, port: u64 }
     CloseTunnel { tunnel: u64 }
+    /// Show the system's file panel; answers `FilePicked` unless it is cancelled.
+    Pick { ask: app.PickFile }
     SetCursor { win: u64, shape: ui.PointerCursor }
     /// Answers `CatalogLoaded` when there is a cache for the account.
     LoadCatalog { win: u64, account: str }
@@ -593,7 +621,7 @@ pub enum Act {
     /// The record sidebar's arrows: `delta` rows down.
     RecordRow { delta: i64 }
     /// NULL for a field of the record sidebar.
-    RecordNull { row: u64, col: u64, page: u64 }
+    RecordNull { row: u64, id: str, col: u64, page: u64 }
     /// The bar beside an editor: its first line, and where the thumb is held.
     EditorBar { tab: u64, top: u64, grab: Option<f32> }
     /// The log scrolled to `back` lines before its newest, its bar held at `grab`.
@@ -606,7 +634,7 @@ pub enum Act {
     /// The same from the keyboard: more for the editor, or less. 0 puts it back.
     SplitBy { delta: f32 }
     /// `page` is the load the row was drawn from.
-    RecordField { row: u64, col: u64, page: u64, text: str }
+    RecordField { row: u64, id: str, col: u64, page: u64, text: str }
     CopyDdl
     InsertRow
     DuplicateRow
@@ -623,9 +651,15 @@ pub enum Act {
     ImportNullRule
     ImportNullText { text: str }
     ImportEmptyIsNull
+    /// Opens or closes the list of table columns for a file column.
     ImportMap { col: u64 }
+    ImportTarget { col: u64, name: str }
+    ImportDelimiter
     ExportDialog
     DialogPath { text: str }
+    /// The system's file panel for the dialog on screen, and what was picked there.
+    Browse
+    FilePicked { path: str }
     Import
     Export { format: dbcore.ExportFormat }
     ImportLoaded { tab: u64, text: str }
@@ -657,6 +691,10 @@ pub enum Act {
     /// `seen` is the tab's text when the file was asked for.
     ScratchReloaded { tab: u64, text: str, seen: str }
     ReloadScratch
+    /// Puts this tab's text in the file another program changed.
+    OverwriteScratch
+    ToggleSide
+    DumpCopy
     ToggleFolder { name: str }
     NewQueryIn { folder: str }
     NewFolderDialog
@@ -733,6 +771,29 @@ pub enum Act {
     ScrollDialog { scroll: app.DialogScroll }
     CopyDialog
     CloseDialog
+    // A row someone else changed (EDIT-10)
+    ReadTheirs
+    KeepTheirs
+    KeepMine
+    // Find and replace in the editor (SQL-11)
+    /// Text in an editor, or a column of a table.
+    Find
+    FindText { text: str }
+    FindStep { delta: i64 }
+    FindExact
+    FindClose
+    ReplaceText { text: str }
+    ReplaceOne
+    ReplaceAll
+    /// Stages what the cell editor holds, or NULL.
+    CellSave
+    CellNull
+    CellFormat
+    CellEscape
+    /// The value on screen laid out, or as it is stored.
+    SwapValue
+    /// Opens a cell of the active tab, for the record sidebar.
+    OpenCell { row: u64, id: str, col: u64, page: u64 }
     DiscardAndClose
     Primary
     Status { text: str }
@@ -757,7 +818,7 @@ pub fn App.add_window(mut s: app.App) -> u64 {
     s.last_window += 1
     let w = app.Win { id: s.last_window }
     if !s.profiles.is_empty() {
-        w.form = app.form_of(s.profiles[0])
+        w.show_form(app.form_of(s.profiles[0]))
         w.form.editing = s.profiles[0].name.clone()
         s.ctx.outbox.push(app.Effect.LoadPassword { win: w.id, account: s.profiles[0].account() })
     }

@@ -216,7 +216,7 @@ pub fn dropdown(mut v: ui.View<app.Act>, key: str, value: str, w: ui.Sizing, h: 
 
 /// One line of text to read, cut at the edge.
 pub fn text_line(mut v: ui.View<app.Act>, key: str, text: str, style: ui.StyleId) {
-    v.row(key, ui.Box { h: .Fixed(app.TEXT_H), align: .Center }) { mut v => v.text("t", text, style) }
+    v.row(key, ui.Box { h: .Fixed(app.TEXT_H), align: .Center }) { mut v => v.text_box("t", text, .Fill, .Fixed(app.TEXT_H), style) }
 }
 
 /// A row of controls.

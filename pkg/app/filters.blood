@@ -4,7 +4,7 @@ namespace app
 
 pub fn columns_field_id() -> ui.Id { app.dialog_id().child("find") }
 
-pub fn where_field_id() -> ui.Id { app.body_id().child("filter").child("where") }
+pub fn where_field_id(tab: u64) -> ui.Id { app.body_id().child("filter").child("where$tab") }
 
 pub fn Tab.data_columns(t: app.Tab) -> Vec<str> {
     if t.kind is .Table { [c.clone() for c in t.table.data.columns] } else { [c.clone() for c in t.query.data.columns] }
@@ -209,6 +209,12 @@ pub fn cycle_sort(mut x: app.Ctx, mut w: app.Win, i: u64, col: u64, additive: bo
 }
 
 /// Opens the row a foreign key under the cursor points at (DATA-09).
+priv fn same_filters(a: Vec<model.Filter>, b: Vec<model.Filter>) -> bool {
+    if a.len() != b.len() { return false }
+    for n in 0..a.len() { if a[n].column != b[n].column || a[n].op != b[n].op || a[n].value != b[n].value { return false } }
+    true
+}
+
 pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let .Some(cell) = current_cell(w.tabs[i]) else {
         w.tabs[i].table.notice = "Select a cell of a foreign key column first"
@@ -246,7 +252,16 @@ pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64) {
         w.tabs[i].table.notice = "This reference is NULL"
         return
     }
-    app.open_relation(mut x, mut w, app.copy_relation(rel))
+    // A tab that is already open keeps what it was filtered by, and its staged changes:
+    // the row is shown in one of its own, unless a tab shows just that.
+    for n in 0..w.tabs.len() {
+        let o = w.tabs[n].table
+        if w.tabs[n].kind is .Table && o.rel.oid == rel.oid && o.query.raw_where.is_empty() && same_filters(o.query.filters, filters) {
+            w.active = n
+            return
+        }
+    }
+    app.add_relation(mut x, mut w, app.copy_relation(rel))
     let t = w.active
     if t >= w.tabs.len() { return }
     w.tabs[t].table.query.filters = move filters
@@ -256,9 +271,9 @@ pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64) {
 }
 
 /// Typing in the record sidebar stages the value (DATA-08).
-pub fn record_field(mut t: app.TableTab, row: u64, col: u64, page: u64, text: str) {
-    // The row was drawn from a page that has since been replaced.
-    if page != t.loaded { return }
+pub fn record_field(mut t: app.TableTab, row: u64, id: str, col: u64, page: u64, text: str) {
+    // The row was drawn from a page that has since been replaced, or stands elsewhere now.
+    if page != t.loaded || t.data.id_of(row) != id { return }
     if !t.editable() || row >= t.data.rows.len() || col >= t.data.columns.len() { return }
     if t.data.value(row, col) is .None && text.is_empty() { return }
     // The field rewrites some characters: what it sends back for such a value is not an edit.

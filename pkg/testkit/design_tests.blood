@@ -18,13 +18,13 @@ priv fn ds_open(mut t: testkit.Harness, db: str, table: str) needs { pq.Libpq, s
 /// Fills in the test server and saves it as `name`.
 priv fn ds_save(mut t: testkit.Harness, name: str, db: str, password: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     t.click(testkit.root().child("connect").child("saved").child("head").child("new"))
-    t.fill(testkit.form("name"), name)
-    t.fill(testkit.form("host"), testkit.HOST)
-    t.fill(testkit.form("port"), "54329")
-    t.fill(testkit.form("password"), password)
-    t.fill(testkit.form("dbname"), db)
+    t.fill(t.form("name"), name)
+    t.fill(t.form("host"), testkit.HOST)
+    t.fill(t.form("port"), "54329")
+    t.fill(t.form("password"), password)
+    t.fill(t.form("dbname"), db)
     t.choose("sslmode", "disable")
-    t.click(testkit.form("actions").child("save"))
+    t.click(t.form("actions").child("save"))
 }
 
 test "[CONN-08] Test connection tries the form's settings without connecting the window" {
@@ -33,26 +33,26 @@ test "[CONN-08] Test connection tries the form's settings without connecting the
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("host"), testkit.HOST)
-        t.fill(testkit.form("port"), "54329")
-        t.fill(testkit.form("password"), "wrong")
+        t.fill(t.form("host"), testkit.HOST)
+        t.fill(t.form("port"), "54329")
+        t.fill(t.form("password"), "wrong")
         t.choose("sslmode", "disable")
-        t.click(testkit.form("actions").child("test"))
+        t.click(t.form("actions").child("test"))
         assert t.shows("password authentication failed") && !t.s.app.windows[0].trial.ok
-        t.fill(testkit.form("password"), testkit.PASSWORD)
-        t.click(testkit.form("actions").child("test"))
+        t.fill(t.form("password"), testkit.PASSWORD)
+        t.click(t.form("actions").child("test"))
         assert t.shows("Connection works") && t.s.app.windows[0].trial.ok
         assert t.s.app.windows[0].conn is .Disconnected && t.shows("Saved connections")
         // A port that cannot be one is said, not tried.
-        t.fill(testkit.form("port"), "99999")
-        t.click(testkit.form("actions").child("test"))
+        t.fill(t.form("port"), "99999")
+        t.click(t.form("actions").child("test"))
         assert t.shows("Port must be a number")
         // Stopped, it says nothing later.
-        t.fill(testkit.form("port"), "54329")
+        t.fill(t.form("port"), "54329")
         t.hold = true
-        t.click(testkit.form("actions").child("test"))
+        t.click(t.form("actions").child("test"))
         assert t.shows("Testing…")
-        t.click(testkit.form("actions").child("test"))
+        t.click(t.form("actions").child("test"))
         t.hold = false
         t.pump()
         assert !t.shows("Testing…") && !t.shows("Connection works")
@@ -70,8 +70,8 @@ test "[CONN-01] a click picks a saved connection and Save keeps it, a double cli
         assert t.s.app.profiles.len() == 2
         t.click(app.saved_id(0))
         assert t.s.app.windows[0].form.editing == "first" && t.s.app.windows[0].form.password == testkit.PASSWORD
-        t.fill(testkit.form("name"), "renamed")
-        t.click(testkit.form("actions").child("save"))
+        t.fill(t.form("name"), "renamed")
+        t.click(t.form("actions").child("save"))
         assert t.s.app.profiles.len() == 2 && t.s.app.profiles[0].name == "renamed"
         let .Some(r) = t.w.rect_of(app.saved_id(1)) else { assert false; return }
         t.send(.Down { x: r.x + 60.0, y: r.y + 12.0 })
@@ -90,8 +90,8 @@ test "[CONN-01] a port that is not one is refused, not replaced by 5432" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("port"), "54x")
-        t.click(testkit.form("actions").child("save"))
+        t.fill(t.form("port"), "54x")
+        t.click(t.form("actions").child("save"))
         assert t.s.app.profiles.is_empty() && t.shows("Not saved: the port must be")
     }
 }
@@ -102,10 +102,10 @@ test "[CONN-02] Return fills the form from a URL, and connects from the other fi
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("url"), "postgres://postgres@${testkit.HOST}:54329/postgres?sslmode=disable")
+        t.fill(t.form("url"), "postgres://postgres@${testkit.HOST}:54329/postgres?sslmode=disable")
         t.key(.Enter)
         assert t.s.app.windows[0].form.port == "54329" && t.s.app.windows[0].conn is .Disconnected
-        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.fill(t.form("password"), testkit.PASSWORD)
         t.key(.Enter)
         assert t.s.app.windows[0].conn is .Connected
     }
@@ -120,7 +120,7 @@ test "[CONN-03] a password that arrives late is not put in another connection's 
         ds_save(mut t, "first", "postgres", "one")
         let account = t.s.app.profiles[0].account()
         t.click(testkit.root().child("connect").child("saved").child("head").child("new"))
-        t.fill(testkit.form("host"), "elsewhere.example")
+        t.fill(t.form("host"), "elsewhere.example")
         let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
         app.update(mut t.s.app, app.Msg { win: 1, act: .PasswordLoaded { account, password: "one" } }, mut cmds)
         assert t.s.app.windows[0].form.password.is_empty()
@@ -151,14 +151,14 @@ test "[CONN-07] connecting can be cancelled, and the form is there again" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("host"), testkit.HOST)
-        t.fill(testkit.form("port"), "54329")
-        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.fill(t.form("host"), testkit.HOST)
+        t.fill(t.form("port"), "54329")
+        t.fill(t.form("password"), testkit.PASSWORD)
         t.choose("sslmode", "disable")
         t.hold = true
-        t.click(testkit.form("actions").child("connect"))
+        t.click(t.form("actions").child("connect"))
         assert t.s.app.windows[0].conn is .Connecting && t.shows("Connecting to")
-        t.click(testkit.form("actions").child("cancel"))
+        t.click(t.form("actions").child("cancel"))
         t.hold = false
         t.pump()
         assert !(t.s.app.windows[0].conn is .Connected) && t.shows("Saved connections") && t.shows("Cancelled")
@@ -174,7 +174,7 @@ test "[DATA-04] filters are chips that a click removes, and an empty page offers
         defer t.close()
         ds_open(mut t, "dbx_ds_chips", "item")
         t.pick_filter_column("id")
-        t.fill(testkit.in_body("filter").child("value"), "3")
+        t.fill(t.filter_value(), "3")
         t.key(.Enter)
         assert t.s.app.windows[0].tabs[0].table.base.len() == 1
         t.where_sql("name = 'nobody'")

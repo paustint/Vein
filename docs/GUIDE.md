@@ -17,7 +17,7 @@ When you open a window, saved connections appear on the left and the connection 
   - **SSH tunnel:** Enter `host` or `user@host` (letters, digits, `. - _ @`; `~/.ssh/config` and your SSH agent apply). Vein runs system `ssh -N -L` on a local `127.0.0.1` port and keeps the original database hostname for TLS verification.
   - **Startup SQL:** Runs on the session connection each time you connect (skipped on read-only connections if it writes). On restart, Vein waits for you to click **Reconnect** before running startup SQL again.
 - **Testing and cancelling:** Click **Test connection** to verify the settings without leaving the form (reports the PostgreSQL version or error; click **Stop testing** to abort). While connecting, click **Cancel** to abort the attempt or SSH tunnel.
-- **Connection menu and multiple windows:** Once connected, click the connection name (`host / database ▾`) in the title bar to **Refresh (`⌘R`)**, **Copy connection URL**, open **Query history (`⌘Y`)** or **Statement log (`⇧⌘L`)**, open a **New window (`⌘N`)**, or **Disconnect**. Each window has its own session and metadata connection. On restart, Vein restores your windows, open tabs, table filters, sort order, and applied `WHERE` clauses (running restored `WHERE` clauses read-only).
+- **Connection menu and multiple windows:** Once connected, click the connection name (`host / database ▾`) in the title bar to **Refresh (`⌘R`)**, **Copy connection URL**, open **Query history (`⌘Y`)** or **Statement log (`⇧⌘L`)**, fold the sidebar away (**`⌘\`**), open a **New window (`⌘N`)**, or **Disconnect**. Each window has its own session and metadata connection. On restart, Vein restores your windows, open tabs, table filters, sort order, and applied `WHERE` clauses (running restored `WHERE` clauses read-only).
 
 ---
 
@@ -26,7 +26,7 @@ When you open a window, saved connections appear on the left and the connection 
 Use the **Database | Queries** switch at the top of the sidebar to switch between your database catalog and saved `.sql` files.
 
 - **Lazy catalog:** On connect, Vein fetches schema names only (showing any cached catalog from disk while refreshing). Expanding a schema loads its tables, views, materialized views, and foreign tables, plus expandable **Functions**, **Sequences**, and **Types** folders; **Extensions** sits at the bottom of the list.
-- **Search tables (`cmd-shift-F`):** Searches tables across all non-system schemas on the server (up to 100 matches). Use `schema.table` to match both parts; press `Escape` to clear.
+- **Search tables (`cmd-shift-F`):** Searches tables across the schemas on the server, system ones only while **System schemas** is on. It says when it is still searching, and when only the first 100 matches are listed. Use `schema.table` to match both parts; press `Escape` to clear.
 - **Filter schemas (`cmd-L`):** Click **Filter schemas** next to `SCHEMAS` to filter the list locally. Separate words with spaces or commas to match any of them, use `*` for globs, and prefix `-word` to exclude. While focused there, use `Up`/`Down` to highlight a schema, `Enter` to expand it, `cmd-Enter` to pin it, `cmd-Backspace` to hide it, and `Escape` to clear.
 - **Pinning and hiding:** Hover a schema row to click its **Pin** or **Hide** icon. Pinned schemas appear in a **PINNED** section above **ALL SCHEMAS**. Click the **`•••`** button next to `SCHEMAS` for **Show hidden (N)**, **Pinned only**, **System schemas**, **Pin all that match**, **Hide all that match**, **Unhide all**, and **Refresh (`⌘R`)**.
 - **Command palette (`cmd-P`):** Click **Go to a table or command** in the title bar or press `cmd-P` to search tables (server-side), schemas, saved `.sql` files, and every command. On a highlighted schema in the palette, `cmd-Enter` pins it and `cmd-Backspace` hides it. The line at the foot of the palette says which keys apply; long lists scroll by wheel or by their bar, and a click outside closes it.
@@ -37,7 +37,7 @@ Use the **Database | Queries** switch at the top of the sidebar to switch betwee
 
 Click a table or view in the sidebar (or open it from `cmd-P`) to open a table tab. Pages load 300 rows at a time using keyset paging when sorted by the key alone, or `OFFSET` otherwise.
 
-- **Toolbar:** The table toolbar holds **Data | Structure**, **Filter** (with a count badge when active), **+ Row**, **Refresh**, **Columns**, and **`•••` More actions** (Duplicate row, Set cell to NULL, Delete rows `⌘⌫`, Import…, Export…, Copy table DDL, Record sidebar `⌘I`). In **Structure** it holds only what applies there: **Refresh**, **Copy DDL** and **`•••`**.
+- **Toolbar:** The table toolbar holds **Data | Structure**, **Filter** (with a count badge when active), **+ Row**, **Refresh**, **Columns**, and **`•••` More actions** (Duplicate row, Set cell to NULL, Delete rows `⌘⌫`, Import…, Export…, Follow foreign key `⌘B`, Copy table DDL, Record sidebar `⌘I`). In **Structure** it holds only what applies there: **Refresh**, **Copy DDL** and **`•••`**.
 - **Paging and Count:** Use `‹` / `›` and **Count** in the bottom status bar. Vein never runs `SELECT count(*)` automatically.
 - **Filtering:** Click **Filter** to open the filter row under the toolbar; **Column | SQL** at its left picks how to filter.
   - **By column:** Pick a column from the searchable **Column** dropdown (shows column types; press `Enter` to pick the first match), pick an operator from the **Operator** dropdown (`=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `starts with`, `is null`, `is not null`, `in`, `not in`), type a value (comma-separated for `in`/`not in`), and press `Enter` or click **Add filter**. `is null` and `is not null` take no value.
@@ -45,7 +45,7 @@ Click a table or view in the sidebar (or open it from `cmd-P`) to open a table t
   - **From a cell:** Press `cmd-K` to filter to the current cell's value (or `IN (...)` for multiple selected rows in one column), or `cmd-shift-K` to exclude it. Right-clicking a cell also offers these.
   - Active filters and `WHERE` clauses appear as removable chips below the filter bar, with a **Clear all** button on the right.
 - **Sorting and columns:** Click a column header to cycle ascending, descending, and off (`Shift`-click for multi-column sort). Drag a header edge to resize (double-click to auto-fit); drag a header onto another to reorder. Widths and order are remembered per table. Click **Columns** (`cmd-F`) for a list under the button to find, jump to (`Enter`), or show and hide (click or `cmd-Enter`) columns while the table stays in view; click outside or press `Escape` to close it.
-- **Structure, foreign keys, and record sidebar:** Switch to **Structure** to inspect columns, primary keys, foreign keys, indexes, constraints, referencing tables, view SQL, and **Copy DDL**. On a foreign-key cell, press `cmd-B` to jump to the referenced row. Press `cmd-I` (or use `•••`) to open the **Record sidebar**, which shows the current row as a form with each column's type. `‹` / `›` step through the rows, and **NULL** beside a nullable column stages a `NULL`. It also shows rows of query results, without editing.
+- **Structure, foreign keys, and record sidebar:** Switch to **Structure** to inspect columns, primary keys, foreign keys, indexes, constraints, referencing tables, view SQL, and **Copy DDL**. On a foreign-key cell, press `cmd-B` (or **Follow foreign key** in `•••`) to jump to the referenced row. A tab of that table with other filters is left alone: the row opens in a tab of its own. Press `cmd-I` (or use `•••`) to open the **Record sidebar**, which shows the current row as a form with each column's type. `‹` / `›` step through the rows, and **NULL** beside a nullable column stages a `NULL`. **Open in full** under a long value opens it in the cell editor. It also shows rows of query results, without editing.
 
 ---
 
@@ -54,7 +54,8 @@ Click a table or view in the sidebar (or open it from `cmd-P`) to open a table t
 Ordinary and partitioned tables with a primary key or non-null unique index are editable on non-read-only connections. Views, materialized views, foreign tables, and keyless tables open read-only with the reason shown above the grid. Staged edits survive paging, sorting, and filtering.
 
 - **Selecting rows and cells:** Click any cell to select its whole row and focus that cell. `Shift`-click down the same column (or click/drag the `#` row-number gutter) to select multiple whole rows; drag across columns or `Shift`-click another column to select a block of cells. Click the top-left corner or press `cmd-A` to select all rows on the page. From the keyboard, press `Shift-Space` to expand the selection to whole rows, or `Escape` to collapse it (a second `Escape` leaves the grid for the toolbar).
-- **Editing a cell:** Double-click a cell or press `Enter` to edit inline (`Enter` commits, `Tab` commits and moves right, `Escape` cancels). Values over 2,000 bytes or containing newlines, tabs, or control characters open in the scrollable Value viewer instead.
+- **Editing a cell:** Double-click a cell or press `Enter` to edit inline (`Enter` commits, `Tab` commits and moves right, `Escape` cancels). Long values, values with line breaks or control characters, and JSON open in the cell editor instead.
+- **The cell editor:** A full multi-line editor for one value. **Stage** (`cmd-S` or `cmd-Enter`) puts the text among the staged changes, **Set NULL** stages a `NULL`, **Format JSON** lays JSON out without touching a value in it, and **Copy** takes the whole text. `jsonb` opens laid out already; changing only its layout is no change. `Escape` closes it, and asks for a second `Escape` if something was typed. In a read-only table or a query result it is a viewer.
 - **Setting `NULL`:** Click the labelled **NULL** button inside the inline cell editor (disabled with a tooltip on `NOT NULL` columns), or choose **Set cell to NULL** from the `•••` menu. No keyboard shortcut sets `NULL` by accident.
 - **Inserting, duplicating, copying, and pasting rows:**
   - Click **+ Row** (or **Duplicate row** in `•••`) to stage a new row marked `NEW`, scrolled into view and selected. Untouched columns use their database defaults.
@@ -63,6 +64,7 @@ Ordinary and partitioned tables with a primary key or non-null unique index are 
   - `cmd`-click adds a row to the selection or takes it away.
 - **Deleting rows and undoing:** Select whole rows (click a row or press `Shift-Space`) and press `cmd-Backspace` or `Delete` (or choose **Delete rows** in `•••`) to stage or unstage deletion. Press `cmd-Z` in the grid to undo the last staged change.
 - **Reviewing, discarding, and applying (`cmd-S`):** When changes are staged, an amber pending bar appears above the status bar with a summary (`N changes: X edited, Y new, Z deleted`), **Discard** (asks before clearing), and **Review and apply ⌘S**. Press `cmd-S` to preview the exact SQL, coloured and with long lines wrapped so none of it is out of sight, in a scrollable dialog with a **Copy** button; press `cmd-S` again to apply in one transaction (or a `SAVEPOINT` if a transaction is already open). Every `UPDATE` and `DELETE` checks `xmin` (and `tableoid` on inherited tables) and rolls back the whole batch on a conflict, naming and highlighting the row.
+- **Settling a conflict:** A bar under the toolbar shows the row as it is now, yours beside theirs. **Keep theirs** drops your changes to that row only. **Keep mine** holds on to yours, against the version you were just shown. Neither writes anything: everything else stays staged, and you review and apply as usual. If the row changes yet again before that, it is a conflict again.
 
 ---
 
@@ -70,7 +72,7 @@ Ordinary and partitioned tables with a primary key or non-null unique index are 
 
 Transaction state sits in the bottom-right status bar: `Idle`, `IN TRANSACTION <age>`, or `TRANSACTION FAILED <age>`.
 
-- **Auto commit vs. Manual commit:** Click **Auto commit** / **Manual commit** in the status bar to toggle (`Production` connections start in Manual commit). In Manual commit mode, Vein sends `BEGIN` automatically before statements that do not manage transactions themselves.
+- **Auto commit vs. Manual commit:** Click **Auto commit** / **Manual commit** in the status bar to toggle (`Production` connections start in Manual commit). In Manual commit mode, Vein sends `BEGIN` automatically before statements that do not manage transactions themselves. A single query that plainly reads is the exception: outside a transaction it runs in a read-only one of its own that ends at once, so nothing is left open behind it. Calling a function Vein does not know, or locking rows (`FOR UPDATE`), still opens one. If a view turns out to write underneath, the server refuses it and Vein says to press **Begin** first.
 - **Manual controls:** Click **Begin**, **Commit**, or **Roll back** in the status bar (or run them from `cmd-P`). After an error inside a transaction, roll it back before running further statements.
 - **Safety prompts:** Closing a tab with staged edits or unsaved query text, closing a window, or quitting (`cmd-Q`) while work is staged or a transaction is open asks first (in the active window). Disconnecting refuses while a transaction is open. Destructive SQL (`UPDATE`/`DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER ... DROP`, or any write on `Production`, including `EXPLAIN ANALYZE` on a write) asks for confirmation before running.
 
@@ -81,18 +83,21 @@ Transaction state sits in the bottom-right status bar: `Idle`, `IN TRANSACTION <
 Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein autosaves it as a real `.sql` file (`query-1.sql`, `query-2.sql`, …) in `~/Documents/Vein` on macOS (`~/vein` on Linux, or `$VEIN_HOME/scratch` if `VEIN_HOME` is set; existing `dbx` folders are adopted automatically).
 
 - **Queries sidebar:** Switch the sidebar to **Queries** to browse folders and `.sql` files. Click **+ New query**, the folder-open icon (`cmd-O`, to open any `.sql` file by path or name), or the new-folder icon. Hover a folder to add a query inside it, rename it, or delete an empty folder; hover a file to rename or delete it.
-- **External edits:** Switching to a query tab or pressing `cmd-R` reloads the file if another editor changed it on disk. If both disk and Vein changed, Vein keeps the disk file untouched, writes your copy beside it as `<file>.conflict`, and shows **Reload from disk**.
-- **Running, formatting, and explaining:** Use the query toolbar for **Run (`⌘↩`)** (runs selection or statement at cursor; becomes **Stop `⌘.`** while running, with the elapsed time beside it from the first second), **Run all (`⇧⌘↩`)**, **Format**, **Explain** (`Explain analyze` is in `cmd-P`), and the **Query history** clock icon (`cmd-Y`). Ad-hoc results are capped at 1,000 rows without rewriting your SQL; multiple statements show **Result 1**, **Result 2**, … buttons. Errors highlight the offending line and position. Drag the edge between editor and results to share the space out (double-click puts it back; `cmd-P` has **Split:** commands).
-- **Autocomplete:** While typing, a one-line strip below the editor offers names from loaded schemas and tables; press `cmd-J` to open the keyboard-navigable completion popup.
-- **Query history and statement log:** Press `cmd-Y` to search past user queries and reopen one in a new tab without running it (statements with redacted passwords reopen commented out). Press `cmd-shift-L` or click the log icon in the status bar to toggle the **Statement log** and filter by origin (`all`, `user`, `data`, `edit`, `catalog`, `system`). It scrolls back over this run's statements; click one to read it whole.
+- **External edits:** Switching to a query tab or pressing `cmd-R` reloads the file if another editor changed it on disk. If both disk and Vein changed, Vein keeps the disk file untouched, writes your copy beside it as `<file>.conflict`, and shows **Reload from disk** and **Overwrite the file**. Files save as you type, so `cmd-S` only confirms it.
+- **Running, formatting, and explaining:** Use the query toolbar for **Run (`⌘↩`)** (runs selection or statement at cursor; becomes **Stop `⌘.`** while running, with the elapsed time beside it from the first second), **Run all (`⇧⌘↩`)**, **Format**, **Explain** (`Explain analyze` is in `cmd-P`), and the **Query history** clock icon (`cmd-Y`). Ad-hoc results are capped at 1,000 rows without rewriting your SQL; multiple statements show **Result 1 · 20 rows**, **Result 2 · …** buttons. Errors highlight the offending line and position, with the server's hint when it gives one. Drag the edge between editor and results to share the space out (double-click puts it back; `cmd-P` has **Split:** commands).
+- **Find and replace (`cmd-F`):** Opens a bar over the editor with every match marked. `Enter` or `cmd-G` goes to the next, `cmd-shift-G` back, **Aa** minds the case, **Replace** and **All** change them (one `cmd-Z` takes **All** back), and `Escape` closes it.
+- **Autocomplete:** While typing, a one-line strip below the editor offers names from loaded schemas and tables. `Tab` takes the first (it indents when nothing is offered); press `cmd-J` to open the keyboard-navigable completion popup.
+- **Query history and statement log:** Press `cmd-Y` to search past user queries, with where and how long ago each ran, and reopen one in a new tab without running it (statements with redacted passwords reopen commented out). Press `cmd-shift-L` or click the log icon in the status bar to toggle the **Statement log** and filter by origin (`all`, `user`, `data`, `edit`, `catalog`, `system`). It scrolls back over this run's statements; click one to read it whole.
 
 ---
 
 ## Import, Export, and `pg_dump` / `pg_restore`
 
-- **Import (`•••` → `Import…`):** Enter a `.csv`, `.tsv`, or `.json` file path and press `Enter` or click **Preview**. Adjust header row, NULL rules (empty/custom token, quoted vs. unquoted, or empty JSON strings as NULL), and click column mappings to pick target columns or `(leave out)`. Click **Stage rows** to stage inserts for review and single-transaction apply (`cmd-S`). Errors report the source line number.
+Wherever a file path is asked for, **Browse…** opens the Mac's own Open or Save panel; typing the path works too.
+
+- **Import (`•••` → `Import…`):** Enter a `.csv`, `.tsv`, or `.json` file path and press `Enter` or click **Preview**. The separator (comma, semicolon, tab or `|`) is found by itself; click **Fields: …** to change it. Adjust header row, NULL rules (empty/custom token, quoted vs. unquoted, or empty JSON strings as NULL), and click a column mapping to pick its target from the list, or `(leave out)`. Click **Stage rows** to stage inserts for review and single-transaction apply (`cmd-S`). Errors report the source line number.
 - **Export (`•••` → `Export…` on tables, or `Export` on query results):** Enter a file path and choose **Export CSV**, **Export JSON**, or **Export SQL** (or press `Enter` to infer format from the extension). Table exports stream all matching rows; query exports re-run a single read-only query to stream every row, or write the kept rows otherwise. Existing files ask for confirmation before replacing.
-- **`pg_dump` and `pg_restore`:** Run **Dump with pg_dump…**, **Dump schema … with pg_dump…**, or **Restore a dump…** from `cmd-P`. Vein finds `pg_dump`, `pg_restore`, or `psql` (checking `PATH`, Homebrew, and Postgres.app), warns if the tool is older than the server, shows the exact command before running (passing the password via `PGPASSWORD`), and displays scrollable output with errors surfaced at the top. `.sql` restores use `psql` and are all or nothing, so a file with its own `BEGIN`/`COMMIT` is refused; custom-format restores use `pg_restore`.
+- **`pg_dump` and `pg_restore`:** Run **Dump with pg_dump…**, **Dump schema … with pg_dump…**, or **Restore a dump…** from `cmd-P`. Vein finds `pg_dump`, `pg_restore`, or `psql` (checking `PATH`, Homebrew, and Postgres.app), warns if the tool is older than the server, shows the exact command before running, with **Copy command** (passing the password via `PGPASSWORD`), and displays scrollable output with errors surfaced at the top. `.sql` restores use `psql` and are all or nothing, so a file with its own `BEGIN`/`COMMIT` is refused; custom-format restores use `pg_restore`.
 
 ---
 
@@ -109,13 +114,15 @@ Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein a
 | `cmd-P` | Open command palette / quick open |
 | `cmd-O` | Open `.sql` file |
 | `cmd-S` | Review staged changes; press again in Review to apply |
-| `cmd-R` | Refresh catalog, active table page, and active scratch file |
+| `cmd-R` | Refresh catalog, active table (rows, columns and keys) and active scratch file |
 | `cmd-.` | Cancel running query or in-progress apply |
 | `cmd-shift-]` / `cmd-shift-[` | Next / previous tab |
 | `cmd-shift-F` | Focus table search in sidebar (switches to Database mode) |
 | `cmd-L` | Focus schema filter in sidebar (switches to Database mode) |
 | `cmd-shift-L` | Toggle statement log panel |
-| `cmd-F` | Open the Columns list (show, hide, find) |
+| `cmd-F` | On a table: the Columns list (show, hide, find). On a query: find and replace |
+| `cmd-G` / `cmd-shift-G` | Next / previous match |
+| `cmd-\` | Fold the sidebar away or bring it back |
 | `cmd-E` | Open filter row in SQL (`WHERE`) mode and focus it |
 | `cmd-K` / `cmd-shift-K` | Filter table by / exclude current cell's value |
 | `cmd-B` | Follow foreign key under cursor |
@@ -144,6 +151,7 @@ Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein a
 | `WHERE` box | `Enter`, `Up` / `Down` | Apply `WHERE` / step through history |
 | Columns list (`cmd-F`) | `Up` / `Down`, `Enter`, `cmd-Enter` | Move, jump to column, toggle visibility |
 | Copy special (`cmd-shift-C`) | `1`–`8` | Copy as TSV, CSV, JSON, INSERT, UPDATE, IN, WHERE, Markdown |
+| Cell editor | `cmd-S` or `cmd-Enter`, `Escape` | Stage the value / close (twice if changed) |
 | Review / Confirm / Value / Dump viewer | Arrows, `PageUp`/`PageDown`, `Home`/`End`, `cmd-C` | Scroll text / copy full text |
 | WHERE History / Query History / Completion | `Up` / `Down`, `Enter`, `Escape` | Move, accept, close |
 
@@ -156,7 +164,7 @@ Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein a
 | `Home` / `End` | Start / end of row (`cmd`/`ctrl` jumps to top-left / bottom-right) |
 | `Tab` / `Shift-Tab` | Move one column right / left |
 | `Shift-Space` | Expand selection to whole rows |
-| `Enter` (or double-click cell) | Edit cell inline (or open Value viewer for long/multi-line values) |
+| `Enter` (or double-click cell) | Edit cell inline (or in the cell editor for long, multi-line and JSON values) |
 | `Escape` | Collapse selection to current cell (second `Escape` focuses toolbar) |
 | `cmd-A` (or `ctrl-A`) | Select all rows and visible columns on the page |
 | `cmd-C` (or `ctrl-C`) | Copy selection as TSV (`Shift` opens Copy special) |
@@ -176,6 +184,6 @@ Click **+ Query** (`cmd-T`) to open a new query tab. As soon as you type, Vein a
 | `cmd-Up` / `cmd-Down` (or `cmd-Home` / `cmd-End`) | Start / end of document |
 | `PageUp` / `PageDown` | Move by page |
 | `Backspace` / `Delete` | Delete char (`opt` = word, `cmd` = line; `ctrl-K` = to line end) |
-| `Tab` / `Shift-Tab` | Indent / outdent |
+| `Tab` / `Shift-Tab` | Take the first name offered, else indent / outdent |
 | `cmd-A`, `cmd-C`, `cmd-X`, `cmd-V` | Select all, copy, cut, paste |
 | `cmd-Z` / `cmd-shift-Z` | Undo / redo |

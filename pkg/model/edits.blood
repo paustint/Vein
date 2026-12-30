@@ -141,6 +141,12 @@ pub fn Staged.set(mut s: model.Staged, row: model.RowRef, column: str, value: Op
     }
 }
 
+/// Gives up the edits of one row.
+pub fn Staged.drop_row(mut s: model.Staged, i: u64) { if i < s.rows.len() { let _ = try s.rows.remove(i) } }
+
+/// Ties the edits of one row to a newer version of it, which the user has been shown.
+pub fn Staged.rebase(mut s: model.Staged, i: u64, xmin: str) { if i < s.rows.len() && !xmin.is_empty() { s.rows[i].row.xmin = xmin.clone() } }
+
 pub fn Staged.set_delete(mut s: model.Staged, row: model.RowRef, delete: bool) {
     let i = s.row_index(row)
     s.rows[i].delete = delete
@@ -235,7 +241,7 @@ pub fn Staged.origin(s: model.Staged, i: u64) -> str {
     if i < s.origins.len() { s.origins[i].clone() } else { "" }
 }
 
-priv fn key_clause(meta: model.TableMeta, row: model.RowRef, mut params: Vec<Option<str>>) -> str {
+priv fn key_clause(meta: model.TableMeta, row: model.RowRef, mut params: Vec<Option<str>>, any_version: bool = false) -> str {
     let parts: Vec<str> = []
     for i in 0..meta.key.len() {
         if i >= row.key.len() { break }
@@ -250,10 +256,20 @@ priv fn key_clause(meta: model.TableMeta, row: model.RowRef, mut params: Vec<Opt
         parts.push("tableoid = $$$n::oid")
         params.push(.Some(row.key[meta.key.len()].clone()))
     }
+    if any_version { return std.text.join(parts, " and ") }
     let n = params.len() + 1
     parts.push("xmin = $$$n::text::xid")
     params.push(.Some(row.xmin.clone()))
     std.text.join(parts, " and ")
+}
+
+/// Reads one row as it is now: its version, then the columns edited here.
+pub fn row_sql(rel: model.Relation, meta: model.TableMeta, edit: model.RowEdit) -> model.Sql {
+    let params: Vec<Option<str>> = []
+    let where_ = key_clause(meta, edit.row, mut params, true)
+    let columns: Vec<str> = ["xmin::text as \"__xmin\""]
+    for c in edit.cells { columns.push(sqltext.quote_ident(c.column) ?? "\"\"") }
+    model.Sql { text: "select ${std.text.join(columns, ", ")} from ${model.relation_name(rel)} where $where_", params }
 }
 
 /// One statement per staged row, in the order deletes, updates, inserts. Each must
@@ -338,7 +354,7 @@ pub struct StepRow {
     pub key: Vec<str> = []
 }
 
-priv fn row_label(meta: model.TableMeta, row: model.RowRef) -> str {
+pub fn row_label(meta: model.TableMeta, row: model.RowRef) -> str {
     let parts: Vec<str> = []
     for i in 0..meta.key.len() {
         if i >= row.key.len() { break }

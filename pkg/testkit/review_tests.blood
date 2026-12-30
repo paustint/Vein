@@ -91,12 +91,12 @@ test "[EDIT-08] R1 staged rows never follow the window to another database" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("port"), "54329")
-        t.fill(testkit.form("host"), testkit.HOST)
-        t.fill(testkit.form("password"), testkit.PASSWORD)
-        t.fill(testkit.form("dbname"), "dbx_rv_b")
+        t.fill(t.form("port"), "54329")
+        t.fill(t.form("host"), testkit.HOST)
+        t.fill(t.form("password"), testkit.PASSWORD)
+        t.fill(t.form("dbname"), "dbx_rv_b")
         t.choose("sslmode", "disable")
-        t.click(testkit.form("actions").child("save"))
+        t.click(t.form("actions").child("save"))
         rv_open(mut t, "dbx_rv_a")
         t.click(testkit.action("insert"))
         assert rv_staged(t) == 1
@@ -282,10 +282,7 @@ test "[EDIT-02] R5 an open cell editor or record field does not move to another 
         // The same for the record sidebar, when a reload puts another row under it.
         t.click(testkit.action("prev"))
         t.cmd('i')
-        let loaded = t.s.app.windows[0].tabs[0].table.loaded
-        let fields = testkit.root().child("cols").child("record").child("fields")
-        let field = fields.child("f1-$loaded")
-        t.click(if t.w.rect_of(field).is_some() { field } else { fields.child("f1") })
+        t.click(t.record_field(1))
         testkit.exec("dbx_rv_editor", "delete from shop.item where id = 1")
         t.cmd('r')
         t.type_text("z")
@@ -695,11 +692,11 @@ test "[CONN-07] R22 a connection that fails at once says why at once" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("port"), "54329")
-        t.fill(testkit.form("host"), testkit.HOST)
+        t.fill(t.form("port"), "54329")
+        t.fill(t.form("host"), testkit.HOST)
         t.s.app.windows[0].form.sslmode = "bogus"
         let started = std.perf.now_ns()
-        t.click(testkit.form("actions").child("connect"))
+        t.click(t.form("actions").child("connect"))
         assert t.shows("invalid sslmode value")
         assert std.perf.now_ns() - started < 5000000000
     }
@@ -1213,7 +1210,7 @@ test "[CONN-01] R40 saving does not replace another connection of the same name"
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        let save = testkit.form("actions").child("save")
+        let save = t.form("actions").child("save")
         rv_act(mut t, .FormName { text: "main" })
         rv_act(mut t, .FormFolder { text: "work" })
         t.paint()

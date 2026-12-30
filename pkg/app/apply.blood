@@ -118,7 +118,7 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
                 a.stage = .Rollback
             } else if affected != 1 {
                 let label = a.rows[a.next].label.clone()
-                a.failure = "Row $label was changed or deleted by someone else, so nothing was saved. Discard your change to see theirs."
+                a.failure = "Row $label was changed or deleted by someone else, so nothing was saved"
                 if w.find_tab(a.tab) is .Some(i) { w.tabs[i].table.conflict = a.rows[a.next].key.clone() }
                 a.stage = .Rollback
             } else {
@@ -205,6 +205,7 @@ priv fn finish_apply(mut x: app.Ctx, mut w: app.Win, tab: u64, failure: str) {
         notice = "Applied $n changes$suffix"
     }
     settle_apply(mut x, mut w, tab, move notice, true)
+    if !failure.is_empty() { app.read_theirs(mut x, mut w, i) }
 }
 
 /// Gives up on an apply when the connection is gone. The server rolls it back,

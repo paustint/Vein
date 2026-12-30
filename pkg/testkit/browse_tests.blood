@@ -223,7 +223,7 @@ test "[DATA-05] WHERE runs, is remembered per table, and comes back with the arr
         t.key(.Enter)
         assert br_rows(t) == 3
         t.cmd('e')
-        t.fill(app.where_field_id(), "id <= 5")
+        t.fill(t.where_field(), "id <= 5")
         t.key(.Enter)
         assert br_rows(t) == 5
         t.key(.Up)
@@ -283,8 +283,8 @@ test "[WIN-04] saved connections and dialog buttons are reached with Tab and Ent
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.fill(testkit.form("name"), "local")
-        t.click(testkit.form("actions").child("save"))
+        t.fill(t.form("name"), "local")
+        t.click(t.form("actions").child("save"))
         let row = app.saved_id(0).child("tools")
         assert br_tab_to(mut t, row.child("duplicate"))
         t.key(.Enter)

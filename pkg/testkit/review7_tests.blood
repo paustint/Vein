@@ -507,7 +507,7 @@ test "[DATA-04] V13 the column list takes what is typed, and gives the keyboard 
         assert ui.Scene.focused(t.w) == app.filter_column_id()
         t.type_text("y")
         t.key(.Enter)
-        assert r5_table(t).filter_column == "y" && ui.Scene.focused(t.w) == testkit.in_body("filter").child("value")
+        assert r5_table(t).filter_column == "y" && ui.Scene.focused(t.w) == t.filter_value()
         t.click(button)
         t.key(.Escape)
         assert r5_table(t).filter_menu == .Closed && ui.Scene.focused(t.w) == button

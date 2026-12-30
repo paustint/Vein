@@ -242,7 +242,7 @@ test "[DATA-04] the filter's column and operator are picked from lists, hidden c
         t.click(testkit.in_body("filter").child("op_box").child("anchor").child("panel").child("opt5"))
         assert t.s.app.windows[0].tabs[0].table.filter_op == .Ge
         t.open_filter()
-        t.fill(testkit.in_body("filter").child("value"), "3")
+        t.fill(t.filter_value(), "3")
         t.key(.Enter)
         assert t.s.app.windows[0].tabs[0].table.base.len() == 2
         // Escape closes a list without choosing.

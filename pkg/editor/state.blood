@@ -13,6 +13,8 @@ pub enum SpanKind {
     Number
     Comment
     Operator
+    /// Stands for a character that cannot be seen; only readers use it.
+    Unseen
 }
 
 /// A highlight run over byte offsets of `State.text_lf()`. Spans must be sorted by `start`
@@ -22,6 +24,13 @@ pub struct Span {
     pub start: u64
     pub end: u64
     pub kind: editor.SpanKind
+}
+
+/// A stretch of the text marked by the caller, such as what a search found.
+@derive(Copy, Eq, Show)
+pub struct Found {
+    pub start: u64
+    pub end: u64
 }
 
 /// Caret destinations. `extend` on `Act.Move` keeps the anchor (shift).
@@ -143,6 +152,8 @@ pub struct State {
     pub composing: str = ""
     pub composing_caret: u64 = 0
     pub error_at: Option<u64> = .None
+    /// Marked stretches, in order; the caller renews them when the text changes.
+    pub found: Vec<editor.Found> = []
     priv wheel_y: f32 = 0.0
     priv wheel_x: f32 = 0.0
 }
@@ -285,6 +296,7 @@ priv fn splice(mut s: editor.State, from: u64, to: u64, text: str) -> Option<u64
     s.lines = splice_lines(s.lines, s.doc.text(), delta)
     splice_ends(mut s, before, delta)
     s.error_at = .None
+    s.found = []
     let end = delta.at + delta.inserted_len
     .Some(ui.doc.boundary(s.doc.text(), end, .After))
 }
@@ -515,6 +527,7 @@ priv fn history(mut s: editor.State, undoing: bool) {
         s.lines = splice_lines(s.lines, s.doc.text(), delta)
         splice_ends(mut s, before, delta)
         applied += 1
+        s.found = []
         at = delta.at + delta.inserted_len
     }
     s.error_at = .None

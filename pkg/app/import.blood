@@ -25,12 +25,37 @@ pub struct ImportPlan {
     pub total: u64 = 0
     /// Table column each file column goes to; empty to leave it out.
     pub mapping: Vec<str> = []
+    /// Set by hand; else what the file's name and first line say.
+    pub delimiter: Option<u8> = .None
+    /// The file column whose list of table columns is open.
+    pub picking: Option<u64> = .None
     /// Table columns that hold JSON: a JSON file's strings stay JSON for them.
     priv json: Vec<str> = []
     pub error: str = ""
 }
 
 pub fn ImportPlan.is_json(p: app.ImportPlan) -> bool { std.text.ascii_lower_str(p.path.clone()).ends_with(".json") }
+
+/// What stands between the fields of a file that is not JSON.
+pub fn ImportPlan.separator(p: app.ImportPlan) -> u8 {
+    if p.delimiter is .Some(d) { return d }
+    if std.text.ascii_lower_str(p.path.clone()).ends_with(".tsv") { return '\t' }
+    // The first line has one of them and no comma: spreadsheets of many countries write `;`.
+    let first = ""
+    for line in p.text.lines() {
+        first = line.clone()
+        break
+    }
+    if first.contains(",") { return ',' }
+    if first.contains(";") { return ';' }
+    if first.contains("\t") { return '\t' }
+    if first.contains("|") { return '|' }
+    ','
+}
+
+pub fn next_separator(mut p: app.ImportPlan) {
+    p.delimiter = .Some(match p.separator() { ',' => ';', ';' => '\t', '\t' => '|', _ => ',' })
+}
 
 priv fn parsed(p: app.ImportPlan) -> Result<sqltext.ImportTable, str> {
     if p.is_json() {
@@ -46,7 +71,7 @@ priv fn parsed(p: app.ImportPlan) -> Result<sqltext.ImportTable, str> {
         }
         return .Ok(move table)
     }
-    let delimiter: u8 = if std.text.ascii_lower_str(p.path.clone()).ends_with(".tsv") { '\t' } else { ',' }
+    let delimiter = p.separator()
     let options = sqltext.CsvOptions {
         delimiter
         header: p.header
@@ -83,6 +108,7 @@ pub fn reparse(mut p: app.ImportPlan, targets: Vec<str>) {
             p.total = table.rows.len()
             p.sample = [table.rows[r].clone() for r in 0..std.num.min(table.rows.len(), app.PREVIEW_ROWS)]
             if !same {
+                p.picking = .None
                 p.mapping = [guess(targets, c) for c in table.columns]
                 p.columns = [c.clone() for c in table.columns]
                 // Which values stay JSON is only known now.
@@ -98,18 +124,10 @@ pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>, move json: Ve
     p
 }
 
-/// The next target for file column `col`: each table column in turn, then none.
-pub fn cycle_target(mut p: app.ImportPlan, col: u64, targets: Vec<str>) {
-    if col >= p.mapping.len() { return }
-    let next = ""
-    if p.mapping[col].is_empty() {
-        if !targets.is_empty() { next = targets[0].clone() }
-    } else {
-        for i in 0..targets.len() {
-            if targets[i] == p.mapping[col] && i + 1 < targets.len() { next = targets[i + 1].clone() }
-        }
-    }
-    p.mapping[col] = move next
+/// Sends file column `col` to the table column `name`; empty leaves it out.
+pub fn set_target(mut p: app.ImportPlan, col: u64, name: str) {
+    if col < p.mapping.len() { p.mapping[col] = name.clone() }
+    p.picking = .None
 }
 
 priv fn file_name(path: str) -> str { app.file_title(path) }
@@ -194,6 +212,8 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
             } else {
                 app.bar(mut v, "options", l.raised) { mut v =>
                     app.check(mut v, "header", "First line is a header", p.header, l, .ImportHeader)
+                    let between = match p.separator() { ',' => "Comma", ';' => "Semicolon", '\t' => "Tab", _ => "Bar |" }
+                    app.button(mut v, "delimiter", "Fields: $between", l.item, .ImportDelimiter)
                     let rule = match p.null_rule {
                         .Unquoted => "NULL: unquoted only"
                         .Quoted => "NULL: quoted or not"
@@ -210,7 +230,20 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
                 app.text_line(mut v, "mapping", "File column → table column (click to change)", l.note)
                 for c in 0..p.columns.len() {
                     let target = if p.mapping[c].is_empty() { "(leave out)" } else { p.mapping[c].clone() }
-                    app.wide(mut v, "map$c", "${p.columns[c]}  →  $target", l.item, .ImportMap { col: c })
+                    let open = p.picking == .Some(c)
+                    app.wide(mut v, "map$c", "${p.columns[c]}  →  $target", if open { l.on } else { l.item }, .ImportMap { col: c })
+                    if open {
+                        let targets: Vec<str> = if w.find_tab(p.tab) is .Some(t) { [name.clone() for name in w.tabs[t].table.data.columns] } else { [] }
+                        v.col("to$c", ui.Box { h: .Hug, pad: ui.Insets { left: 24.0, top: 2.0, right: 0.0, bottom: 6.0, specified: true } }) { mut v =>
+                            app.wide(mut v, "none", "(leave out)", l.item, .ImportTarget { col: c, name: "" })
+                            for name in targets {
+                                // One that another file column already goes to says so.
+                                let by = ""
+                                for o in 0..p.mapping.len() { if o != c && p.mapping[o] == name { by = "   ← ${p.columns[o]}" } }
+                                app.wide(mut v, "to-$name", "$name$by", if name == target { l.on } else { l.item }, .ImportTarget { col: c, name: name.clone() })
+                            }
+                        }
+                    }
                 }
                 let count = std.num.min(p.total, app.PREVIEW_ROWS)
                 app.text_line(mut v, "preview", "First $count of ${p.total} rows", l.note)
@@ -227,6 +260,7 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
     app.text_line(mut v, "error", error, l.bad)
     app.dialog_actions(mut v) { mut v =>
         let label = if ready { "Stage rows" } else { "Preview" }
+        app.browse_button(mut v, l)
         app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
         app.button(mut v, "import", label, l.primary, .Import)
     }

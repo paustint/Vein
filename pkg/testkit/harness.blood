@@ -17,6 +17,9 @@ pub struct Harness {
     pub keychain_denied: bool = false
     /// The clock the app is told, so a test can let time pass.
     pub now_ms: u64 = 1000000
+    /// What the file panel was last asked for, and what is picked there; nothing cancels it.
+    pub asked: str = ""
+    pub picks: Option<str> = .None
     /// Leave statements running instead of waiting for them.
     pub hold: bool = false
 }
@@ -83,6 +86,10 @@ pub fn Harness.pump(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sy
                 }
                 .DeletePassword { account } => { let _ = t.keychain.remove(account) }
                 .Paste { win, tab } => msgs.push(app.Msg { win, act: .Editor { tab, msg: editor.Msg { act: .Paste { text: t.clipboard.clone() } } } })
+                .Pick { ask } => {
+                    t.asked = "${if ask.save { "save" } else { "open" }} ${ask.name} [${std.text.join(ask.kinds, ",")}]"
+                    if t.picks is .Some(path) { msgs.push(app.Msg { win: ask.win, act: .FilePicked { path: path.clone() } }) }
+                }
                 .ReadClock { win } => msgs.push(app.Msg { win, act: .Clock { ms: t.now_ms } })
                 .RestorePassword { win, account, connect } => {
                     let password = if t.keychain_denied { "" } else { t.keychain.get_cloned(account) ?? "" }
@@ -143,9 +150,9 @@ pub fn Harness.click(mut t: testkit.Harness, id: ui.Id) needs { pq.Libpq, std.sy
         return
     }
     // The connection form scrolls when the window is too short for all of it.
-    let foot = app.form_id("actions")
+    let foot = app.form_id("actions", 0)
     let below = id == foot.child("save") || id == foot.child("connect") || id == foot.child("test") || id == foot.child("cancel")
-    if t.w.rect_of(app.form_id("scroll")) is .Some(area) && r.x > area.x && !below {
+    if t.w.rect_of(app.form_id("scroll", 0)) is .Some(area) && r.x > area.x && !below {
         let over = r.y + r.h - (area.y + area.h)
         let dy: f32 = if over > 0.0 { over + 20.0 } else if r.y > theme.TITLE_H && r.y < area.y || r.y < 0.0 { r.y - area.y - 20.0 } else { 0.0 }
         if dy != 0.0 {
@@ -182,20 +189,37 @@ pub fn Harness.close(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs } { t.
 
 pub fn root() -> ui.Id { ui.key("win").child("all").child("page") }
 
-pub fn form(name: str) -> ui.Id { app.form_id(name) }
+pub fn Harness.form_no(t: testkit.Harness) -> u64 { t.s.app.windows[t.window()].form_no }
+
+pub fn Harness.form(t: testkit.Harness, name: str) -> ui.Id { app.form_id(name, t.form_no()) }
+
+priv fn Harness.tab_id(t: testkit.Harness) -> u64 {
+    let w = t.s.app.windows[t.window()]
+    if w.active < w.tabs.len() { w.tabs[w.active].id } else { 0 }
+}
+
+pub fn Harness.where_field(t: testkit.Harness) -> ui.Id { app.where_field_id(t.tab_id()) }
+pub fn Harness.filter_value(t: testkit.Harness) -> ui.Id { app.filter_value_id(t.tab_id()) }
+
+/// The record sidebar's field for a column of the row it shows.
+pub fn Harness.record_field(t: testkit.Harness, col: u64) -> ui.Id {
+    let w = t.s.app.windows[t.window()]
+    let tab = w.tabs[w.active]
+    app.record_field_id(col, tab.table.loaded, tab.table.data.id_of(tab.grid.cursor.row))
+}
 
 /// The dialog's sheet, over the page.
 pub fn sheet() -> ui.Id { app.dialog_id() }
 
 /// Picks from one of the form's lists, `sslmode` or `env`.
 pub fn Harness.choose(mut t: testkit.Harness, list: str, choice: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    t.click(testkit.form(list))
-    t.click(app.form_choice_id(list, choice))
+    t.click(t.form(list))
+    t.click(app.form_choice_id(list, choice, t.form_no()))
 }
 
 /// Shows the form's SSH, certificate and startup fields.
 pub fn Harness.show_advanced(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    if !t.s.app.windows[t.window()].form.advanced { t.click(testkit.form("advanced")) }
+    if !t.s.app.windows[t.window()].form.advanced { t.click(t.form("advanced")) }
 }
 
 /// Clicks an entry of the table toolbar's overflow menu.
@@ -219,7 +243,7 @@ pub fn Harness.connection_menu(mut t: testkit.Harness, name: str) needs { pq.Lib
 /// Types a WHERE clause and applies it, opening the filter row as SQL.
 pub fn Harness.where_sql(mut t: testkit.Harness, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     t.cmd('e')
-    t.fill(app.where_field_id(), text)
+    t.fill(t.where_field(), text)
     t.key(.Enter)
 }
 
@@ -284,12 +308,12 @@ pub fn Harness.active_tab(t: testkit.Harness) -> u64 {
 
 /// Connects the window to database `dbname` of the test server through the form.
 pub fn Harness.connect(mut t: testkit.Harness, dbname: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    t.fill(testkit.form("port"), "54329")
-    t.fill(testkit.form("host"), testkit.HOST)
-    t.fill(testkit.form("password"), testkit.PASSWORD)
-    t.fill(testkit.form("dbname"), dbname)
+    t.fill(t.form("port"), "54329")
+    t.fill(t.form("host"), testkit.HOST)
+    t.fill(t.form("password"), testkit.PASSWORD)
+    t.fill(t.form("dbname"), dbname)
     t.choose("sslmode", "disable")
-    t.click(testkit.form("actions").child("connect"))
+    t.click(t.form("actions").child("connect"))
 }
 
 /// Clicks the sidebar row for a schema, or a table of an open schema.
