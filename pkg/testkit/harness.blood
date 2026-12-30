@@ -60,7 +60,13 @@ pub fn Harness.paint(mut t: testkit.Harness) {
     let _ = t.w.step_with(t.s, mut sh, ui.OutlineText {}, draw_session)
 }
 
+/// As `dbx.main` hands over what arrives: the focus that comes with it is for the window
+/// the message is for, and only the one on screen has a scene here.
 priv fn Harness.deliver(mut t: testkit.Harness, move msg: app.Msg) {
+    if msg.win == t.s.win {
+        ui.dispatch_with(mut t.w, mut t.s, move msg, draw_session, on_session)
+        return
+    }
     let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
     app.update(mut t.s.app, move msg, mut cmds)
 }
@@ -77,7 +83,7 @@ pub fn Harness.pump(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sy
                 .Copy { text } => t.clipboard = move text
                 .SavePassword { win, account, password, replaces } => {
                     if t.keychain_denied {
-                        msgs.push(app.Msg { win, act: .Status { text: app.PASSWORD_REFUSED } })
+                        msgs.push(app.Msg { win, act: .PasswordRefused { account: account.clone() } })
                     } else {
                         let _ = t.keychain.insert(move account, move password)
                         if !replaces.is_empty() { let _ = t.keychain.remove(replaces) }

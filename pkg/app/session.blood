@@ -120,7 +120,16 @@ pub fn App.restore(mut s: app.App, json: str) {
         let saved = file.windows[n]
         let id = s.windows[n].id
         s.windows[n].profile = saved.profile.duplicate()
-        s.windows[n].show_form(app.form_of(saved.profile))
+        let form = app.form_of(saved.profile)
+        // What was saved under this name may have changed since, or change yet.
+        for p in s.profiles {
+            if p.name == saved.profile.name {
+                form.editing = p.name.clone()
+                form.editing_mark = saved.profile.mark()
+            }
+        }
+        form.password_seen = s.ctx.password_at
+        s.windows[n].show_form(move form)
         s.windows[n].show_log = saved.show_log
         s.windows[n].show_record = saved.show_record
         s.windows[n].side_hidden = saved.side_hidden

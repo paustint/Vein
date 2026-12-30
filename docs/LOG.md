@@ -99,3 +99,10 @@ Right-click menus (WIN-06) for rows, headers, schemas, tables, routines, tabs an
 The right-click no longer opens Copy special; cmd-shift-C does. The lists are read again after a CREATE, ALTER or DROP typed in a query tab, once it is
 committed. Found on the way: answers from the database were addressed to no window, so the focus they set was lost. `VEIN_SHOW=menu-row` (`header`, `table`,
 `schema`, `function`, `more`, `drop`) draws them for screenshots. Tests in `testkit/context_tests.blood`.
+
+## 2026-12-30 the review of the bug hunt's fixes
+All ten findings of `reviews/2026-12-30-codex-fix-review.md` were real when written; the tenth was half fixed already. Its Outcome section lists each. The
+worst: a label named `case` sent the next statement along with a function, an old delete question removed another file, and saving a colour put an old password
+back. Found on the way: the question about replacing an export had no keyboard, so Enter did nothing; a password the keychain refused was not offered again;
+a connection deleted in one window and kept by another would have lost its password. The test harness now applies the focus that comes with an answer.
+Tests in `testkit/review11_tests.blood`; each fix was taken out again to see its test fail.

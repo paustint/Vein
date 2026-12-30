@@ -97,7 +97,6 @@ pub fn restore_query_tab(mut x: app.Ctx, mut w: app.Win, file: str) -> u64 {
     id
 }
 
-/// Reads the table's columns and keys, after which its page is loaded.
 /// Reads a table tab's columns and rows again, after its shape changed.
 pub fn reload_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
     w.tabs[i].table.parts = .None
@@ -111,10 +110,12 @@ pub fn reload_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
     load_table(mut x, mut w, i)
 }
 
-priv fn load_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
+/// Reads the table's columns and keys, after which its page is loaded.
+pub fn load_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let id = w.tabs[i].id
     let oid = w.tabs[i].table.rel.oid.clone()
     w.tabs[i].table.loading = true
+    if w.meta_down { open_meta(mut x, mut w) }
     // A tab known only by name is looked up first.
     if oid.is_empty() {
         let params: Vec<Option<str>> = [.Some(w.tabs[i].table.rel.schema.clone()), .Some(w.tabs[i].table.rel.name.clone())]
@@ -489,8 +490,18 @@ priv fn apply_url(mut w: app.Win) {
     let form = app.form_of(pair.0)
     form.editing = w.form.editing.clone()
     form.editing_mark = w.form.editing_mark.clone()
-    form.kept_for = w.form.kept_for.clone()
-    form.password = move password
+    form.replacing = w.form.replacing.clone()
+    form.password_seen = w.form.password_seen
+    if !password.is_empty() {
+        form.password = move password
+        form.password_typed = true
+        form.kept_for = w.form.kept_for.clone()
+    } else if app.form_account(form) == app.form_account(w.form) {
+        // A URL without a password, as ours are, says nothing about it.
+        form.password = w.form.password.clone()
+        form.password_typed = w.form.password_typed
+        form.kept_for = w.form.kept_for.clone()
+    }
     let notes: Vec<str> = []
     let ignored = model.ignored_url_params(w.form.url)
     if !ignored.is_empty() {
@@ -672,7 +683,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             if !message.is_empty() { w.tabs[i].table.notice = move message }
             else if !results.is_empty() && !results[0].rows.is_empty() {
                 if results[0].rows[0][0] is .Some(n) { 
-                    let all = w.tabs[i].table.query.filters.is_empty() && w.tabs[i].table.query.raw_where.trim().is_empty()
+                    let all = !w.tabs[i].table.filtered()
                     let what = if n == "1" { "1 row" } else { "${grouped_text(n)} rows" }
                     w.tabs[i].table.count = if all { "$what in total" } else { "$what found" }
                 }
@@ -695,7 +706,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 w.tabs[i].table.rel.kind = found.1.clone()
                 load_table(mut x, mut w, i)
             } else {
-                w.tabs[i].table.loading = false
+                w.tabs[i].table.fall_back()
                 w.tabs[i].table.rereading = false
                 w.tabs[i].table.error = if message.is_empty() { "This table no longer exists" } else { move message }
             }
@@ -769,9 +780,9 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             }
             w.tabs[i].table.ddl_wanted = false
         }
-        .Export { tab, path } => {
+        .Export { tab, path, format } => {
             if failure is .Some(e) && e.sqlstate == "58P02" {
-                if w.dialog is .Closed && w.find_tab(tab).is_some() { w.dialog = .Export { tab, path: path.clone(), replace: true } }
+                if w.dialog is .Closed && w.find_tab(tab).is_some() { w.dialog = .Export { tab, path: path.clone(), replace: true, format: .Some(format) } }
                 else { w.status = "Not exported: $path exists" }
             } else if !message.is_empty() {
                 w.status = "Export failed: $message"
@@ -1331,8 +1342,9 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         .RetryPage => app.retry_page(mut x, mut w, i)
         .CountRows => {
             if w.tabs[i].table.count_job != 0 { return }
-            let sql = model.count_sql(w.tabs[i].table.rel, w.tabs[i].table.query)
-            w.tabs[i].table.count_job = app.bound(mut x, w, .Data, move sql, .Count { tab: w.tabs[i].id }, w.tabs[i].table.guarded())
+            let here = w.tabs[i].table.here()
+            let sql = model.count_sql(w.tabs[i].table.rel, here.query)
+            w.tabs[i].table.count_job = app.bound(mut x, w, .Data, move sql, .Count { tab: w.tabs[i].id }, here.guarded())
         }
         .ToggleStructure => {
             let on = !w.tabs[i].table.show_structure
@@ -1417,10 +1429,23 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
             app.restart(mut x, mut w, i)
         }
         .RemoveFilter { index } => {
-            let _ = try w.tabs[i].table.query.filters.remove(index)
-            app.restart(mut x, mut w, i)
+            // The chip says which; what is being asked for may lack it already.
+            let here = w.tabs[i].table.here().query
+            if index >= here.filters.len() { return }
+            let f = here.filters[index]
+            for n in 0..w.tabs[i].table.query.filters.len() {
+                let g = w.tabs[i].table.query.filters[n]
+                if g.column == f.column && g.op == f.op && g.value == f.value {
+                    let _ = try w.tabs[i].table.query.filters.remove(n)
+                    app.restart(mut x, mut w, i)
+                    return
+                }
+            }
         }
-        .WhereText { text } => w.tabs[i].table.where_draft = move text
+        .WhereText { text } => {
+            if text != w.tabs[i].table.where_draft { w.tabs[i].table.recalled = "" }
+            w.tabs[i].table.where_draft = move text
+        }
         .ApplyWhere => app.apply_where(mut x, mut w, i)
         .HistoryStep { delta } => app.history_step(x, mut w, i, delta)
         .UseHistory { index } => app.use_history(mut x, mut w, i, index)
@@ -1522,8 +1547,8 @@ priv fn export(mut x: app.Ctx, mut w: app.Win, format: dbcore.ExportFormat) {
         }
         match app.export_sql(w.tabs[i].table) {
             model.Sql { text, params } => {
-                let statement = dbcore.Statement { sql: move text, params: .Some(move params), export: .Some(move to), read_only: w.tabs[i].table.guarded() }
-                let _ = app.send(mut x, w, w.session_key(), .Data, move statement, .Export { tab: pair.0, path: move path })
+                let statement = dbcore.Statement { sql: move text, params: .Some(move params), export: .Some(move to), read_only: w.tabs[i].table.here().guarded() }
+                let _ = app.send(mut x, w, w.session_key(), .Data, move statement, .Export { tab: pair.0, path: move path, format })
                 w.status = "Exporting… (cmd-. cancels)"
             }
         }
@@ -1543,7 +1568,7 @@ priv fn export(mut x: app.Ctx, mut w: app.Win, format: dbcore.ExportFormat) {
             }
             let to = dbcore.ExportTo { path: path.clone(), format, replace }
             let statement = dbcore.Statement { sql: sql.clone(), params: .Some([]), export: .Some(move to), read_only: true }
-            let _ = app.send(mut x, w, w.session_key(), .User, move statement, .Export { tab: pair.0, path: move path })
+            let _ = app.send(mut x, w, w.session_key(), .User, move statement, .Export { tab: pair.0, path: move path, format })
             w.status = "Exporting… (cmd-. cancels)"
         } else {
             if !w.tabs[i].query.results[shown].invalid.is_empty() {
@@ -1560,7 +1585,7 @@ priv fn export(mut x: app.Ctx, mut w: app.Win, format: dbcore.ExportFormat) {
                 return
             }
             let note = if truncated { "only the first $n rows: the result was cut off" } else { "$n rows" }
-            x.outbox.push(app.Effect.WriteExport { win: w.id, tab: pair.0, path: move path, text, replace, note: move note })
+            x.outbox.push(app.Effect.WriteExport { win: w.id, tab: pair.0, path: move path, text, format, replace, note: move note })
         }
     }
     w.dialog = .Closed
@@ -1696,19 +1721,31 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
     }
 }
 
-/// Which kind of text to read is on the window's sheet, or 0.
-priv fn viewing(w: app.Win) -> u64 { match w.dialog { .Review { .. } => 1, .Confirm { .. } => 2, .Value { .. } => 3, _ => 0 } }
+/// Which kind of text to read, or question to answer, is on the window's sheet, or 0.
+priv fn viewing(w: app.Win) -> u64 {
+    match w.dialog {
+        .Review { .. } => 1
+        .Confirm { .. } => 2
+        .Value { .. } => 3
+        // Only what a tool said: "Running…", a question or a field to fill in is one line,
+        // answered in the form.
+        .Dump { dump, .. } => if dump.running || dump.replace || dump.confirmed || !dump.output.trim().contains("\n") { 0 } else { 4 }
+        // Enter is an answer to the question whether to replace the file.
+        .Export { replace: true, .. } => 5
+        _ => 0
+    }
+}
 
 /// Text that has just been put up takes the keyboard, so that the arrows and the page
 /// keys move it and not the grid under it.
 priv fn focus_viewer(w: app.Win, before: u64, mut cmds: ui.Cmds<app.Msg>) {
     let now = viewing(w)
-    if now != 0 && now != before { cmds.focus(app.dialog_id().child("text")) }
+    if now != 0 && now != before { cmds.focus(if now == 5 { app.path_field_id() } else { app.dialog_id().child("text") }) }
 }
 
 /// Anything the user does puts an open menu away; what arrives by itself does not.
 priv fn closes_menus(act: app.Act) -> bool {
-    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ToolFound { .. } | .ToolDone { .. })
+    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .PasswordRefused { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ScratchSeen { .. } | .ToolFound { .. } | .ToolDone { .. })
 }
 
 /// The active tab, when there is one.
@@ -1924,8 +1961,8 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
     let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
-    let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
-    let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
+    let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
+    let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSeen { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
 }
 
@@ -1958,6 +1995,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .FormPassword { text } => {
             let next = model.unmask(s.windows[i].form.password, text)
             s.windows[i].form.password = move next
+            s.windows[i].form.password_typed = true
         }
         .FormDbname { text } => s.windows[i].form.dbname = move text
         .FormSslmode { text } => s.windows[i].form.sslmode = move text
@@ -2083,7 +2121,12 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .UseProfile { index } => app.load_profile(mut s, i, index, true)
         .EditProfile { index } => app.load_profile(mut s, i, index, true)
         .DuplicateProfile { index } => app.duplicate_profile(mut s, i, index)
-        .NewConnection => s.windows[i].show_form(app.ConnForm {})
+        .NewConnection => s.windows[i].show_form(app.ConnForm { password_seen: s.ctx.password_at })
+        .PasswordRefused { account } => {
+            // Saving once more is another try.
+            if s.windows[i].form.kept_for == account { s.windows[i].form.kept_for = "" }
+            s.windows[i].status = app.PASSWORD_REFUSED
+        }
         .ConnSearch { text } => s.windows[i].conn_search = move text
         .AskForgetProfile { index } => {
             if index < s.profiles.len() { s.windows[i].dialog = .ForgetConnection { name: s.profiles[index].name.clone(), mark: s.profiles[index].mark() } }
@@ -2102,7 +2145,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             // The form may be about another server by now, or have one typed in.
             if app.form_account(s.windows[i].form) == account {
                 s.windows[i].form.kept_for = account.clone()
-                if s.windows[i].form.password.is_empty() { s.windows[i].form.password = move password }
+                if s.windows[i].form.password.is_empty() && !s.windows[i].form.password_typed { s.windows[i].form.password = move password }
             }
         }
         .Disconnect => {
@@ -2414,9 +2457,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .DialogPath { text } => {
             if dialog_path(s.windows[i]) is .Some(pair) {
                 let importing = s.windows[i].dialog is .Import { .. }
+                let asked: Option<dbcore.ExportFormat> = if s.windows[i].dialog is .Export { format, .. } { format } else { .None }
                 s.windows[i].import_plan = .None
                 s.windows[i].import_run += 1
-                s.windows[i].dialog = if importing { .Import { tab: pair.0, path: move text, error: "" } } else { .Export { tab: pair.0, path: move text } }
+                s.windows[i].dialog = if importing { .Import { tab: pair.0, path: move text, error: "" } } else { .Export { tab: pair.0, path: move text, format: asked } }
             }
         }
         .Import => {
@@ -2587,12 +2631,13 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if s.windows[i].find_tab(tab) is .Some(t) {
                 s.windows[i].tabs[t].query.file = file.clone()
                 s.windows[i].tabs[t].title = app.file_title(file)
+                app.withdraw_delete(mut s, file, "it is another file now")
                 if !s.ctx.scratch_files.contains(file) { s.ctx.scratch_files.push(move file) }
             }
         }
-        .ExportExists { tab, path } => {
+        .ExportExists { tab, path, format } => {
             if s.windows[i].dialog is .Closed && s.windows[i].find_tab(tab).is_some() {
-                s.windows[i].dialog = .Export { tab, path: move path, replace: true }
+                s.windows[i].dialog = .Export { tab, path: move path, replace: true, format: .Some(format) }
             } else {
                 s.windows[i].status = "Not exported: $path exists"
             }
@@ -2649,7 +2694,13 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
         }
         .NameAccept => app.accept_name(mut s.ctx, mut s.windows[i])
-        .DeleteScratch { file } => s.windows[i].dialog = .DeleteFile { file: move file }
+        .DeleteScratch { file } => {
+            s.ctx.outbox.push(app.Effect.SeeScratch { win: s.windows[i].id, file: file.clone() })
+            s.windows[i].dialog = .DeleteFile { file: move file }
+        }
+        .ScratchSeen { file, stamp } => {
+            if s.windows[i].dialog is .DeleteFile { file: asked, .. } && asked == file { s.windows[i].dialog = .DeleteFile { file: move file, stamp: move stamp } }
+        }
         .ToggleFolder { name } => {
             if s.windows[i].sidebar.closed_folders.contains(name) {
                 s.windows[i].sidebar.closed_folders = [f.clone() for f in s.windows[i].sidebar.closed_folders if f != name]
@@ -2683,13 +2734,17 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .ConfirmDelete => {
             let dialog = std.mem.replace(mut s.windows[i].dialog, .Closed)
             match move dialog {
-                .DeleteFile { file } => s.ctx.outbox.push(app.Effect.DeleteScratch { win: s.windows[i].id, file: file.clone() })
+                .DeleteFile { file, stamp } => {
+                    // Not before it is known which file is being asked about.
+                    if stamp.is_empty() { s.windows[i].dialog = .DeleteFile { file: file.clone() } }
+                    else { s.ctx.outbox.push(app.Effect.DeleteScratch { win: s.windows[i].id, file: file.clone(), stamp: stamp.clone() }) }
+                }
                 .ForgetConnection { name, mark } => app.forget_profile(mut s, i, name, mark)
                 other => s.windows[i].dialog = move other
             }
         }
         .ScratchRenamed { from, to } => app.renamed(mut s, from, to)
-        .ScratchDeleted { file } => app.deleted(mut s, file)
+        .ScratchDeleted { file, text } => app.deleted(mut s, file, text)
         .Begin => transaction(mut s.ctx, mut s.windows[i], "begin")
         .Commit => transaction(mut s.ctx, mut s.windows[i], "commit")
         .Rollback => transaction(mut s.ctx, mut s.windows[i], "rollback")
@@ -2897,7 +2952,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .PasswordRestored { account, password, connect: now, denied } => {
             if app.form_account(s.windows[i].form) != account { return }
             if !password.is_empty() { s.windows[i].form.kept_for = account.clone() }
-            s.windows[i].form.password = move password
+            if !s.windows[i].form.password_typed { s.windows[i].form.password = move password }
             // Without it the server would only be sent an empty one.
             if denied { s.windows[i].status = "The keychain did not give the saved password: enter it, or allow access and press Reconnect" }
             else if now { connect(mut s.ctx, mut s.windows[i]) }

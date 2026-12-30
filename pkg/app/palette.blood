@@ -126,7 +126,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         }
     }
     if table {
-        let filters = w.tabs[w.active].table.query.filters
+        let filters = w.tabs[w.active].table.here().query.filters
         for n in 0..filters.len() {
             item(mut out, "Remove filter ${filters[n].column} ${filters[n].op.label()} ${filters[n].value}", "", .RemoveFilter { index: n })
         }

@@ -115,6 +115,9 @@ pub struct TableTab {
     pub where_draft: str = ""
     /// Position while stepping through the WHERE history with the arrows.
     pub history_at: Option<u64> = .None
+    /// The text the history put in the box, until it is changed there or run. Whatever
+    /// happens to the history meanwhile, this was picked and not typed.
+    pub recalled: str = ""
     /// The server the rows on screen came from, and the one the staged changes were
     /// made against (see `Win.server`).
     pub loaded_on: str = ""
@@ -245,6 +248,13 @@ pub struct ConnForm {
     pub editing_mark: str = ""
     /// The account the keychain is known to hold a password for.
     pub kept_for: str = ""
+    /// The password was typed here, or came with a URL: only such a one replaces, or
+    /// when empty removes, what the keychain holds.
+    pub password_typed: bool = false
+    /// `Ctx.password_at` when the password shown here was asked for.
+    pub password_seen: u64 = 0
+    /// The saved connection of this name that saving again may replace (`Profile.mark`).
+    pub replacing: str = ""
     /// The rarely needed fields are showing.
     pub advanced: bool = false
 }
@@ -268,7 +278,8 @@ pub enum Dialog {
     Cell { cell: app.CellText }
     Import { tab: u64, path: str, error: str }
     /// `replace`: the file exists and pressing export again overwrites it.
-    Export { tab: u64, path: str, replace: bool = false }
+    /// `format` is the one that was asked for then, and what Enter means.
+    Export { tab: u64, path: str, replace: bool = false, format: Option<dbcore.ExportFormat> = .None }
     /// Staged changes would be lost: by closing the tab, or by Discard.
     DiscardTab { tab: u64, close: bool }
     /// Closing the window, or quitting, would lose work (EDIT-08).
@@ -283,7 +294,8 @@ pub enum Dialog {
     FileName { from: str, text: str, error: str }
     /// Make a scratch folder, or rename the one named `from`.
     FolderName { from: str, text: str, error: str }
-    DeleteFile { file: str }
+    /// `stamp`: which file it was when this was asked, told by the host; empty until then.
+    DeleteFile { file: str, stamp: str = "" }
     ForgetConnection { name: str, mark: str }
     Dump { dump: app.Dump, scroll: app.DialogScroll = app.DialogScroll {} }
     QueryLog
@@ -406,7 +418,7 @@ pub enum Purpose {
     Tx
     /// The user's Commit, whose answer may never arrive.
     Commit
-    Export { tab: u64, path: str }
+    Export { tab: u64, path: str, format: dbcore.ExportFormat }
     PaletteSearch
     ForeignKeys { tab: u64 }
     Structure { tab: u64 }
@@ -470,12 +482,15 @@ pub enum Effect {
     /// Answer with `Act.Editor { msg: Paste }`.
     Paste { win: u64, tab: u64 }
     /// Answers with `ExportExists` rather than overwriting unless `replace`.
-    WriteExport { win: u64, tab: u64, path: str, text: str, replace: bool, note: str }
+    WriteExport { win: u64, tab: u64, path: str, text: str, format: dbcore.ExportFormat, replace: bool, note: str }
     SavePrefs { json: str }
     /// Reload a tab's file if it changed on disk and the tab has nothing unsaved (SQL-03).
     CheckScratch { win: u64, tab: u64, file: str, text: str }
     RenameScratch { win: u64, from: str, to: str }
-    DeleteScratch { win: u64, file: str }
+    /// Tells which file is there now, for a question about it.
+    SeeScratch { win: u64, file: str }
+    /// Deletes the file if it still is the one with that `stamp`.
+    DeleteScratch { win: u64, file: str, stamp: str }
     MakeFolder { win: u64, name: str }
     RenameFolder { win: u64, from: str, to: str }
     /// Only an empty folder is removed.
@@ -508,7 +523,17 @@ pub enum Effect {
 }
 
 /// What window updates need besides their own window.
+/// The last change of an account's saved password in this run. It says when, never what.
+pub struct PasswordChange {
+    pub account: str
+    pub at: u64
+    /// Dropped with the last connection that used it, not taken out by the user.
+    pub dropped: bool
+}
+
 pub struct Ctx {
+    pub passwords: Vec<app.PasswordChange> = []
+    pub password_at: u64 = 0
     pub outbox: Vec<app.Effect> = []
     pub pending: Vec<app.Pending> = []
     /// Paths relative to the scratch folder, `/` between folders.
@@ -572,6 +597,8 @@ pub enum Act {
     ForgetProfile { index: u64 }
     /// Chosen in the list and connected at once.
     ConnectProfile { index: u64 }
+    /// The keychain did not take the password of a connection just saved.
+    PasswordRefused { account: str }
     /// `account` says whose password it is: the form may have moved on.
     PasswordLoaded { account: str, password: str }
     TestConnection
@@ -778,7 +805,9 @@ pub enum Act {
     NameAccept
     ConfirmDelete
     ScratchRenamed { from: str, to: str }
-    ScratchDeleted { file: str }
+    ScratchSeen { file: str, stamp: str }
+    /// `text` is what was in it, when that could be read.
+    ScratchDeleted { file: str, text: Option<str> }
     /// `seen` is the tab's text when the file was asked for.
     ScratchReloaded { tab: u64, text: str, seen: str }
     ReloadScratch
@@ -812,7 +841,7 @@ pub enum Act {
     ToolFound { name: str, path: str, version: str }
     ToolDone { run: u64, ok: bool, output: str }
     DumpExists { run: u64 }
-    ExportExists { tab: u64, path: str }
+    ExportExists { tab: u64, path: str, format: dbcore.ExportFormat }
     /// The host saved a new tab under another name, the chosen one being taken.
     ScratchNamed { tab: u64, file: str }
     // Misc
@@ -918,6 +947,7 @@ pub fn App.add_window(mut s: app.App) -> u64 {
         w.show_form(app.form_of(s.profiles[0]))
         w.form.editing = s.profiles[0].name.clone()
         w.form.editing_mark = s.profiles[0].mark()
+        w.form.password_seen = s.ctx.password_at
         s.ctx.outbox.push(app.Effect.LoadPassword { win: w.id, account: s.profiles[0].account() })
     }
     s.windows.push(move w)

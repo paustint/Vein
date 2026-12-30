@@ -56,9 +56,29 @@ pub fn sslmode_strength(mode: str) -> u64 {
     0
 }
 
+/// Notes that an account's saved password is being changed.
+priv fn password_changed(mut x: app.Ctx, account: str, dropped: bool = false) {
+    x.password_at += 1
+    x.passwords = [app.PasswordChange { account: c.account.clone(), at: c.at, dropped: c.dropped } for c in x.passwords if c.account != account]
+    x.passwords.push(app.PasswordChange { account: account.clone(), at: x.password_at, dropped })
+}
+
+priv fn password_dropped(x: app.Ctx, account: str) -> bool { x.passwords.any({ c => c.account == account && c.dropped }) }
+
+/// Why writing the form's password would undo a newer one, or empty. Said once.
+priv fn password_clash(x: app.Ctx, mut form: app.ConnForm, account: str) -> str {
+    for c in x.passwords {
+        if c.dropped || c.at <= form.password_seen || c.account != account && c.account != form.kept_for { continue }
+        form.password_seen = x.password_at
+        return "Not saved: the password of ${c.account} was changed in another window since this was opened here. Open it again to use that one, or save again to replace it with what is here"
+    }
+    ""
+}
+
 /// Removes a saved password unless another saved connection still uses it.
 priv fn drop_password(mut s: app.App, account: str) {
     if account_used(s, account) { return }
+    password_changed(mut s.ctx, account, true)
     s.ctx.outbox.push(app.Effect.DeletePassword { account: account.clone() })
 }
 
@@ -68,12 +88,17 @@ priv fn store(mut s: app.App) {
 
 /// Why saving `p` would replace a connection the user did not ask to change, or
 /// empty. Names are how connections are told apart, whatever their folder.
-priv fn clash(s: app.App, editing: str, p: model.Profile) -> str {
-    if p.name == editing { return "" }
+priv fn clash(s: app.App, mut form: app.ConnForm, p: model.Profile) -> str {
+    if p.name == form.editing { return "" }
     for other in s.profiles {
         if other.name != p.name { continue }
-        // Saving the same connection again, as typed, only updates it.
-        if editing.is_empty() && other.folder == p.folder && other.account() == p.account() { continue }
+        // The same connection, typed again: replacing its other settings is asked first.
+        if form.editing.is_empty() && other.folder == p.folder && other.account() == p.account() {
+            let now = other.mark()
+            if now == p.mark() || now == form.replacing { continue }
+            form.replacing = move now
+            return "Not saved: ${p.name} is saved already, with other settings. Save again to replace it with this, or choose another name"
+        }
         let place = if other.folder.is_empty() { "" } else { " in folder ${other.folder}" }
         return "Not saved: a connection named ${p.name} already exists$place. Choose another name, or edit that one"
     }
@@ -89,7 +114,13 @@ pub fn save_profile(mut s: app.App, i: u64) {
     let p = app.form_profile(s.windows[i].form, port)
     let refusal = app.sslmode_refusal(p.sslmode)
     if refusal.is_empty() { refusal = changed_since(s, mut s.windows[i].form) }
-    if refusal.is_empty() { refusal = clash(s, s.windows[i].form.editing, p) }
+    if refusal.is_empty() { refusal = clash(s, mut s.windows[i].form, p) }
+    let account = p.account()
+    let empty = s.windows[i].form.password.is_empty()
+    // A password that was only loaded here is not written back: it may be an old one.
+    let writes = !empty && (s.windows[i].form.password_typed || s.windows[i].form.kept_for != account || password_dropped(s.ctx, account))
+    let clears = empty && s.windows[i].form.password_typed && s.windows[i].form.kept_for == account
+    if refusal.is_empty() && (writes || clears) { refusal = password_clash(s.ctx, mut s.windows[i].form, account) }
     if !refusal.is_empty() {
         s.windows[i].form.error = refusal.clone()
         s.windows[i].status = move refusal
@@ -108,22 +139,28 @@ pub fn save_profile(mut s: app.App, i: u64) {
         }
     }
     if !found { s.profiles.push(p.duplicate()) }
-    if old == p.account() || account_used(s, old) { old = "" }
+    if old == account || account_used(s, old) { old = "" }
     let said = "Saved"
-    if !s.windows[i].form.password.is_empty() {
-        s.ctx.outbox.push(app.Effect.SavePassword { win: s.windows[i].id, account: p.account(), password: s.windows[i].form.password.clone(), replaces: move old })
-        s.windows[i].form.kept_for = p.account()
-    } else {
-        if !old.is_empty() { drop_password(mut s, old) }
-        // The password was there and has been taken out: so it is in the keychain.
-        if s.windows[i].form.kept_for == p.account() {
-            if account_uses(s, p.account()) > 1 { said = "Saved. The password stays in the keychain: another saved connection uses it" }
-            else {
-                s.ctx.outbox.push(app.Effect.DeletePassword { account: p.account() })
-                s.windows[i].form.kept_for = ""
-            }
+    if writes {
+        if !old.is_empty() { password_changed(mut s.ctx, old, true) }
+        password_changed(mut s.ctx, account)
+        s.ctx.outbox.push(app.Effect.SavePassword { win: s.windows[i].id, account: account.clone(), password: s.windows[i].form.password.clone(), replaces: move old })
+        s.windows[i].form.kept_for = account.clone()
+    } else if !old.is_empty() {
+        drop_password(mut s, old)
+    }
+    // The password was there and has been taken out: so it is in the keychain.
+    if clears {
+        if account_uses(s, account) > 1 { said = "Saved. The password stays in the keychain: another saved connection uses it" }
+        else {
+            password_changed(mut s.ctx, account)
+            s.ctx.outbox.push(app.Effect.DeletePassword { account: account.clone() })
+            s.windows[i].form.kept_for = ""
         }
     }
+    if writes || clears { s.windows[i].form.password_seen = s.ctx.password_at }
+    s.windows[i].form.password_typed = false
+    s.windows[i].form.replacing = ""
     s.windows[i].form.editing = p.name.clone()
     s.windows[i].form.editing_mark = p.mark()
     store(mut s)
@@ -154,6 +191,7 @@ pub fn load_profile(mut s: app.App, i: u64, index: u64, editing: bool) {
         form.editing = s.profiles[index].name.clone()
         form.editing_mark = s.profiles[index].mark()
     }
+    form.password_seen = s.ctx.password_at
     s.windows[i].show_form(move form)
     s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: s.profiles[index].account() })
 }
@@ -173,6 +211,7 @@ pub fn duplicate_profile(mut s: app.App, i: u64, index: u64) {
     let form = app.form_of(p)
     form.editing = name.clone()
     form.editing_mark = p.mark()
+    form.password_seen = s.ctx.password_at
     s.windows[i].show_form(move form)
     s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: p.account() })
 }

@@ -21,7 +21,8 @@ pub fn table_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             app.icon_button(mut v, "more", .Ellipsis, "More actions", theme.SECONDARY, more, .Menu { menu: .More })
             return
         }
-        let filters = t.query.filters.len() + if t.query.raw_where.trim().is_empty() { 0 } else { 1 }
+        let here = t.here().query
+        let filters = here.filters.len() + if here.raw_where.trim().is_empty() { 0 } else { 1 }
         let lit = t.filter_open || filters > 0
         app.labelled(mut v, "filter", .ListFilter, if filters > 0 { "Filter · $filters" } else { "Filter" }, if lit { theme.TEXT } else { theme.SECONDARY }, if t.filter_open { l.lit } else { l.ghost }, .ToggleFilterRow)
         app.labelled(mut v, "insert", .Plus, "Row", if locked { theme.DISABLED } else { theme.SECONDARY }, l.ghost, .InsertRow)
@@ -83,12 +84,13 @@ priv fn filter_row(tab: u64, t: app.TableTab, l: app.Look, mut v: ui.View<app.Ac
 
 /// What the rows on screen are filtered by, each with a way to drop it.
 priv fn chips(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
-    let clause = t.query.raw_where.trim().clone()
-    if t.query.filters.is_empty() && clause.is_empty() { return }
+    let here = t.here().query
+    let clause = here.raw_where.trim().clone()
+    if here.filters.is_empty() && clause.is_empty() { return }
     let chip = v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), corners: .Capsule, border_w: 1.0, bg: .Some(theme.rgb(theme.ACCENT_SURFACE)), hover_bg: .Some(theme.rgb(theme.SELECTION)), border: .Some(theme.rgb(theme.ACCENT_PRESSED)), pressed_border: .Some(theme.rgb(theme.ACCENT_TEXT)) })
     v.row("chips", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center, style: l.side, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-        for n in 0..t.query.filters.len() {
-            let f = t.query.filters[n]
+        for n in 0..here.filters.len() {
+            let f = here.filters[n]
             chip_button(mut v, "chip$n", "${f.column} ${f.op.label()} ${grid.display_text(f.value, 40)}", chip, l, .RemoveFilter { index: n })
         }
         if !clause.is_empty() { chip_button(mut v, "where_chip", "WHERE ${grid.display_text(clause, 60)}", chip, l, .ClearWhere) }
@@ -124,7 +126,7 @@ priv fn note(tab: app.Tab, l: app.Look, mut v: ui.View<app.Act>) {
     if hidden > 0 { parts.push(if hidden == 1 { "1 column hidden" } else { "$hidden columns hidden" }) }
     // An empty page says why, and offers the way on.
     let empty = !t.loading && !t.show_structure && t.meta.is_some() && t.data.rows.is_empty()
-    let filtered = !t.query.filters.is_empty() || !t.query.raw_where.trim().is_empty()
+    let filtered = t.filtered()
     if empty { parts.push(if filtered { "No row matches the filters" } else { "This table is empty" }) }
     if parts.is_empty() { return }
     let locked = t.data.read_only is .Some(_)

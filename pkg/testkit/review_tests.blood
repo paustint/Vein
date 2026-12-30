@@ -826,7 +826,7 @@ test "[WIN-01] R26 closing a tab left of the active one keeps the same tab in fr
         let first = t.s.app.windows[0].tabs[0].id
         t.click(rv_tab(t, "tab$first").child("close").child("x"))
         assert t.active_tab() == kept
-        rv_act(mut t, .ScratchDeleted { file: "b.sql" })
+        rv_act(mut t, .ScratchDeleted { file: "b.sql", text: .None })
         t.pump()
         assert t.active_tab() == kept
     }

@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 488 tests, trace ok)
+## Works (`scripts/check.sh`: 502 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -14,7 +14,8 @@ oid and maintenance are the latest (`pkg/app/context.blood`, tests in `testkit/c
 Later review rounds are in the same file and in `reviews/`; the second Codex review's 14 findings are fixed (tests V1..V15), and so are the three of the fourth
 (`reviews/2026-12-29-codex-fourth.md`)
 and the five of the fifth (`reviews/2026-12-29-codex-fifth.md`, tests in `testkit/review8_tests.blood`)
-and the three of the sixth (`reviews/2026-12-29-codex-sixth.md`, tests in `testkit/review9_tests.blood`). The 14 of the bug hunt are fixed too, with most of its security recheck (`reviews/2026-12-30-codex-bug-hunt.md`, Outcome at its end; tests in `testkit/review10_tests.blood`).
+and the three of the sixth (`reviews/2026-12-29-codex-sixth.md`, tests in `testkit/review9_tests.blood`). The 14 of the bug hunt are fixed too, with most of its security recheck (`reviews/2026-12-30-codex-bug-hunt.md`, Outcome at its end; tests in `testkit/review10_tests.blood`),
+and so are the ten of the review of those fixes (`reviews/2026-12-30-codex-fix-review.md`, tests in `testkit/review11_tests.blood`).
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 

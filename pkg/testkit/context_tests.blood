@@ -338,8 +338,6 @@ test "[CAT-10] a definition opens in a query tab, to be changed and run again" {
         t.right_click(cx_routine(t, "f(a text)"))
         t.click(testkit.context("definition"))
         assert cx_text(t).contains("CREATE OR REPLACE FUNCTION shop.f(a text)") && cx_text(t).contains("|| '!'")
-        // The harness leaves out the focus that comes with an answer from the database.
-        t.click(app.editor_focus_id(t.active_tab()))
         t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
         t.type_text(cx_text(t).replace("'!'", "'?'"))
         t.key(.Enter, ui.Mods { cmd: true, shift: true })

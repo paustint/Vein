@@ -123,6 +123,8 @@ pub fn accept_folder(mut x: app.Ctx, mut w: app.Win) {
 pub fn folder_renamed(mut s: app.App, from: str, to: str) {
     let prefix = "$from/"
     for k in 0..s.windows.len() {
+        let asked = if s.windows[k].dialog is .DeleteFile { file, .. } { file.clone() } else { "" }
+        if asked.starts_with(prefix) { app.withdraw_delete(mut s, asked, "its folder is called $to now") }
         for t in 0..s.windows[k].tabs.len() {
             let file = s.windows[k].tabs[t].query.file.clone()
             if file.starts_with(prefix) {
@@ -148,7 +150,17 @@ pub fn folder_deleted(mut s: app.App, name: str) {
     s.ctx.outbox.push(app.Effect.ListScratch)
 }
 
+/// Takes back the open questions about deleting `file`, whose name means something else now.
+pub fn withdraw_delete(mut s: app.App, file: str, why: str) {
+    for k in 0..s.windows.len() {
+        if !(s.windows[k].dialog is .DeleteFile { file: asked, .. } && asked == file) { continue }
+        s.windows[k].dialog = .Closed
+        s.windows[k].status = "Not deleted: $file was being asked about, and $why"
+    }
+}
+
 pub fn renamed(mut s: app.App, from: str, to: str) {
+    app.withdraw_delete(mut s, from, "it is called $to now")
     for n in 0..s.ctx.scratch_files.len() {
         if s.ctx.scratch_files[n] == from { s.ctx.scratch_files[n] = to.clone() }
     }
@@ -170,8 +182,10 @@ pub fn holds_unsaved(s: app.App, file: str) -> bool {
 
 priv fn QueryTab.only_here(q: app.QueryTab) -> bool { q.unsaved || q.conflicted }
 
-/// Closes what showed the file. Text that never reached it stays, in a tab of no file.
-pub fn deleted(mut s: app.App, file: str) {
+/// Closes what showed the file, which held `text`. Anything else stays, in a tab of no file.
+pub fn deleted(mut s: app.App, file: str, text: Option<str>) {
+    app.withdraw_delete(mut s, file, "it was deleted meanwhile")
+    let held = match text { .Some(t) => editor.State.new(t).text(), .None => "" }
     for k in 0..s.windows.len() {
         let t: u64 = 0
         while t < s.windows[k].tabs.len() {
@@ -180,7 +194,7 @@ pub fn deleted(mut s: app.App, file: str) {
             } else if s.windows[k].tabs[t].query.saving > 0 {
                 // Typed after the delete was sent: that save makes the file again, or says why not.
                 t += 1
-            } else if s.windows[k].tabs[t].query.only_here() {
+            } else if s.windows[k].tabs[t].query.only_here() || text.is_some() && s.windows[k].tabs[t].query.editor.text() != held {
                 s.windows[k].tabs[t].query.file = ""
                 s.windows[k].tabs[t].query.folder = ""
                 s.windows[k].tabs[t].title = "New query"

@@ -23,11 +23,12 @@ pub fn status_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
 }
 
 priv fn paging(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
-    let from = t.query.page * t.query.page_size
+    let here = t.here().query
+    let from = here.page * here.page_size
     // The last page knows how many there are.
     let of = if t.has_more { "" } else { " of ${app.grouped(from + t.base.len())}" }
     let range = if t.loading { "Loading…" } else if t.base.is_empty() { "No rows" } else { "Rows ${app.grouped(from + 1)}–${app.grouped(from + t.base.len())}$of" }
-    app.icon_button(mut v, "prev", .ChevronLeft, "Previous page", if t.query.page > 0 { theme.TEXT } else { theme.HEADER_RULE }, l.ghost, .PrevPage, 24.0, 15.0)
+    app.icon_button(mut v, "prev", .ChevronLeft, "Previous page", if here.page > 0 { theme.TEXT } else { theme.HEADER_RULE }, l.ghost, .PrevPage, 24.0, 15.0)
     v.text("range", range, l.soft)
     app.icon_button(mut v, "next", .ChevronRight, "Next page", if t.has_more { theme.TEXT } else { theme.HEADER_RULE }, l.ghost, .NextPage, 24.0, 15.0)
     if t.count.is_empty() { v.button_box("count", if t.count_job != 0 { "Counting…" } else { "Count" }, .Hug, .Fixed(22.0), l.dim, .CountRows) }

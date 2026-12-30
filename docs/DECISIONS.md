@@ -67,3 +67,7 @@
 | 63 | 2026-12-30 | A dialog opened from an object's menu runs at its first press, except on production; the palette's DDL dialogs, with names typed in, keep asking twice | It names one object and shows the statement, so it is the question already | |
 | 64 | 2026-12-30 | "New" and "Open definition" give an unsaved query tab, not a form | SQL is the full form; a file is made only once something is typed | A table designer is asked for |
 | 65 | 2026-12-30 | VACUUM and the CONCURRENTLY forms never open or join a transaction, in manual commit too; with one open they are refused before sending | The server would refuse them and the open transaction would be lost | |
+| 66 | 2026-12-30 | A form writes a password only when it was typed (or its account changed), and each account's last change in this run is numbered. A newer one is asked about once; the number is all that is kept | The mark of a connection leaves passwords out, so an old one was written back unseen | |
+| 67 | 2026-12-30 | Chips, Count, Export and paging are about the query the rows on screen answer, not the one being waited for (extends 55) | A failed filter left its count beside other rows | |
+| 68 | 2026-12-30 | A question about deleting a query file is about one file (device, inode, size, time), and is taken back when its name goes to another | A name can mean another file by the time it is answered | |
+| 69 | 2026-12-30 | A form not opened from a saved connection asks before it replaces one of the same name, for the same account too | It replaced newer settings after a restore | |

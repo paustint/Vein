@@ -209,7 +209,7 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
                     else { msgs.push(app.Msg { win, act: .Editor { tab, msg: editor.Msg { act: .Paste { text: move pasted } } } }) }
                 }
                 .SavePassword { win, account, password, replaces } => {
-                    if !save_password(account, password, replaces) { msgs.push(app.Msg { win, act: .Status { text: app.PASSWORD_REFUSED } }) }
+                    if !save_password(account, password, replaces) { msgs.push(app.Msg { win, act: .PasswordRefused { account: account.clone() } }) }
                 }
                 .LoadPassword { win, account } => {
                     msgs.push(loaded(win, account))

@@ -350,10 +350,22 @@ priv fn rename_scratch(h: host.Host, win: u64, from: str, to: str, mut out: Vec<
     else { out.push(app.Msg { win, act: .Status { text: "Could not rename $from to $to" } }) }
 }
 
-priv fn delete_scratch(h: host.Host, win: u64, file: str, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+/// Tells one file, as it was last written, from every other that ever had its name.
+priv fn stamp_of(path: str) -> str needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    match found { .Some(st) => "${st.dev}:${st.inode_hi}:${st.inode}:${st.len}:${st.modified.ns}", .None => "none" }
+}
+
+priv fn delete_scratch(h: host.Host, win: u64, file: str, stamp: str, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
     if !app.safe_parts(file) { return }
-    let r = try std.sys.Fs.remove("${h.scratch_dir}/$file")
-    if r is .Ok(_) { out.push(app.Msg { win, act: .ScratchDeleted { file: file.clone() } }) }
+    let path = "${h.scratch_dir}/$file"
+    if stamp_of(path) != stamp {
+        out.push(app.Msg { win, act: .Status { text: "Not deleted: $file was changed or replaced after you were asked. Delete it again if you still want to" } })
+        return
+    }
+    let text = read(path)
+    let r = try std.sys.Fs.remove(path)
+    if r is .Ok(_) { out.push(app.Msg { win, act: .ScratchDeleted { file: file.clone(), text: move text } }) }
     else { out.push(app.Msg { win, act: .Status { text: "Could not delete $file" } }) }
 }
 
@@ -456,7 +468,10 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
         .SaveScratch { win, tab, file, base, text, fresh } => save_scratch(mut h, win, tab, file, base, text, fresh, mut out)
         .CheckScratch { win, tab, file, text } => check_scratch(h, win, tab, file, text, mut out)
         .RenameScratch { win, from, to } => rename_scratch(h, win, from, to, mut out)
-        .DeleteScratch { win, file } => delete_scratch(h, win, file, mut out)
+        .SeeScratch { win, file } => {
+            if app.safe_parts(file) { out.push(app.Msg { win, act: .ScratchSeen { file: file.clone(), stamp: stamp_of("${h.scratch_dir}/$file") } }) }
+        }
+        .DeleteScratch { win, file, stamp } => delete_scratch(h, win, file, stamp, mut out)
         .ListScratch => list_scratch(h, mut out)
         .OpenTunnel { win, tunnel, ssh, host: target, port } => {
             let problem = open_tunnel(mut h, win, tunnel, ssh, target, port)
@@ -523,7 +538,7 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
                 .None => out.push(app.Msg { win, act: .ImportFailed { run, reason: "Could not read $path as UTF-8 text" } })
             }
         }
-        .WriteExport { win, tab, path, text, replace, note } => {
+        .WriteExport { win, tab, path, text, format, replace, note } => {
             // A link stays, and what it leads to is written.
             let target = follow(expand(h, path))
             if not_a_file(target) {
@@ -531,7 +546,7 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
                 return
             }
             if !replace && exists(target) {
-                out.push(app.Msg { win, act: .ExportExists { tab, path: path.clone() } })
+                out.push(app.Msg { win, act: .ExportExists { tab, path: path.clone(), format } })
                 return
             }
             let done = write(target, text, host.PRIVATE)

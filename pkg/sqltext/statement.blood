@@ -294,18 +294,19 @@ priv fn words_of(sql: str, tokens: Vec<Token>) -> Vec<Vec<Word>> {
     let out: Vec<Vec<Word>> = []
     let current: Vec<Word> = []
     let parens: u64 = 0
-    let blocks: u64 = 0
+    let body = false
     for t in tokens {
         if t.kind is .Comment { continue }
         let text = word_text(sql, t)
         if text == ")" && parens > 0 { parens -= 1 }
-        if blocks > 0 {
-            if (t.kind is .Keyword) && text == "case" { blocks += 1 }
-            if (t.kind is .Keyword) && text == "end" { blocks -= 1 }
+        // Every statement of a body ends in `;`, so only the END after one, or after ATOMIC,
+        // closes it. Any other END is a CASE's, a label or part of a name.
+        if body {
+            if text == "end" && (word_is(current, current.len() - 1, ";") || word_is(current, current.len() - 1, "atomic")) { body = false }
         } else if text == "atomic" && parens == 0 && defines_routine(current) && opens_body(current) {
-            blocks = 1
+            body = true
         }
-        let ends = text == ";" && parens == 0 && blocks == 0
+        let ends = text == ";" && parens == 0 && !body
         let opens = text == "("
         // A lone `;` is an empty statement.
         if !(ends && current.is_empty()) {

@@ -165,7 +165,7 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
     t.data.row_marks = move row_marks
     t.data.unset = move unset
     // Another page may be on its way: the marks are about the rows that are here.
-    let here = model.copy_query(match t.shown { .Some(a) => a.query, .None => t.query })
+    let here = t.here().query
     t.data.row_offset = here.page * here.page_size
     t.data.sort = []
     for s in here.sort {
@@ -190,6 +190,23 @@ pub fn TableTab.guarded(t: app.TableTab) -> bool {
     !t.restored_where.is_empty() && t.query.raw_where == t.restored_where
 }
 
+pub fn Asked.guarded(a: app.Asked) -> bool { !a.guard.is_empty() && a.query.raw_where == a.guard }
+
+/// What the rows on screen answer, or are going to when there are none yet. `query` may
+/// already be about rows that never come: what is said of these, or done with them, asks this.
+pub fn TableTab.here(t: app.TableTab) -> app.Asked {
+    match t.shown {
+        .Some(a) => app.Asked { query: model.copy_query(a.query), guard: a.guard.clone() }
+        .None => app.Asked { query: model.copy_query(t.query), guard: t.restored_where.clone() }
+    }
+}
+
+/// Whether the rows on screen are only some of the table's.
+pub fn TableTab.filtered(t: app.TableTab) -> bool {
+    let q = t.here().query
+    !q.filters.is_empty() || !q.raw_where.trim().is_empty()
+}
+
 /// The page asked for is not coming: goes back to what the rows on screen are. What was
 /// asked is kept for `RetryPage`, and a filter just added as a draft.
 pub fn TableTab.fall_back(mut t: app.TableTab) {
@@ -210,13 +227,14 @@ pub fn TableTab.fall_back(mut t: app.TableTab) {
 
 /// Asks again for what failed.
 pub fn retry_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
-    if w.tabs[i].table.loading { return }
-    if std.mem.replace(mut w.tabs[i].table.failed, .None) is .Some(asked) {
-        w.tabs[i].table.query = model.copy_query(asked.query)
-        w.tabs[i].table.restored_where = asked.guard.clone()
-    }
+    if w.tabs[i].table.loading || !(w.conn is .Connected) || w.apply.is_some() { return }
+    let .Some(asked) = w.tabs[i].table.failed else { return }
+    w.tabs[i].table.query = model.copy_query(asked.query)
+    w.tabs[i].table.restored_where = asked.guard.clone()
     w.tabs[i].table.forget_count()
-    app.load_page(mut x, mut w, i)
+    // It may have been the columns or the key that could not be read: those come first, and
+    // the page after them.
+    if w.tabs[i].table.meta is .None { app.load_table(mut x, mut w, i) } else { app.load_page(mut x, mut w, i) }
 }
 
 /// The rows may be others by now, so their number is not known, whoever is counting them.
@@ -276,6 +294,9 @@ pub fn page_arrived(mut t: app.TableTab, result: dbcore.ResultSet) {
     }
     t.error = ""
     t.failed = .None
+    // A count asked for while these were on their way was about the rows before them.
+    let before = t.here().query
+    if before.raw_where != t.query.raw_where || !same_filters(before.filters, t.query.filters) { t.forget_count() }
     t.shown = .Some(app.Asked { query: model.copy_query(t.query), guard: t.restored_where.clone() })
     if t.notice == app.ROLLED_BACK { t.notice = "" }
     // The statement fetched `xmin` whenever the table itself allows editing.
@@ -710,12 +731,10 @@ priv fn TableTab.meta_keys(t: app.TableTab) -> Option<model.TableMeta> {
 
 /// Every row matching the filters, for export to a file (IO-03).
 pub fn export_sql(t: app.TableTab) -> model.Sql {
-    let q = model.Query {
-        filters: [model.Filter { column: f.column.clone(), op: f.op, value: f.value.clone() } for f in t.query.filters]
-        raw_where: t.query.raw_where.clone()
-        sort: [model.Sort { column: s.column.clone(), descending: s.descending } for s in t.query.sort]
-        page_size: 0
-    }
+    let q = t.here().query
+    q.page = 0
+    q.page_size = 0
+    q.after = []
     // No key columns means no xmin column in the output.
     model.page_sql(t.rel, model.TableMeta {}, q)
 }

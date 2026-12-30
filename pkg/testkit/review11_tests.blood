@@ -1,0 +1,485 @@
+/// Regressions for docs/reviews/2026-12-30-codex-fix-review.md.
+namespace testkit
+
+priv fn rb_save(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } { t.click(t.form("actions").child("save")) }
+
+/// Waits, with statements left running, until the page says `text`.
+priv fn rb_until(mut t: testkit.Harness, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for _ in 0..500 {
+        if t.shows(text) { return }
+        std.time.sleep(std.time.millis(10))
+        t.pump()
+    }
+    let _ = dbg(t.screen())
+    assert false
+}
+
+/// A window whose form shows the saved connection `name`.
+priv fn rb_edit(mut t: testkit.Harness, win: u64, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    ra_window(mut t, win)
+    t.run_command("edit connection $name")
+}
+
+test "[SQL-05] a label case or end does not take the next statement into a routine's body" {
+    provide { pq.Libpq, std.sys.Host } {
+        ra_seed("dbx_rb_label")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rb_label")
+        t.cmd('t')
+        let bodies: Vec<str> = ["select n as case", "select case when n > 0 then 1 else 2 end as end; select n case", "select n as end; select case n when 1 then 1 end"]
+        for body in bodies {
+            t.cmd('a')
+            t.type_text("create or replace function shop.f(n int) returns int language sql begin atomic $body; end;\nupdate shop.item set name = 'gone' where id = 1;")
+            t.key(.Up, ui.Mods { cmd: true })
+            t.key(.Enter, ui.Mods { cmd: true })
+            assert t.shows("CREATE FUNCTION in") && r4_value("dbx_rb_label", "select shop.f(1)::text || name from shop.item where id = 1") == "1item-1"
+            testkit.exec("dbx_rb_label", "drop function shop.f(int)")
+        }
+        t.key(.Down, ui.Mods { cmd: true })
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert r4_value("dbx_rb_label", "select name from shop.item where id = 1") == "gone"
+        r4_drop("dbx_rb_label")
+    }
+}
+
+test "[SQL-02] a question about deleting a file is not answered for another of its name" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        ra_seed("dbx_rb_file")
+        t.connect("dbx_rb_file")
+        t.cmd('t')
+        t.type_text("select 'first'")
+        let file = t.s.app.windows[0].tabs[0].query.file.clone()
+        t.cmd('n')
+        ra_window(mut t, 2)
+        t.connect("dbx_rb_file")
+        ra_window(mut t, 1)
+        t.run_command("delete this scratch file")
+        assert t.shows("Delete $file?")
+        // The name goes to another file while the question is open.
+        ra_window(mut t, 2)
+        t.run_command("rename scratch file $file")
+        t.fill(app.name_field_id(), "keep")
+        t.key(.Enter)
+        assert r4_read("$root/scratch/keep.sql") == "select 'first'"
+        ra_window(mut t, 1)
+        assert !t.shows("Delete $file?") && t.shows("Not deleted: $file was being asked about, and it is called keep.sql now")
+        ra_window(mut t, 2)
+        t.cmd('t')
+        t.type_text("select 'second'")
+        assert r4_read("$root/scratch/$file") == "select 'second'"
+        // One that is written while it is asked about is not the one that was asked about.
+        ra_window(mut t, 1)
+        t.run_command("delete scratch file $file")
+        ra_window(mut t, 2)
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.key(.Down, ui.Mods { cmd: true })
+        t.type_text(" as more")
+        assert r4_read("$root/scratch/$file") == "select 'second' as more"
+        ra_window(mut t, 1)
+        t.click(ra_button("confirm"))
+        assert t.shows("Not deleted: $file was changed or replaced") && r4_read("$root/scratch/$file") == "select 'second' as more"
+        assert t.s.app.windows[1].tabs.len() == 1
+        // Another program's text goes with its file; what a tab still shows of before stays.
+        std.sys.write_text("$root/scratch/$file", "select 'theirs'")?
+        t.run_command("delete scratch file $file")
+        t.click(ra_button("confirm"))
+        assert r4_read("$root/scratch/$file") == "<missing>"
+        ra_window(mut t, 2)
+        assert t.shows("select 'second' as more") && t.shows("$file was deleted")
+        r4_drop("dbx_rb_file")
+    }
+}
+
+test "[CONN-01] a restored form does not replace a connection changed since" {
+    provide { pq.Libpq, std.sys.Host } {
+        ra_seed("dbx_rb_form")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            t.fill(t.form("name"), "alpha")
+            t.connect("dbx_rb_form")
+            t.run_command("disconnect")
+            rb_save(mut t)
+            t.click(t.form("actions").child("connect"))
+            t.click_schema("shop")
+            t.click_table("item")
+            let keys = std.mem.replace(mut t.keychain, [])
+            t.cmd('q')
+            let again = testkit.restart(root, move keys)
+            defer again.close()
+            assert ra_table(again).base.len() == 5
+            again.cmd('n')
+            rb_edit(mut again, 2, "alpha")
+            again.choose("env", "prod")
+            rb_save(mut again)
+            assert again.s.app.profiles[0].env == "prod"
+            ra_window(mut again, 1)
+            again.run_command("disconnect")
+            r4_act(mut again, .EditConnection { open: true })
+            again.paint()
+            again.fill(again.form("folder"), "mine")
+            rb_save(mut again)
+            assert again.shows("Not saved: alpha was changed in another window") && again.s.app.profiles[0].env == "prod"
+            rb_save(mut again)
+            assert again.s.app.profiles.len() == 1 && again.s.app.profiles[0].folder == "mine" && again.s.app.profiles[0].env == "dev"
+        }
+        r4_drop("dbx_rb_form")
+    }
+}
+
+test "[CONN-01] typing a saved connection again asks before it replaces its settings" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(t.form("name"), "alpha")
+        t.choose("env", "prod")
+        rb_save(mut t)
+        t.run_command("new connection form")
+        t.fill(t.form("name"), "alpha")
+        rb_save(mut t)
+        assert t.shows("Not saved: alpha is saved already") && t.s.app.profiles[0].env == "prod"
+        // Another name after that is another connection, and leaves the first alone.
+        t.fill(t.form("name"), "beta")
+        rb_save(mut t)
+        assert t.s.app.profiles.len() == 2 && t.s.app.profiles[0].env == "prod"
+        t.run_command("new connection form")
+        t.fill(t.form("name"), "alpha")
+        rb_save(mut t)
+        rb_save(mut t)
+        assert t.s.app.profiles.len() == 2 && t.s.app.profiles[0].env == "dev"
+    }
+}
+
+test "[CONN-03] saving other settings does not put an old password back" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(t.form("name"), "alpha")
+        t.fill(t.form("password"), "old one")
+        rb_save(mut t)
+        let account = t.s.app.profiles[0].account()
+        t.cmd('n')
+        rb_edit(mut t, 2, "alpha")
+        rb_edit(mut t, 1, "alpha")
+        t.fill(t.form("password"), "new one")
+        rb_save(mut t)
+        assert t.keychain.get_cloned(account) == .Some("new one")
+        ra_window(mut t, 2)
+        assert t.s.app.windows[1].form.password == "old one"
+        t.choose("env", "prod")
+        rb_save(mut t)
+        assert t.s.app.profiles[0].env == "prod" && t.keychain.get_cloned(account) == .Some("new one")
+        // One typed over it is a question, once.
+        t.fill(t.form("password"), "third")
+        rb_save(mut t)
+        assert t.shows("was changed in another window since") && t.keychain.get_cloned(account) == .Some("new one")
+        rb_save(mut t)
+        assert t.keychain.get_cloned(account) == .Some("third")
+        // Nor does it bring back one that was taken out.
+        rb_edit(mut t, 1, "alpha")
+        rb_edit(mut t, 2, "alpha")
+        t.fill(t.form("password"), "")
+        rb_save(mut t)
+        assert t.keychain.is_empty()
+        ra_window(mut t, 1)
+        t.choose("env", "staging")
+        rb_save(mut t)
+        assert t.s.app.windows[0].form.password == "third"
+        assert t.s.app.profiles[0].env == "staging" && t.keychain.is_empty()
+    }
+}
+
+test "[CONN-03] a password goes with its connection, and is kept when the keychain refuses it once" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(t.form("name"), "alpha")
+        t.fill(t.form("password"), "secret")
+        t.keychain_denied = true
+        rb_save(mut t)
+        assert t.shows(app.PASSWORD_REFUSED) && t.keychain.is_empty()
+        t.keychain_denied = false
+        rb_save(mut t)
+        assert t.keychain.len() == 1
+        // Loaded, not typed: it moves with the account all the same.
+        t.run_command("edit connection alpha")
+        t.fill(t.form("dbname"), "elsewhere")
+        rb_save(mut t)
+        assert t.keychain.len() == 1 && t.keychain.get_cloned(t.s.app.profiles[0].account()) == .Some("secret")
+        // A connection deleted in one window and kept by the other keeps its password.
+        t.cmd('n')
+        rb_edit(mut t, 2, "alpha")
+        ra_window(mut t, 1)
+        t.run_command("delete connection alpha")
+        t.click(ra_button("confirm"))
+        assert t.keychain.is_empty()
+        ra_window(mut t, 2)
+        rb_save(mut t)
+        assert t.shows("renamed or deleted in another window")
+        rb_save(mut t)
+        assert t.s.app.profiles.len() == 1 && t.keychain.get_cloned(t.s.app.profiles[0].account()) == .Some("secret")
+    }
+}
+
+test "[CONN-03] a URL without a password does not take the saved one away" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(t.form("name"), "alpha")
+        t.fill(t.form("password"), "secret")
+        rb_save(mut t)
+        let account = t.s.app.profiles[0].account()
+        t.run_command("copy url of alpha")
+        let url = t.clipboard.clone()
+        assert url.starts_with("postgresql://") && !url.contains("secret")
+        t.run_command("edit connection alpha")
+        t.fill(t.form("url"), url)
+        t.run_command("fill form from url")
+        assert t.s.app.windows[0].form.password == "secret"
+        rb_save(mut t)
+        assert t.keychain.get_cloned(account) == .Some("secret")
+        // Another server's password is not known, and this one's is not sent to it.
+        t.fill(t.form("url"), "postgres://someone@other.test/theirs")
+        t.run_command("fill form from url")
+        assert t.s.app.windows[0].form.password.is_empty()
+        // Taking it out by hand is another matter.
+        t.run_command("new connection form")
+        t.run_command("edit connection")
+        t.fill(t.form("password"), "")
+        rb_save(mut t)
+        assert t.keychain.is_empty()
+    }
+}
+
+test "[DATA-05] a WHERE from the history stays read-only when another window adds to the history" {
+    provide { pq.Libpq, std.sys.Host } {
+        ra_seed("dbx_rb_history", "create table shop.calls(at int); create function shop.noted(n int) returns boolean language plpgsql as $$$$ begin insert into shop.calls values (n); return true; end $$$$")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ra_open(mut t, "dbx_rb_history", "item")
+        t.where_sql("price > 1")
+        t.where_sql("shop.noted(id)")
+        let before = r4_value("dbx_rb_history", "select count(*)::text from shop.calls")
+        t.run_command("clear filters")
+        t.cmd('n')
+        ra_window(mut t, 2)
+        ra_open(mut t, "dbx_rb_history", "item")
+        ra_window(mut t, 1)
+        t.cmd('e')
+        t.key(.Up)
+        assert ra_table(t).where_draft == "shop.noted(id)"
+        ra_window(mut t, 2)
+        t.where_sql("price > 2")
+        ra_window(mut t, 1)
+        // The arrows go on from where that text is now, not from where it was.
+        t.click(t.where_field())
+        t.key(.Up)
+        assert ra_table(t).where_draft == "price > 1"
+        t.key(.Down)
+        assert ra_table(t).where_draft == "shop.noted(id)"
+        t.key(.Enter)
+        assert t.shows("read-only transaction") && r4_value("dbx_rb_history", "select count(*)::text from shop.calls") == before
+        // Pressing Filter on it again is an answer to that.
+        t.click(t.where_field())
+        t.key(.Up)
+        ra_window(mut t, 2)
+        t.where_sql("price > 3")
+        ra_window(mut t, 1)
+        t.click(t.where_field())
+        t.key(.Enter)
+        assert r4_value("dbx_rb_history", "select count(*)::text from shop.calls") == before
+        t.key(.Enter)
+        assert r4_value("dbx_rb_history", "select count(*)::text from shop.calls") != before
+        r4_drop("dbx_rb_history")
+    }
+}
+
+test "[DATA-03] a count and an export are of the rows on screen while others are waited for" {
+    provide { pq.Libpq, std.sys.Host } {
+        ra_seed("dbx_rb_wait")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        ra_open(mut t, "dbx_rb_wait", "item")
+        r4_sql(mut t, "set lock_timeout = '1500ms'")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rb_wait"))
+        defer other.close()
+        let _ = other.run("begin; lock table shop.item")
+        t.pick_filter_column("price")
+        t.open_filter()
+        t.fill(t.filter_value(), "2")
+        t.hold = true
+        t.key(.Enter)
+        assert ra_table(t).loading && ra_table(t).base.len() == 5
+        // The chips say what the rows are, not what they may become.
+        assert t.w.rect_of(testkit.in_body("chips")).is_none()
+        t.click(testkit.status("count"))
+        t.export()
+        t.fill(testkit.sheet().child("path"), "$root/all.csv")
+        t.key(.Enter)
+        rb_until(mut t, "lock timeout")
+        let _ = other.run("rollback")
+        t.hold = false
+        t.pump()
+        assert t.shows("5 rows in total") && ra_table(t).base.len() == 5
+        assert std.text.split(r4_read("$root/all.csv").trim().clone(), "\n").len() == 6
+        // When they do come, a count of the ones before says nothing of them.
+        let _ = other.run("begin; lock table shop.item")
+        t.hold = true
+        t.click(app.body_id().child("note").child("retry"))
+        assert ra_table(t).loading
+        t.click(testkit.status("count"))
+        let _ = other.run("rollback")
+        t.hold = false
+        t.pump()
+        assert ra_table(t).base.len() == 1 && !t.shows("in total") && !t.shows("rows found") && t.w.rect_of(testkit.in_body("chips")).is_some()
+        t.click(testkit.status("count"))
+        assert t.shows("1 row found")
+        // The chip that is dropped is the one that was pressed.
+        t.click(testkit.in_body("chips").child("chip0"))
+        assert ra_table(t).base.len() == 5
+        r4_drop("dbx_rb_wait")
+    }
+}
+
+test "[IO-03] Enter replaces a file with the format that was asked for" {
+    provide { pq.Libpq, std.sys.Host } {
+        ra_seed("dbx_rb_exact", "create table shop.doc(id int primary key, body jsonb); insert into shop.doc values (1, 'null'), (2, null)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        for name in ["doc.json", "rows.json", "second.json"] { std.sys.write_text("$root/$name", "old")? }
+        let t = testkit.start(root)
+        defer t.close()
+        ra_open(mut t, "dbx_rb_exact", "doc")
+        t.export()
+        t.fill(testkit.sheet().child("path"), "$root/doc.json")
+        t.click(ra_button("exact"))
+        assert t.shows("The file exists") && t.shows("Enter writes Exact JSON") && r4_read("$root/doc.json") == "old"
+        // Another file of the kind is asked about too, and gets the same.
+        t.fill(testkit.sheet().child("path"), "$root/second.json")
+        t.key(.Enter)
+        assert t.shows("Enter writes Exact JSON")
+        t.key(.Enter)
+        assert t.shows("Exported") && r4_read("$root/second.json").contains("\"null\"")
+        // A result that is all here is written by another road.
+        t.cmd('t')
+        t.type_text("select id, body from shop.doc order by id")
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.export()
+        t.fill(testkit.sheet().child("path"), "$root/rows.json")
+        t.click(ra_button("sql"))
+        assert t.shows("Enter writes SQL") && r4_read("$root/rows.json") == "old"
+        t.key(.Enter)
+        assert t.shows("Exported") && r4_read("$root/rows.json").contains("INSERT INTO")
+        r4_drop("dbx_rb_exact")
+    }
+}
+
+test "[DATA-02] a table whose columns could not be read is read again when asked" {
+    provide { pq.Libpq, std.sys.Host } {
+        ra_seed("dbx_rb_meta")
+        testkit.exec("postgres", "alter database dbx_rb_meta set lock_timeout = '100ms'")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rb_meta")
+        t.click_schema("shop")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rb_meta"))
+        defer other.close()
+        let _ = other.run("begin; lock table pg_catalog.pg_attrdef")
+        t.click_table("item")
+        let retry = app.body_id().child("note").child("retry")
+        assert t.shows("lock timeout") && t.w.rect_of(retry).is_some()
+        // Still locked: it was asked for, and can be again.
+        let asked = t.s.app.log.len()
+        t.click(retry)
+        assert t.shows("lock timeout") && t.w.rect_of(retry).is_some() && t.s.app.log.len() > asked
+        let _ = other.run("rollback")
+        t.click(retry)
+        assert !t.shows("lock timeout") && ra_table(t).base.len() == 5 && t.shows("item-1")
+        r4_drop("dbx_rb_meta")
+    }
+}
+
+test "[DATA-07] text that arrives by itself has the keyboard, in the window that asked" {
+    provide { pq.Libpq, std.sys.Host } {
+        let lines = ""
+        for n in 0..200 { lines.push("-- line $n\n") }
+        ra_seed("dbx_rb_viewer", "create function shop.long() returns int language sql as $$$$ $lines select 1 $$$$")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rb_viewer")
+        t.cmd('n')
+        ra_window(mut t, 2)
+        t.connect("dbx_rb_viewer")
+        t.click_schema("shop")
+        let oid = ""
+        for s in t.s.app.windows[1].sidebar.schemas { if s.name == "shop" { oid = s.oid.clone() } }
+        t.click(testkit.side("g$oid-Functions"))
+        let row = testkit.side("none")
+        for g in t.s.app.windows[1].sidebar.objects { for o in g.items { if o.name.starts_with("long") { row = testkit.side("o${g.kind}-${o.oid}") } } }
+        t.click(row)
+        assert t.s.app.windows[1].dialog is .Value { .. } && t.s.app.windows[0].dialog is .Closed
+        t.key(.PageDown)
+        assert t.shows("from line")
+        t.key(.Escape)
+        r4_drop("dbx_rb_viewer")
+    }
+}
+
+test "[IO-05] what a dump or restore says has the keyboard once it is there" {
+    provide { pq.Libpq, std.sys.Host } {
+        ra_seed("dbx_rb_tool")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let script = "do $$$$ begin for n in 0..199 loop raise notice 'said %', n; end loop; end $$$$;\n"
+        std.sys.write_text("$root/talk.sql", script)?
+        std.sys.write_text("$root/out.sql", "old")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_rb_tool")
+        t.run_command("restore a dump")
+        t.fill(testkit.sheet().child("path"), "$root/talk.sql")
+        t.click(ra_button("run"))
+        assert t.shows("said 0") && !t.shows("said 199")
+        t.key(.End)
+        assert t.shows("said 199")
+        t.key(.Escape)
+        // A question leaves it where it can be answered.
+        t.run_command("dump with pg_dump")
+        t.fill(testkit.sheet().child("path"), "$root/out.sql")
+        t.click(ra_button("run"))
+        assert t.shows("exists. Press Run again") && t.w.focused() != testkit.sheet().child("text")
+        t.click(ra_button("run"))
+        assert t.shows("Finished") && r4_read("$root/out.sql") != "old"
+        r4_drop("dbx_rb_tool")
+    }
+}
