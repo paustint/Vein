@@ -9,6 +9,7 @@
 #else
 #include <libpq-fe.h>
 #endif
+#include <errno.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -16,10 +17,50 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // Cancel requests still on their way, shared with the threads that send them.
-typedef struct { atomic_int pending, refs; } Cancels;
-static void release(Cancels *c) { if (atomic_fetch_sub(&c->refs, 1) == 1) free(c); }
+typedef struct {
+    atomic_int pending, refs;
+    pthread_mutex_t mu;
+    char why[256];  // why the last request could not be delivered; empty if it was
+} Cancels;
+static void release(Cancels *c) {
+    if (atomic_fetch_sub(&c->refs, 1) != 1) return;
+    pthread_mutex_destroy(&c->mu);
+    free(c);
+}
+static void cancel_failed(Cancels *c, const char *why) {
+    size_t n = strlen(why);
+    while (n && why[n - 1] == '\n') n--;
+    if (n >= sizeof c->why) n = sizeof c->why - 1;
+    pthread_mutex_lock(&c->mu);
+    if (n) memcpy(c->why, why, n);
+    else n = strlen(strcpy(c->why, "the cancel request failed"));
+    c->why[n] = 0;
+    pthread_mutex_unlock(&c->mu);
+}
+
+static int64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+// 1 once `fd` has one of `events` or is broken (the next libpq call then says how),
+// 0 on timeout. An interrupted wait carries on for the time that is left.
+static int wait_fd(int fd, short events, int ms) {
+    int64_t end = now_ms() + ms;
+    struct pollfd f = { fd, events, 0 };
+    for (;;) {
+        int n = poll(&f, 1, ms);
+        if (n > 0) return (f.revents & (events | POLLERR | POLLHUP)) != 0;
+        if (n == 0 || (errno != EINTR && errno != EAGAIN)) return 0;
+        if (ms >= 0) {
+            int64_t left = end - now_ms();
+            ms = left > 0 ? (int)left : 0;
+        }
+    }
+}
 
 // `c` belongs to the lookup thread until `state` leaves RESOLVING.
 enum { RESOLVING, STARTED, ABANDONED };
@@ -30,6 +71,7 @@ typedef struct {
     int delay_ms;
     char notices[8192];
     size_t n_notices;
+    int broken;  // a write failed: the connection is no use any more
     Cancels *cancel;
 } Conn;
 #define CONN Conn *h = (Conn *)(uintptr_t)p
@@ -88,6 +130,7 @@ uint64_t dbx_connect_start(const uint8_t *info, size_t n, int32_t delay_ms) {
     h->delay_ms = delay_ms;
     h->cancel = calloc(1, sizeof *h->cancel);
     atomic_init(&h->cancel->refs, 1);
+    pthread_mutex_init(&h->cancel->mu, NULL);
     atomic_init(&h->state, RESOLVING);
     if (!detached(connect_thread, h)) connect_thread(h);
     return (uint64_t)(uintptr_t)h;
@@ -95,7 +138,7 @@ uint64_t dbx_connect_start(const uint8_t *info, size_t n, int32_t delay_ms) {
 int32_t dbx_resolving(uint64_t p) { CONN; return resolving(h); }
 int32_t dbx_bad(uint64_t p) { CONN; return !resolving(h) && PQstatus(h->c) == CONNECTION_BAD; }
 int32_t dbx_connect_poll(uint64_t p) { CONN; return resolving(h) ? PGRES_POLLING_WRITING : PQconnectPoll(h->c); }
-int32_t dbx_status_ok(uint64_t p) { CONN; return !resolving(h) && PQstatus(h->c) == CONNECTION_OK; }
+int32_t dbx_status_ok(uint64_t p) { CONN; return !resolving(h) && !h->broken && PQstatus(h->c) == CONNECTION_OK; }
 int32_t dbx_socket(uint64_t p) { CONN; return resolving(h) ? -1 : PQsocket(h->c); }
 int32_t dbx_wait(uint64_t p, int32_t for_write, int32_t ms) {
     CONN;
@@ -103,8 +146,14 @@ int32_t dbx_wait(uint64_t p, int32_t for_write, int32_t ms) {
         if (ms > 0) usleep((useconds_t)ms * 1000);
         return 0;
     }
-    struct pollfd f = { PQsocket(h->c), for_write ? POLLOUT : POLLIN, 0 };
-    return poll(&f, 1, ms);
+    return wait_fd(PQsocket(h->c), for_write ? POLLOUT : POLLIN, ms);
+}
+// PQflush's three outcomes: 0 all written, 1 more to write, -1 failed for good.
+static int flush(Conn *h) {
+    if (h->broken) return -1;
+    int r = PQflush(h->c);
+    if (r < 0) h->broken = 1;
+    return r;
 }
 uint64_t dbx_error(uint64_t p, uint8_t *b, size_t cap) { CONN; return resolving(h) ? 0 : outz(PQerrorMessage(h->c), b, cap); }
 uint64_t dbx_take_notices(uint64_t p, uint8_t *b, size_t cap) {
@@ -116,8 +165,8 @@ uint64_t dbx_take_notices(uint64_t p, uint8_t *b, size_t cap) {
 // params: repeated [i32 little-endian length, -1 for NULL][bytes]
 int32_t dbx_send(uint64_t p, const uint8_t *q, size_t qn, const uint8_t *params, size_t pn, int32_t nparams) {
     CONN;
+    if (h->broken || PQsetnonblocking(h->c, 1) != 0) return 0;
     char *sql = dupz(q, qn);
-    PQsetnonblocking(h->c, 1);
     int ok;
     if (nparams < 0) {
         ok = PQsendQuery(h->c, sql);  // simple protocol: several statements allowed
@@ -135,12 +184,12 @@ int32_t dbx_send(uint64_t p, const uint8_t *q, size_t qn, const uint8_t *params,
         free(v);
     }
     free(sql);
-    PQflush(h->c);
+    if (ok) flush(h);  // a failure is kept, and reported by the next dbx_flush
     return ok;
 }
 // Ask for rows in chunks so a huge result can be stopped early.
 int32_t dbx_single_row(uint64_t p) { CONN; return PQsetSingleRowMode(h->c); }
-int32_t dbx_flush(uint64_t p) { CONN; return PQflush(h->c); }
+int32_t dbx_flush(uint64_t p) { CONN; return flush(h); }
 int32_t dbx_consume(uint64_t p) { CONN; return PQconsumeInput(h->c); }
 int32_t dbx_busy(uint64_t p) { CONN; return PQisBusy(h->c); }
 uint64_t dbx_next_result(uint64_t p) { CONN; return (uint64_t)(uintptr_t)PQgetResult(h->c); }
@@ -151,27 +200,69 @@ int32_t dbx_sql_ascii(uint64_t p) {
     const char *e = PQparameterStatus(h->c, "server_encoding");
     return e && strcmp(e, "SQL_ASCII") == 0;
 }
-// PQcancel opens its own connection and waits for the server, so it gets a thread.
-typedef struct { PGcancel *k; int delay_ms; Cancels *of; } CancelJob;
+// A cancel request opens its own connection and waits for the server, so it gets a
+// thread. libpq 17 can give that connection the session's encryption and a deadline;
+// the older PQcancel is unencrypted and waits as long as the network does.
+#ifdef LIBPQ_HAS_ASYNC_CANCEL
+#define CANCEL_SEND_MS 10000
+typedef PGcancelConn Canceller;
+static void send_cancel(Canceller *k, Cancels *of) {
+    if (!PQcancelStart(k)) {
+        cancel_failed(of, PQcancelErrorMessage(k));
+    } else {
+        int64_t end = now_ms() + CANCEL_SEND_MS;
+        PostgresPollingStatusType s = PGRES_POLLING_WRITING;
+        while (s != PGRES_POLLING_OK) {
+            if (s == PGRES_POLLING_FAILED) {
+                cancel_failed(of, PQcancelErrorMessage(k));
+                break;
+            }
+            int64_t left = end - now_ms();
+            short want = s == PGRES_POLLING_READING ? POLLIN : POLLOUT;
+            if (left <= 0 || !wait_fd(PQcancelSocket(k), want, (int)left)) {
+                cancel_failed(of, "timed out sending the cancel request");
+                break;
+            }
+            s = PQcancelPoll(k);
+        }
+    }
+    PQcancelFinish(k);
+}
+static Canceller *new_canceller(PGconn *c) { return PQcancelCreate(c); }
+#else
+typedef PGcancel Canceller;
+static void send_cancel(Canceller *k, Cancels *of) {
+    char err[256] = "";
+    if (!PQcancel(k, err, sizeof err)) cancel_failed(of, err);
+    PQfreeCancel(k);
+}
+static Canceller *new_canceller(PGconn *c) { return PQgetCancel(c); }
+#endif
+typedef struct { Canceller *k; int delay_ms; Cancels *of; } CancelJob;
 static atomic_int cancels;
 static void *cancel_thread(void *arg) {
     CancelJob *j = arg;
-    char err[256];
     if (j->delay_ms) usleep((useconds_t)j->delay_ms * 1000);
-    PQcancel(j->k, err, sizeof err);
-    PQfreeCancel(j->k);
-    // PQcancel returns once the server has closed the request: the signal is sent.
+    send_cancel(j->k, j->of);
+    // Delivered means the server has closed the request: the signal is sent.
     atomic_fetch_sub(&j->of->pending, 1);
     release(j->of);
     free(j);
     atomic_fetch_sub(&cancels, 1);
     return NULL;
 }
+// A negative `delay_ms` stands in for a request that cannot be sent, in tests.
 int32_t dbx_cancel(uint64_t p, int32_t delay_ms) {
     CONN;
     if (resolving(h)) return 0;
-    PGcancel *k = PQgetCancel(h->c);
-    if (!k) return 0;
+    pthread_mutex_lock(&h->cancel->mu);
+    h->cancel->why[0] = 0;
+    pthread_mutex_unlock(&h->cancel->mu);
+    Canceller *k = delay_ms < 0 ? NULL : new_canceller(h->c);
+    if (!k) {
+        cancel_failed(h->cancel, delay_ms < 0 ? "simulated failure" : PQerrorMessage(h->c));
+        return 0;
+    }
     CancelJob *j = malloc(sizeof *j);
     j->k = k;
     j->delay_ms = delay_ms;
@@ -181,6 +272,15 @@ int32_t dbx_cancel(uint64_t p, int32_t delay_ms) {
     atomic_fetch_add(&cancels, 1);
     if (!detached(cancel_thread, j)) cancel_thread(j);
     return 1;
+}
+// Why the last cancel was not delivered, once; nothing if it was, or is still going.
+uint64_t dbx_cancel_failure(uint64_t p, uint8_t *b, size_t cap) {
+    CONN;
+    pthread_mutex_lock(&h->cancel->mu);
+    uint64_t n = outz(h->cancel->why, b, cap);
+    if (n <= cap) h->cancel->why[0] = 0;
+    pthread_mutex_unlock(&h->cancel->mu);
+    return n;
 }
 // Before the process exits, so that a cancel is not lost with it.
 void dbx_cancel_wait(int32_t ms) {

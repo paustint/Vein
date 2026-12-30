@@ -456,6 +456,7 @@ test "[SQL-03] saving through a symlinked .sql file writes the file it points at
         let t = testkit.start(root)
         defer t.close()
         t.connect("postgres")
+        t.show_queries()
         t.click(testkit.side("frlinked.sql").child("flinked.sql"))
         t.pump()
         let tab = t.s.app.windows[0].tabs[t.s.app.windows[0].active].id

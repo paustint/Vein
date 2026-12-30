@@ -88,3 +88,15 @@ test "large values and notices survive" {
         assert c.take_notices().contains("hello from server")
     }
 }
+
+test "a cancel that cannot be sent says why, once" {
+    provide { pq.Libpq } {
+        let c = pq.connect_blocking(DSN)
+        defer c.close()
+        assert c.send("select pg_sleep(0.2)")
+        assert !c.cancel(-1) && !c.cancelling()
+        assert c.take_cancel_failure() == "simulated failure"
+        assert c.take_cancel_failure().is_empty()
+        assert c.drain()[0].error.is_none()
+    }
+}

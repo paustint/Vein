@@ -34,7 +34,15 @@ pub struct Data {
     pub read_only: Option<str> = .None
     /// Rows before this page, so row numbers continue across pages.
     pub row_offset: u64 = 0
+    /// Columns shown right aligned, by data index; may be shorter than `columns`.
+    pub numeric: Vec<bool> = []
+    /// Columns that are NOT NULL, likewise.
+    pub required: Vec<bool> = []
 }
+
+pub fn Data.is_numeric(d: grid.Data, col: u64) -> bool { col < d.numeric.len() && d.numeric[col] }
+
+pub fn Data.is_required(d: grid.Data, col: u64) -> bool { col < d.required.len() && d.required[col] }
 
 /// The text of a cell, `.None` for SQL NULL or a cell outside the data.
 pub fn Data.value(d: grid.Data, row: u64, col: u64) -> Option<str> {

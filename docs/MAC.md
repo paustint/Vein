@@ -33,6 +33,17 @@ Start it with `max_connections=300`, and run the tests with `PGPASSWORD` unset.
 The TLS and SSH tests also need the servers from `pg-test.sh start-tls` and `ssh-test.sh start`,
 which are untried on macOS; expect those tests to fail there until the scripts are ported.
 
+## The app bundle
+
+    scripts/mac-app.sh             # builds dist/Vein.app
+    scripts/mac-app.sh --install   # ... and copies it to /Applications
+
+It bundles libpq and its libraries and signs ad hoc, so it is for this Mac only (not
+notarised). Because the signature changes with every build, macOS may ask again before
+letting the new build read a saved password. The icon PNGs are committed; after changing the
+art run `python3 scripts/art.py && scripts/icon.sh`. The menu bar and About panel come from
+a patch over the toolkit, see `vendor/README.md`.
+
 ## What to check first (none of this can be tested on Linux)
 
 - [ ] It builds, and a window opens.
@@ -43,3 +54,8 @@ which are untried on macOS; expect those tests to fail there until the scripts a
 - [ ] cmd-N opens a second window; cmd-W closes a tab or the window; cmd-Q asks if there are staged changes.
 - [ ] Saving a connection stores the password in Keychain and loads it back.
 - [ ] A long query keeps the window responsive and cmd-. cancels it.
+- [ ] The menu bar has File, Query and Help; each item does what its shortcut does, once.
+- [ ] About Vein shows the icon, version, website link and credits.
+- [ ] Traffic lights sit centred in the title row, stay there after resizing, connecting
+      (the title changes) and full screen; controls beside them are clickable.
+- [ ] `scripts/mac-app.sh` builds, the app starts from Finder and connects (also over TLS).

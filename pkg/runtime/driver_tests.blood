@@ -343,3 +343,20 @@ test "[SQL-06] R43 cancelling never aborts the transaction through a guard" {
         d.shutdown()
     }
 }
+
+test "[SQL-06] a Stop that cannot reach the server is reported while the statement runs" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.run_until_idle(mut events)
+        d.cancel_delay_ms = -1
+        d.execute(run(1, 1, "select pg_sleep(3)"), mut events)
+        let started = std.perf.now_ns()
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        let told = false
+        for e in events { if e is .Lost { message, .. } { told = message.contains("Stop failed") } }
+        assert told && d.idle() && elapsed_ms(started) < 1000
+        d.shutdown()
+    }
+}

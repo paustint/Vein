@@ -10,6 +10,17 @@ pub fn Tab.data_columns(t: app.Tab) -> Vec<str> {
     if t.kind is .Table { [c.clone() for c in t.table.data.columns] } else { [c.clone() for c in t.query.data.columns] }
 }
 
+/// The columns the filter's list shows: all of them, hidden ones too, that
+/// match what was typed.
+pub fn filter_choices(t: app.TableTab) -> Vec<u64> {
+    let term = std.text.ascii_lower_str(t.filter_find.trim().clone())
+    let out: Vec<u64> = []
+    for c in 0..t.data.columns.len() {
+        if term.is_empty() || std.text.ascii_lower_str(t.data.columns[c].clone()).contains(term) { out.push(c) }
+    }
+    out
+}
+
 /// Data indexes of the columns whose names contain `find`.
 pub fn found_columns(t: app.Tab, find: str) -> Vec<u64> {
     let term = std.text.ascii_lower_str(find.trim().clone())
@@ -80,7 +91,7 @@ pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
         return
     }
     let picked = w.tabs[i].grid.selection(w.tabs[i].table.data)
-    let refused = app.bad_at(w.tabs[i].table.bad, w.tabs[i].grid.cursor.row, cell.0) || (picked is .Some(p) && app.bad_within(w.tabs[i].table.bad, p, []))
+    let refused = app.bad_at(w.tabs[i].table.bad, w.tabs[i].grid.cursor.row, cell.0) || (picked is .Some(p) && !p.whole_rows && app.bad_within(w.tabs[i].table.bad, p, []))
     if refused {
         w.tabs[i].table.notice = "Cannot filter by a value that is ${app.NOT_TEXT}"
         return
@@ -89,9 +100,12 @@ pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
     let values: Vec<str> = []
     let listable = true
     if w.tabs[i].grid.selection(w.tabs[i].table.data) is .Some(sel) {
-        if sel.cols.len() == 1 && sel.last_row > sel.first_row {
+        if (sel.whole_rows || sel.cols.len() == 1) && sel.last_row > sel.first_row {
+            // Selected rows are filtered by the focused column.
+            let col = if sel.whole_rows { cell.0 } else { sel.cols[0] }
             for r in sel.first_row..=sel.last_row {
-                match w.tabs[i].table.data.value(r, sel.cols[0]) {
+                if app.bad_at(w.tabs[i].table.bad, r, col) { listable = false }
+                match w.tabs[i].table.data.value(r, col) {
                     .Some(v) => {
                         if v.contains(",") || v.trim() != v { listable = false }
                         if !values.contains(v) { values.push(v.clone()) }

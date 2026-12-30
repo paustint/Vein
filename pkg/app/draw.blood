@@ -35,19 +35,42 @@ priv fn flat(bg: u32, ink: u32) -> ui.Style {
     }
 }
 
+/// How a button answers the pointer and the keyboard. Both are paint only: the
+/// window is not declared again for a hover.
+pub const HOVER_BG: u32 = 0x3a3d47
+pub const FOCUS_BG: u32 = 0x45506b
+pub const FOCUS_RING: u32 = 0xff5a6e
+pub const RING_W: f32 = 2.0
+
+/// A `flat` look for buttons: lighter under the pointer, ringed when the
+/// keyboard is on it.
+priv fn clickable(bg: u32, ink: u32) -> ui.Style {
+    ui.Style {
+        border_w: RING_W
+        // The ring's room is always there, in the button's own colour.
+        border: .Some(ui.Color.from_rgb(bg, 1.0))
+        hover_bg: .Some(ui.Color.from_rgb(HOVER_BG, 1.0))
+        hover_border: .Some(ui.Color.from_rgb(HOVER_BG, 1.0))
+        pressed_bg: .Some(ui.Color.from_rgb(FOCUS_BG, 1.0))
+        pressed_border: .Some(ui.Color.from_rgb(FOCUS_RING, 1.0))
+        pad: ui.Insets.xy(8.0 - RING_W, 3.0 - RING_W)
+        ..flat(bg, ink)
+    }
+}
+
 priv fn looks(mut v: ui.View<app.Act>) -> Look {
     Look {
         plain: v.style(flat(0x1c1d21, 0xe6e6e6))
-        item: v.style(flat(0x222429, 0xd6d6d8))
-        dim: v.style(flat(0x222429, 0x808289))
-        on: v.style(flat(0x2b4a7a, 0xffffff))
+        item: v.style(clickable(0x222429, 0xd6d6d8))
+        dim: v.style(clickable(0x222429, 0x808289))
+        on: v.style(clickable(0x2b4a7a, 0xffffff))
         bar: v.style(flat(0x26282e, 0xe6e6e6))
         side: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x222429, 1.0)), clip_children: true })
         page: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1c1d21, 1.0)), clip_children: true })
-        warn: v.style(flat(0x7a1f26, 0xffffff))
+        warn: v.style(clickable(0x7a1f26, 0xffffff))
         bad: v.style(flat(0x1c1d21, 0xff8a8a))
-        primary: v.style(flat(0x2d63c8, 0xffffff))
-        amber: v.style(flat(0x8a6310, 0xffffff))
+        primary: v.style(clickable(0x2d63c8, 0xffffff))
+        amber: v.style(clickable(0x8a6310, 0xffffff))
     }
 }
 
@@ -112,6 +135,8 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
         v.key(.Escape, ui.Mods {}, .ClosePalette)
     } else if !(w.dialog is .Closed) {
         v.key(.Escape, ui.Mods {}, .CloseDialog)
+    } else if w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && w.tabs[w.active].table.filter_menu != .Closed {
+        v.key(.Escape, ui.Mods {}, .FilterMenu { menu: w.tabs[w.active].table.filter_menu })
     } else if w.active < w.tabs.len() && app.shown_suggestion(w, w.tabs[w.active]) {
         v.key(.Escape, ui.Mods {}, .SuggestClose)
     }
@@ -132,6 +157,9 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
     }
 }
 
+/// Room kept clear for the traffic lights.
+pub const TITLEBAR_H: f32 = 38.0
+
 priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
     let l = looks(mut v)
@@ -139,6 +167,8 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
     // The palette and completion lie over the page, which stays where it is.
     v.stack("all", ui.Box { h: .Fill }) { mut v =>
     v.col("page", ui.Box { h: .Fill, style: l.page }) { mut v =>
+        // The window's own buttons sit over the top left corner on macOS.
+        v.spacer("titlebar", .Fill, .Fixed(TITLEBAR_H))
         if w.conn is .Connected {
             let access = if w.profile.read_only { " (read-only)" } else { "" }
             if w.profile.production() {

@@ -19,6 +19,15 @@ pub struct RowEdit {
     pub delete: bool = false
 }
 
+/// The staged changes as they were at one moment, for undo.
+pub struct Snapshot {
+    pub rows: Vec<model.RowEdit> = []
+    pub inserts: Vec<Vec<model.CellEdit>> = []
+    pub origins: Vec<str> = []
+}
+
+pub const UNDO_KEEP: u64 = 100
+
 pub struct Staged {
     pub rows: Vec<model.RowEdit> = []
     /// New rows; a column that is absent takes its database default.
@@ -26,7 +35,64 @@ pub struct Staged {
     /// Where each new row came from, such as a line of an imported file; may be
     /// shorter than `inserts`, and empty for rows made by hand.
     pub origins: Vec<str> = []
+    /// Earlier states, newest last.
+    pub history: Vec<model.Snapshot> = []
 }
+
+priv fn copy_edit(r: model.RowEdit) -> model.RowEdit {
+    model.RowEdit {
+        row: model.RowRef { key: r.row.key.clone(), xmin: r.row.xmin.clone() }
+        cells: [copy_cell(c) for c in r.cells]
+        delete: r.delete
+    }
+}
+
+priv fn same_cells(a: Vec<model.CellEdit>, b: Vec<model.CellEdit>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].column != b[i].column || a[i].value != b[i].value { return false } }
+    true
+}
+
+priv fn Staged.matches(s: model.Staged, past: model.Snapshot) -> bool {
+    if s.rows.len() != past.rows.len() || s.inserts.len() != past.inserts.len() { return false }
+    for i in 0..s.rows.len() {
+        if s.rows[i].delete != past.rows[i].delete || !same(s.rows[i].row.key, past.rows[i].row.key) || !same_cells(s.rows[i].cells, past.rows[i].cells) { return false }
+    }
+    for i in 0..s.inserts.len() { if !same_cells(s.inserts[i], past.inserts[i]) { return false } }
+    true
+}
+
+/// Notes the present state, to come back to it with `undo`. Call before a change.
+pub fn Staged.remember(mut s: model.Staged) {
+    if s.history.len() >= model.UNDO_KEEP { let _ = try s.history.remove(0) }
+    let rows = [copy_edit(r) for r in s.rows]
+    let inserts: Vec<Vec<model.CellEdit>> = []
+    for cells in s.inserts { inserts.push([copy_cell(c) for c in cells]) }
+    s.history.push(model.Snapshot { rows: move rows, inserts: move inserts, origins: [o.clone() for o in s.origins] })
+}
+
+/// Makes the changes since `mark` steps of history one step.
+pub fn Staged.squash(mut s: model.Staged, mark: u64) {
+    while s.history.len() > mark + 1 { let _ = try s.history.pop() }
+}
+
+/// Goes back to the last state that differs; false when there is none.
+pub fn Staged.undo(mut s: model.Staged) -> bool {
+    loop {
+        let taken: Option<model.Snapshot> = try s.history.pop()
+        let .Some(past) = move taken else { return false }
+        if s.matches(past) { continue }
+        s.rows = [copy_edit(r) for r in past.rows]
+        let inserts: Vec<Vec<model.CellEdit>> = []
+        for cells in past.inserts { inserts.push([copy_cell(c) for c in cells]) }
+        s.inserts = move inserts
+        s.origins = [o.clone() for o in past.origins]
+        return true
+    }
+}
+
+/// Undo does not reach back past this point.
+pub fn Staged.forget(mut s: model.Staged) { s.history.clear() }
 
 priv fn same(a: Vec<str>, b: Vec<str>) -> bool {
     if a.len() != b.len() { return false }
@@ -84,6 +150,7 @@ pub fn Staged.clear(mut s: model.Staged) {
     s.rows.clear()
     s.inserts.clear()
     s.origins.clear()
+    s.history.clear()
 }
 
 pub fn Staged.push_insert(mut s: model.Staged, move cells: Vec<model.CellEdit>, origin: str) {

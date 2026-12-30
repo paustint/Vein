@@ -28,7 +28,8 @@ pub fn editor_focus_id(tab: u64) -> ui.Id {
     editor.area_id(app.body_id().child("editor_area").child("e$tab"))
 }
 
-pub fn filter_column_id() -> ui.Id { app.body_id().child("filter").child("column") }
+/// The search field of the filter bar's column list.
+pub fn filter_column_id() -> ui.Id { app.body_id().child("filter_menu").child("panel").child("find") }
 
 pub fn record_field_id(col: u64, page: u64) -> ui.Id { ui.key("win").child("all").child("page").child("cols").child("record").child("fields").child("f$col-$page") }
 
@@ -212,7 +213,7 @@ priv fn toggle_objects(mut x: app.Ctx, mut w: app.Win, schema: str, kind: str) {
 priv fn run_search(mut x: app.Ctx, mut w: app.Win) {
     w.sidebar.matches = []
     w.sidebar.search_job = 0
-    w.sidebar.top = 0
+    w.sidebar.offset = 0.0
     if w.sidebar.search.trim().is_empty() || !(w.conn is .Connected) { return }
     w.sidebar.search_job = app.catalog(mut x, w, model.SEARCH_SQL, model.search_params(w.sidebar.search), .Search)
 }
@@ -340,6 +341,8 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
     }
     app.abandon_apply(mut x, mut w, reason)
     for t in 0..w.tabs.len() {
+        // Undo must not bring back rows staged on the connection now left.
+        w.tabs[t].table.staged.forget()
         w.tabs[t].table.loading = false
         // A tab that never loaded must not go on saying it is loading.
         if w.tabs[t].table.meta is .None { w.tabs[t].table.data.read_only = .Some("Not connected") }
@@ -469,6 +472,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             // re-keyed. Staged rows are only addressed by the key they were read with.
             if w.tabs[i].table.meta is .Some(old) {
                 let gone = meta.columns.is_empty() && !old.columns.is_empty()
+                w.tabs[i].table.staged.forget()
                 let rekeyed = !w.tabs[i].table.staged.rows.is_empty() && std.text.join([k.clone() for k in old.key], "\n") != std.text.join([k.clone() for k in meta.key], "\n")
                 if gone || rekeyed {
                     w.tabs[i].table.error = "This table was dropped or its key changed: close the tab and open it again"
@@ -742,6 +746,7 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                     } else {
                         app.copy_query(w.tabs[i].query, .Tsv, selection)
                     }
+                    keep_rows(mut x, w.tabs[i], selection, text)
                     x.outbox.push(app.Effect.Copy { text })
                 }
             }
@@ -767,6 +772,21 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                 if is_table && w.apply.is_none() { app.cycle_sort(mut x, mut w, i, col, additive) }
             }
             .NearEnd { .. } => {}
+            .PasteRequested => {
+                if !is_table { continue }
+                if w.tabs[i].table.editable() {
+                    x.outbox.push(app.Effect.Paste { win: w.id, tab })
+                } else {
+                    w.tabs[i].table.notice = w.tabs[i].table.data.read_only.clone() ?? "Wait for the table to load"
+                }
+            }
+            .UndoRequested => { if is_table { app.undo(mut w.tabs[i].table) } }
+            .Cursor { shape } => {
+                w.pointer = shape
+                x.outbox.push(app.Effect.SetCursor { win: w.id, shape })
+            }
+            // Tab is the grid's own, so Escape is the way out to the buttons.
+            .Leave => cmds.focus(if is_table { app.body_id().child("actions").child("next") } else { app.search_field_id() })
             .ColumnResized { .. } | .ColumnsArranged => app.remember_layout(mut x, w, i)
         }
     }
@@ -778,6 +798,25 @@ pub fn copy_query(q: app.QueryTab, format: app.CopyFormat, selection: grid.Selec
         for c in q.results[q.shown].columns { types.push(dbcore.Column { name: c.name.clone(), type_oid: c.type_oid }) }
     }
     app.copy_text(format, model.Relation { oid: "", schema: "", name: "results", kind: "r" }, .None, q.data.columns, types, q.data.rows, selection)
+}
+
+/// Keeps whole rows copied from a table, to be pasted as new rows.
+priv fn keep_rows(mut x: app.Ctx, t: app.Tab, selection: grid.Selection, text: str) {
+    x.row_clip = .None
+    if !(t.kind is .Table) || !selection.whole_rows || t.table.base.len() + t.table.staged.inserts.len() == 0 { return }
+    let rows: Vec<Vec<model.CellEdit>> = []
+    for r in selection.first_row..=selection.last_row { rows.push(t.table.cells_of_row(r)) }
+    x.row_clip = .Some(app.RowClip { text: text.clone(), rows: move rows })
+}
+
+/// Selects the rows just added and brings them into view.
+priv fn show_new_rows(mut t: app.Tab, first: u64, last: u64) {
+    t.grid.select_rows(t.table.data, first, last)
+}
+
+priv fn paste_into(mut x: app.Ctx, mut t: app.Tab, text: str) {
+    let added = app.paste_rows(mut t.table, x.row_clip, text)
+    if added is .Some(rows) { show_new_rows(mut t, rows.0, rows.1) }
 }
 
 /// The selected rows of the active table tab, for row actions.
@@ -793,6 +832,15 @@ priv fn selected_rows(w: app.Win) -> Option<(u64, u64)> {
 /// Acts that load rows, or change which rows would be loaded.
 priv fn reads_rows(act: app.Act) -> bool {
     act is .NextPage | .PrevPage | .Reload | .CountRows | .AddFilter | .RemoveFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey
+}
+
+priv fn add_and_show(mut t: app.Tab, from: Option<u64>) {
+    let before = t.table.staged.inserts.len()
+    app.add_row(mut t.table, from)
+    if t.table.staged.inserts.len() > before {
+        let at = t.table.base.len() + before
+        show_new_rows(mut t, at, at)
+    }
 }
 
 /// Acts that only make sense on the active table tab.
@@ -827,7 +875,28 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
                 }
             }
         }
-        .FilterColumn { text } => w.tabs[i].table.filter_column = move text
+        .FilterColumn { text } => {
+            w.tabs[i].table.filter_column = move text
+            w.tabs[i].table.filter_menu = .Closed
+        }
+        .FilterMenu { menu } => {
+            // The button that opened a list closes it.
+            w.tabs[i].table.filter_menu = if w.tabs[i].table.filter_menu == menu { app.FilterMenu.Closed } else { menu }
+            w.tabs[i].table.filter_find = ""
+        }
+        .FilterFind { text } => w.tabs[i].table.filter_find = move text
+        .FilterPickFirst => {
+            let found = app.filter_choices(w.tabs[i].table)
+            if !found.is_empty() {
+                w.tabs[i].table.filter_column = w.tabs[i].table.data.columns[found[0]].clone()
+                w.tabs[i].table.filter_menu = .Closed
+            }
+        }
+        .PickFilterOp { op } => {
+            w.tabs[i].table.filter_op = op
+            w.tabs[i].table.filter_menu = .Closed
+        }
+        .Undo => app.undo(mut w.tabs[i].table)
         .CycleFilterOp => w.tabs[i].table.filter_op = match w.tabs[i].table.filter_op {
             .Eq => .Ne
             .Ne => .Lt
@@ -874,9 +943,9 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         }
         .FollowKey => app.follow_key(mut x, mut w, i)
         .RecordField { row, col, page, text } => { app.record_field(mut w.tabs[i].table, row, col, page, text) }
-        .InsertRow => { if !applying { app.add_row(mut w.tabs[i].table, .None) } }
+        .InsertRow => { if !applying { add_and_show(mut w.tabs[i], .None) } }
         .DuplicateRow => {
-            if !applying && selected_rows(w) is .Some(r) { app.add_row(mut w.tabs[i].table, .Some(r.0)) }
+            if !applying && selected_rows(w) is .Some(r) { add_and_show(mut w.tabs[i], .Some(r.0)) }
         }
         .DeleteRows => {
             if !applying && selected_rows(w) is .Some(r) { app.delete_rows(mut w.tabs[i].table, r.0, r.1) }
@@ -886,9 +955,23 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
             let selection = w.tabs[i].grid.selection(w.tabs[i].table.data)
             if selection is .Some(s) {
                 if !w.tabs[i].table.editable() { return }
-                for r in s.first_row..=s.last_row {
-                    for c in s.cols { app.stage_cell(mut w.tabs[i].table, r, c, .None) }
+                // A selected row is not a request to empty all of it: only the
+                // focused cell. A block of cells is taken as it is.
+                let row = w.tabs[i].grid.cursor.row
+                let col = w.tabs[i].grid.cursor.col
+                let first = if s.whole_rows { row } else { s.first_row }
+                let last = if s.whole_rows { row } else { s.last_row }
+                let cols: Vec<u64> = if s.whole_rows { [col] } else { s.cols.clone() }
+                let mark = w.tabs[i].table.staged.history.len()
+                let refused = false
+                for r in first..=last {
+                    for c in cols {
+                        if w.tabs[i].table.data.is_required(c) { refused = true }
+                        else { app.stage_cell(mut w.tabs[i].table, r, c, .None) }
+                    }
                 }
+                w.tabs[i].table.staged.squash(mark)
+                if refused { w.tabs[i].table.notice = "A NOT NULL column cannot be set to NULL" }
             }
         }
         .Review => {
@@ -1016,6 +1099,7 @@ priv fn copy_as(mut s: app.App, i: u64, format: app.CopyFormat) {
             } else {
                 text = app.copy_query(s.windows[i].tabs[t].query, format, selection)
             }
+            if format is .Tsv { keep_rows(mut s.ctx, s.windows[i].tabs[t], selection, text) }
         }
         _ => return
     }
@@ -1107,6 +1191,7 @@ priv fn copy_cells(mut s: app.App, i: u64) {
     } else {
         app.copy_query(s.windows[i].tabs[t].query, .Tsv, found.1)
     }
+    keep_rows(mut s.ctx, s.windows[i].tabs[t], found.1, text)
     s.ctx.outbox.push(app.Effect.Copy { text })
 }
 
@@ -1355,13 +1440,28 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             s.windows[i].palette = .None
             focus_active(s.windows[i], mut cmds)
         }
+        .Pointer { shape } => {
+            s.windows[i].pointer = shape
+            s.ctx.outbox.push(app.Effect.SetCursor { win: s.windows[i].id, shape })
+        }
+        .SidebarMode { queries } => {
+            s.windows[i].sidebar.queries = queries
+            s.windows[i].sidebar.cursor = .None
+            s.windows[i].sidebar.drag = .None
+        }
         .SearchText { text } => {
             s.windows[i].sidebar.search = move text
             run_search(mut s.ctx, mut s.windows[i])
         }
-        .FocusSearch => cmds.focus(app.search_field_id())
+        .FocusSearch => {
+            s.windows[i].sidebar.queries = false
+            cmds.focus(app.search_field_id())
+        }
         .FilterSchemas { text } => app.set_filter(mut s.windows[i], text)
-        .FocusSchemaFilter => cmds.focus(app.schema_field_id())
+        .FocusSchemaFilter => {
+            s.windows[i].sidebar.queries = false
+            cmds.focus(app.schema_field_id())
+        }
         .SchemaCursor { delta } => app.move_cursor(mut s, i, delta)
         .ToggleCursorSchema => app.toggle_cursor(mut s, i)
         .PinCursor => app.pin_cursor(mut s, i)
@@ -1377,15 +1477,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .ToggleSchema { oid } => toggle_schema(mut s.ctx, mut s.windows[i], oid)
         .OpenRelation { rel } => open_relation(mut s.ctx, mut s.windows[i], move rel)
         .ToggleSystem => s.windows[i].sidebar.show_system = !s.windows[i].sidebar.show_system
-        .ScrollSidebar { rows } => {
-            let top = s.windows[i].sidebar.top
-            s.windows[i].sidebar.cursor = .None
-            s.windows[i].sidebar.top = if rows < 0 {
-                top - std.num.min(top, (0 - rows).to_u64())
-            } else {
-                top + rows.to_u64()
-            }
-        }
+        .ScrollSidebar { dy, view_h } => app.scroll_sidebar(mut s, i, dy, view_h)
+        .SidebarBar { phase, y, view_h } => app.drag_sidebar(mut s, i, phase, y, view_h)
         .Refresh => {
             if s.windows[i].meta_down && s.windows[i].conn is .Connected {
                 open_meta(mut s.ctx, mut s.windows[i])
@@ -1505,7 +1598,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if dialog_path(s.windows[i]) is .Some(pair) { s.windows[i].dialog = .Import { tab: pair.0, path: pair.1.clone(), error: move reason } }
         }
         .Editor { tab, msg } => {
-            if s.windows[i].find_tab(tab) is .Some(t) {
+            if s.windows[i].find_tab(tab) is .Some(t) && s.windows[i].tabs[t].kind is .Table {
+                // The clipboard, asked for by cmd-V in the grid.
+                if msg.act is .Paste { text } { paste_into(mut s.ctx, mut s.windows[i].tabs[t], text.clone()) }
+            } else if s.windows[i].find_tab(tab) is .Some(t) {
                 // Typing and backspace offer names; pasting, undo and moving do not.
                 let typed = msg.act is .Insert { .. } || msg.act is .Delete { forward: false, .. }
                 let before = s.windows[i].tabs[t].query.editor.revision()
@@ -1529,17 +1625,20 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 app.remember_layout(mut s.ctx, s.windows[i], t)
             }
         }
-        .FocusFilter => cmds.focus(app.filter_column_id())
+        .FocusFilter => {
+            if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table {
+                s.windows[i].tabs[t].table.filter_menu = .Column
+                s.windows[i].tabs[t].table.filter_find = ""
+                cmds.focus(app.filter_column_id())
+            }
+        }
         .FocusRecord => {
             if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table {
                 s.windows[i].show_record = true
                 cmds.focus(app.record_field_id(s.windows[i].tabs[t].grid.cursor.col, s.windows[i].tabs[t].table.loaded))
             }
         }
-        .PageSidebar { pages } => {
-            // A page of the list; the exact height only the drawing knows.
-            act_on(mut s, i, .ScrollSidebar { rows: pages * 15 }, mut cmds)
-        }
+        .PageSidebar { pages } => app.page_sidebar(mut s, i, pages)
         .Pasted { text } => {
             let t = s.windows[i].active
             if t < s.windows[i].tabs.len() && s.windows[i].tabs[t].kind is .Query {

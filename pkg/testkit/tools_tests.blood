@@ -53,6 +53,7 @@ test "[SQL-02] rename, delete and open .sql files, inside and outside the scratc
         let t = testkit.start(root)
         defer t.close()
         t.connect("dbx_tl_files")
+        t.show_queries()
         t.click(testkit.side("frold.sql").child("fold.sql"))
         t.click(testkit.side("frold.sql").child("rename"))
         t.fill(app.name_field_id(), "monthly")

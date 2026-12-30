@@ -44,6 +44,8 @@ priv struct Link {
     /// nothing more is sent until then, so that the cancel cannot hit it.
     held: Option<Vec<dbcore.ResultSet>> = .None
     cancel_ns: u64 = 0
+    /// A cancel was asked for and it is not yet known to have been delivered.
+    stopping: bool = false
 }
 
 pub struct Driver {
@@ -251,7 +253,9 @@ priv fn cancel_link(mut l: Link, delay_ms: i32, mut events: Vec<dbcore.Event>) n
         job.cancelled = true
     } else if job.phase != 3 && !job.statement.no_cancel && l.held.is_none() {
         // Nor is the undoing of one, or anything that already answered.
-        if l.conn.cancel(delay_ms) { l.cancel_ns = std.perf.now_ns() }
+        let _ = l.conn.cancel(delay_ms)
+        l.cancel_ns = std.perf.now_ns()
+        l.stopping = true
     }
     l.current = .Some(move job)
 }
@@ -307,8 +311,23 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
                 .Done { results } => d.links[i].held = .Some(move results)
             }
         }
+        check_cancel(mut d.links[i], mut events, mut dead)
     }
     for k in dead { d.close_link(k) }
+}
+
+/// A Stop that never reaches the server must not look like one that did.
+priv fn check_cancel(mut l: Link, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq, std.sys.Clock } {
+    if !l.stopping || l.current.is_none() || l.held.is_some() { return }
+    let pending = l.conn.cancelling()
+    let why = if !pending { l.conn.take_cancel_failure() } else if elapsed_ms(l.cancel_ns) >= CANCEL_TIMEOUT_MS { "no answer" } else { "" }
+    if why.is_empty() {
+        l.stopping = pending
+        return
+    }
+    let message = std.text.join(["Stop failed (", why.clone(), "). Disconnected; the statement may still be running on the server."], "")
+    events.push(dbcore.Event.Lost { key: l.key, message: move message })
+    dead.push(l.key)
 }
 
 priv fn connect_progress(mut l: Link, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq } {
@@ -402,6 +421,7 @@ priv fn advance(mut l: Link, mut job: Job, mut results: Vec<dbcore.ResultSet>) -
 priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet>, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
     let .Some(job) = std.mem.replace(mut d.links[i].current, .None) else { return }
     let job = move job
+    d.links[i].stopping = false
     let results = move results
     // The export's rows are in the answer to the statement itself, not the guards.
     if job.phase == 0 || job.phase == 2 {
@@ -466,7 +486,7 @@ pub fn Driver.watched(d: runtime.Driver) -> Vec<i32> needs { pq.Libpq } {
 /// must `tick` on a timer, since a socket watch only reports readability.
 pub fn Driver.needs_timer(d: runtime.Driver) -> bool {
     for l in d.links {
-        if !l.ready || (l.current.is_some() && (l.conn.flushing || l.held.is_some())) { return true }
+        if !l.ready || (l.current.is_some() && (l.conn.flushing || l.held.is_some() || l.stopping)) { return true }
     }
     false
 }

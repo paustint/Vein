@@ -131,6 +131,7 @@ pub fn stage_import(mut t: app.TableTab, p: app.ImportPlan) -> Option<str> {
     if used.is_empty() { return .Some("Map at least one column: none of the file's names match the table") }
     if table.rows.is_empty() { return .Some("The file has no rows") }
     let source = file_name(p.path)
+    t.staged.remember()
     for r in 0..table.rows.len() {
         let cells: Vec<model.CellEdit> = []
         for c in 0..p.mapping.len() {

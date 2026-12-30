@@ -14,6 +14,11 @@ priv fn column_index(columns: Vec<str>, name: str) -> Option<u64> {
 
 pub const NOT_TEXT: str = "not UTF-8 text"
 
+/// Types shown right aligned: the integer and floating kinds, numeric, money, oid.
+pub fn is_number(type_oid: u32) -> bool {
+    type_oid == 20 || type_oid == 21 || type_oid == 23 || type_oid == 26 || type_oid == 700 || type_oid == 701 || type_oid == 790 || type_oid == 1700
+}
+
 pub const ROLLED_BACK: str = "The open transaction was rolled back with the connection: rows shown here may hold changes that were not saved"
 
 pub fn bad_at(bad: Vec<dbcore.CellPos>, row: u64, col: u64) -> bool {
@@ -102,6 +107,20 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
             if std.text.join(key, "\t") == std.text.join(t.conflict, "\t") { let _ = row_marks.insert(r, .Conflict) }
         }
     }
+    let numeric: Vec<bool> = []
+    let required: Vec<bool> = []
+    for c in 0..t.data.columns.len() {
+        let number = false
+        if t.columns_result is .Some(r) { number = c < r.columns.len() && app.is_number(r.columns[c].type_oid) }
+        numeric.push(number)
+        let not_null = false
+        if t.meta is .Some(m) {
+            for info in m.columns { if info.name == t.data.columns[c] { not_null = info.not_null } }
+        }
+        required.push(not_null)
+    }
+    t.data.numeric = move numeric
+    t.data.required = move required
     t.data.rows = move rows
     t.data.cell_marks = move cell_marks
     t.data.row_marks = move row_marks
@@ -237,6 +256,8 @@ pub fn stage_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
         t.notice = "Not editable: $what is ${app.NOT_TEXT}"
         return
     }
+    if row >= t.base.len() && row - t.base.len() >= t.staged.inserts.len() { return }
+    t.staged.remember()
     if row < t.base.len() {
         let original = t.base[row][col].clone()
         t.staged.set(row_ref(t, row), name, value.clone(), original)
@@ -254,8 +275,15 @@ pub fn stage_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
     t.refresh()
 }
 
+/// Stages the rows `first..=last` for deletion; new rows among them are dropped.
+/// When every one of them is already marked, they are kept after all.
 pub fn delete_rows(mut t: app.TableTab, first: u64, last: u64) {
     if !t.editable() { return }
+    let all_marked = true
+    for row in first..=last {
+        if row >= t.base.len() || !(t.data.row_marks.lookup(row) == .Some(.Deleted)) { all_marked = false }
+    }
+    t.staged.remember()
     // Highest first, so removing a new row does not shift the ones still to visit.
     let row = last + 1
     while row > first {
@@ -263,7 +291,8 @@ pub fn delete_rows(mut t: app.TableTab, first: u64, last: u64) {
         if row < t.base.len() && t.key_is_bad(row) {
             t.notice = "Not deleted: the row's key is ${app.NOT_TEXT}"
         } else if row < t.base.len() {
-            t.staged.toggle_delete(row_ref(t, row))
+            let marked = t.data.row_marks.lookup(row) == .Some(.Deleted)
+            if all_marked || !marked { t.staged.toggle_delete(row_ref(t, row)) }
         } else if row - t.base.len() < t.staged.inserts.len() {
             t.staged.remove_insert(row - t.base.len())
         }
@@ -271,7 +300,51 @@ pub fn delete_rows(mut t: app.TableTab, first: u64, last: u64) {
     t.refresh()
 }
 
-/// A new row. Columns with a default, and key columns, are left for the database.
+/// Takes back the last staged change.
+pub fn undo(mut t: app.TableTab) {
+    if t.applying {
+        t.notice = "Wait for the changes being applied"
+        return
+    }
+    if !t.editable() { return }
+    if !t.staged.undo() {
+        t.notice = "Nothing to undo"
+        return
+    }
+    t.conflict = []
+    t.notice = "Undid the last change"
+    t.refresh()
+}
+
+/// What a row on screen holds, as cells of a new row: every column of a server
+/// row, and only what was given for a row that is itself new.
+pub fn TableTab.cells_of_row(t: app.TableTab, row: u64) -> Vec<model.CellEdit> {
+    let out: Vec<model.CellEdit> = []
+    if row < t.base.len() {
+        for c in 0..t.data.columns.len() {
+            if row < t.data.rows.len() && c < t.data.rows[row].len() { out.push(model.CellEdit { column: t.data.columns[c].clone(), value: t.data.rows[row][c].clone() }) }
+        }
+    } else if row - t.base.len() < t.staged.inserts.len() {
+        for c in t.staged.inserts[row - t.base.len()] { out.push(model.CellEdit { column: c.column.clone(), value: c.value.clone() }) }
+    }
+    out
+}
+
+/// The cells of a copy that may be written into a new row: generated, identity and
+/// serial columns, and keys with a default, are left for the database.
+priv fn new_cells(t: app.TableTab, meta: model.TableMeta, source: Vec<model.CellEdit>) -> Vec<model.CellEdit> {
+    let out: Vec<model.CellEdit> = []
+    for c in meta.columns {
+        if c.generated || c.identity || c.default.starts_with("nextval(") || (c.has_default && meta.key.contains(c.name)) { continue }
+        if column_index(t.data.columns, c.name).is_none() { continue }
+        for s in source {
+            if s.column == c.name { out.push(model.CellEdit { column: s.column.clone(), value: s.value.clone() }) }
+        }
+    }
+    out
+}
+
+/// A new row, empty or a copy of the row `from`.
 pub fn add_row(mut t: app.TableTab, from: Option<u64>) {
     if !t.editable() { return }
     let .Some(meta) = t.meta else { return }
@@ -283,15 +356,65 @@ pub fn add_row(mut t: app.TableTab, from: Option<u64>) {
                 return
             }
         }
-        for c in meta.columns {
-            if c.generated || (c.has_default && meta.key.contains(c.name)) { continue }
-            if column_index(t.data.columns, c.name) is .Some(col) {
-                if row < t.data.rows.len() { cells.push(model.CellEdit { column: c.name.clone(), value: t.data.rows[row][col].clone() }) }
-            }
-        }
+        cells = new_cells(t, meta, t.cells_of_row(row))
     }
+    t.staged.remember()
     t.staged.push_insert(move cells, "")
     t.refresh()
+}
+
+/// Rows from the clipboard text of another program: tab separated under a line of
+/// column names. An empty field is left to the column's default.
+priv fn rows_of_text(t: app.TableTab, text: str) -> Vec<Vec<model.CellEdit>> {
+    let none: Vec<Vec<model.CellEdit>> = []
+    let parsed: Option<sqltext.ImportTable> = try sqltext.parse_csv(text, sqltext.CsvOptions { delimiter: '\t' })
+    let .Some(table) = move parsed else { return none }
+    if table.columns.is_empty() { return none }
+    for name in table.columns { if column_index(t.data.columns, name).is_none() { return none } }
+    let out: Vec<Vec<model.CellEdit>> = []
+    for row in table.rows {
+        let cells: Vec<model.CellEdit> = []
+        for c in 0..table.columns.len() {
+            if c < row.len() && row[c] is .Some(v) { cells.push(model.CellEdit { column: table.columns[c].clone(), value: .Some(v.clone()) }) }
+        }
+        out.push(move cells)
+    }
+    out
+}
+
+/// Stages a new row for each row copied. Returns the rows' places on screen.
+pub fn paste_rows(mut t: app.TableTab, clip: Option<app.RowClip>, text: str) -> Option<(u64, u64)> {
+    if !t.editable() {
+        t.notice = t.data.read_only.clone() ?? "Wait for the table to load"
+        return .None
+    }
+    let .Some(meta) = t.meta else { return .None }
+    let source: Vec<Vec<model.CellEdit>> = []
+    if clip is .Some(c) && c.text == text {
+        for row in c.rows { source.push([model.CellEdit { column: x.column.clone(), value: x.value.clone() } for x in row]) }
+    } else {
+        source = rows_of_text(t, text)
+    }
+    if source.is_empty() {
+        t.notice = "Nothing to paste: copy whole rows first (click a row, cmd-C)"
+        return .None
+    }
+    let ready: Vec<Vec<model.CellEdit>> = []
+    for row in source {
+        // Columns of another table that share no name would make empty rows.
+        if !row.is_empty() && !row.any({ c => column_index(t.data.columns, c.column).is_some() }) {
+            t.notice = "Not pasted: the copied rows share no column with this table"
+            return .None
+        }
+        ready.push(new_cells(t, meta, row))
+    }
+    let first = t.base.len() + t.staged.inserts.len()
+    let n = ready.len()
+    t.staged.remember()
+    for cells in ready { t.staged.push_insert([model.CellEdit { column: c.column.clone(), value: c.value.clone() } for c in cells], "") }
+    t.notice = if n == 1 { "1 new row staged. Review, then apply." } else { "$n new rows staged. Review, then apply." }
+    t.refresh()
+    .Some((first, first + n - 1))
 }
 
 pub fn column_kind(type_oid: u32) -> sqltext.ColumnKind { sqltext.kind_of_oid(type_oid) }

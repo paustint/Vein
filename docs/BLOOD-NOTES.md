@@ -74,3 +74,4 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `try x catch {..}` is not an `Option`; in a helper that cannot use `?`, pass the value in from the test body.
 - `ssh -v` through `ProxyJump` prints "Entering interactive session" from the inner `ssh -W` first; wait for "Local forwarding listening on 127.0.0.1 port N." instead.
 - Tests expect the TLS server and sshd as well: `scripts/pg-test.sh start-tls` and `scripts/ssh-test.sh start` (check.sh runs both).
+- `ffi` `ld_flags` refuses linker options such as `-Wl,-headerpad_max_install_names` (0.0.26): only paths inside the package and language, macro, warning, optimisation or system-dir flags.

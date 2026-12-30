@@ -104,6 +104,18 @@ pub fn Harness.send(mut t: testkit.Harness, move ev: ui.Input) needs { pq.Libpq,
 }
 
 /// The text of every node on screen.
+/// Shows the saved queries in place of the database.
+pub fn Harness.show_queries(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.root().child("cols").child("side").child("mode").child("queries"))
+}
+
+/// Picks a column in the filter bar's list, by typing its name and Enter.
+pub fn Harness.pick_filter_column(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.in_body("filter").child("column"))
+    t.fill(app.filter_column_id(), name)
+    t.key(.Enter)
+}
+
 pub fn Harness.screen(t: testkit.Harness) -> str { t.w.a11y.curr.name_bytes().to_str() ?? "?" }
 
 pub fn Harness.shows(t: testkit.Harness, text: str) -> bool { t.screen().contains(text) }
@@ -151,7 +163,7 @@ pub fn root() -> ui.Id { ui.key("win").child("all").child("page") }
 
 pub fn form(name: str) -> ui.Id { testkit.root().child("connect").child("form").child(name) }
 
-pub fn side(name: str) -> ui.Id { testkit.root().child("cols").child("side").child("list").child(name) }
+pub fn side(name: str) -> ui.Id { testkit.root().child("cols").child("side").child("scroller").child("list").child(name) }
 
 pub fn filter_field() -> ui.Id { testkit.root().child("cols").child("side").child("filter") }
 

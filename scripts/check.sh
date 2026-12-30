@@ -12,6 +12,8 @@ if [ "$(PGPASSWORD=testpw "$ROOT/scripts/pg-test.sh" psql -d postgres -tAc "sele
   "$ROOT/scripts/pg-test.sh" seed-big
 fi
 echo "== app (all packages)"; (cd "$ROOT" && blood check && blood test)
+if [ "$(uname -s)" = Linux ]; then echo "== shim.c"; "$ROOT/scripts/shim-test.sh"; fi
+echo "== mac-app.sh"; "$ROOT/scripts/mac-app-test.sh"
 for p in "$ROOT"/poc/{uipoc,edpoc,slice}; do
   echo "== ${p#"$ROOT"/}"; (cd "$p" && blood check && blood test)
 done

@@ -167,7 +167,8 @@ OpenPalette=key;PaletteText=field;PaletteMove=key;PaletteAccept=key;PalettePick=
 SearchText=field;FilterSchemas=field;SchemaCursor=key;ToggleCursorSchema=key;PinCursor=key;HideCursor=key
 FocusSearch=Search tables;FocusSchemaFilter=Filter schemas;ToggleSchema=key;OpenRelation=key;PinSchema=key;HideSchema=key
 HideMatching=Schemas: hide all;ToggleShowHidden=Schemas: show or conceal;TogglePinnedOnly=Schemas: only pinned
-PageSidebar=Scroll the sidebar;ScrollSidebar=Scroll the sidebar
+PageSidebar=Scroll the sidebar;ScrollSidebar=Scroll the sidebar;SidebarBar=Scroll the sidebar
+SidebarMode=Sidebar: show;FilterMenu=Add a column filter;FilterFind=field;FilterPickFirst=key;PickFilterOp=Change filter operator;Undo=Undo the last;Pointer=key
 ToggleObjects=Objects: list;ShowObject=Objects: show;ToggleFolder=Open or close folder;OpenScratch=key
 NewFolderDialog=New scratch folder;NewQueryIn=New query in folder;RenameFolderDialog=Rename folder;DeleteFolder=Delete empty folder
 RenameScratch=Rename scratch file;DeleteScratch=Delete scratch file;OpenFileDialog=Open SQL file
@@ -282,7 +283,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         t.click_schema("shop")
         t.click(testkit.side("g${gp_oid(t)}-Functions"))
         t.click_table("item")
-        t.fill(testkit.in_body("filter").child("column"), "price")
+        t.pick_filter_column("price")
         t.fill(testkit.in_body("filter").child("value"), "1")
         t.key(.Enter)
         gp_labels(t, mut labels)
@@ -405,6 +406,7 @@ test "[WIN-04] columns, values, objects, the sidebar and folders without the poi
         t.run_command("add a column filter")
         t.cmd('a')
         t.type_text("name")
+        t.key(.Enter)
         assert t.s.app.windows[0].tabs[0].table.filter_column == "name"
         t.run_command("focus results grid")
         t.key(.Right)
@@ -661,7 +663,7 @@ test "[WIN-05] filters, WHERE, sort and the window's size come back after a rest
             let _ = t.keychain.insert(t.s.app.windows[0].profile.account(), testkit.PASSWORD.clone())
             t.click_schema("shop")
             t.click_table("item")
-            t.fill(testkit.in_body("filter").child("column"), "price")
+            t.pick_filter_column("price")
             t.fill(testkit.in_body("filter").child("value"), "1")
             t.key(.Enter)
             t.fill(app.where_field_id(), "id > 5")

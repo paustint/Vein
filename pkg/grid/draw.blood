@@ -66,7 +66,12 @@ priv fn mark_bg(m: Option<grid.Mark>, selected: bool) -> u64 {
     if selected { BG_SELECTED } else { BG_PLAIN }
 }
 
-priv fn cell_look(bg: ui.Color, ink: ui.Color, line: ui.Color) -> ui.Style {
+/// Grid lines, header lines and the dim ink, in one place.
+pub const GRID_RULE: u32 = 0x34363d
+pub const HEADER_RULE: u32 = 0x676a76
+pub const EDGE_HOT: u32 = 0xe01e3c
+
+priv fn cell_look(bg: ui.Color, ink: ui.Color, line: ui.Color, right: bool) -> ui.Style {
     ui.Style {
         pad: ui.Insets.xy(CELL_PAD, 4.0)
         bg: .Some(bg)
@@ -74,31 +79,40 @@ priv fn cell_look(bg: ui.Color, ink: ui.Color, line: ui.Color) -> ui.Style {
         border_w: 1.0
         border: .Some(line)
         font: ui.Font.sized(12.0, ui.FACE_MONO)
-        skip_text_measure: true
+        // Alignment needs the text measured.
+        text_align: if right { .Some(.Right) } else { .None }
+        skip_text_measure: !right
         clip_children: true
     }
 }
 
 /// Declares the grid as one focusable container named `grid` in the current scope. Only the rows
-/// and columns that can be seen are declared. Call it in the scope whose `Id` is `s.id`.
+/// and columns that can be seen, and some to spare for a window being enlarged, are declared.
+/// Call it in the scope whose `Id` is `s.id`. It does not read the viewport's size through
+/// `width()`/`height()`, which would stop the window repainting while it is resized.
 pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
-    let win_w = v.width()
-    let win_h = v.height()
+    let win = v.vp()
     let ink = ui.Color.from_rgb(0xe6e6e6, 1.0)
     let faint = ui.Color.from_rgb(0x808289, 1.0)
-    let line = ui.Color.from_rgb(0x34363d, 1.0)
+    let line = ui.Color.from_rgb(GRID_RULE, 1.0)
+    let rule = ui.Color.from_rgb(HEADER_RULE, 1.0)
     let accent = ui.Color.from_rgb(0x6ea8ff, 1.0)
     let chrome = ui.Color.from_rgb(0x26282e, 1.0)
-    let looks: Vec<ui.StyleId> = Vec.with_capacity(BGS * 4)
-    for k in 0..BGS {
-        looks.push(v.style(cell_look(backdrop(k), ink, line)))
-        looks.push(v.style(cell_look(backdrop(k), faint, line)))
-        looks.push(v.style(cell_look(backdrop(k), ink, accent)))
-        looks.push(v.style(cell_look(backdrop(k), faint, accent)))
+    let looks: Vec<ui.StyleId> = Vec.with_capacity(BGS * 8)
+    for right in [false, true] {
+        for k in 0..BGS {
+            looks.push(v.style(cell_look(backdrop(k), ink, line, right)))
+            looks.push(v.style(cell_look(backdrop(k), faint, line, right)))
+            looks.push(v.style(cell_look(backdrop(k), ink, accent, right)))
+            looks.push(v.style(cell_look(backdrop(k), faint, accent, right)))
+        }
     }
-    let head = v.style(cell_look(chrome, ink, line))
-    let num = v.style(cell_look(chrome, faint, line))
+    let head = v.style(cell_look(chrome, ink, rule, false))
+    let head_right = v.style(cell_look(chrome, ink, rule, true))
+    let head_hot = v.style(cell_look(chrome, ink, ui.Color.from_rgb(EDGE_HOT, 1.0), false))
+    let num = v.style(cell_look(chrome, faint, line, true))
     let root = v.style(ui.Style { bg: .Some(backdrop(BG_PLAIN)), clip_children: true })
+    let clip = v.style(ui.Style { clip_children: true })
 
     let vis = s.visible_columns(d)
     let gutter = s.gutter(d)
@@ -107,7 +121,7 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
     let keys: Vec<str> = []
     let used = gutter
     let p = std.num.min(s.left, if vis.is_empty() { 0 } else { vis.len() - 1 })
-    while p < vis.len() && used < win_w {
+    while p < vis.len() && used < win.w + OVERDRAW {
         let col = vis[p]
         let w = s.width(d, col)
         cols.push(col)
@@ -116,84 +130,152 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
         used += w
         p += 1
     }
-    // Enough rows for the whole window: the container clips what its own height does not show.
-    let fits = std.num.max(((win_h - HEADER_H) / ROW_H).to_u64() + 1, 1)
+    // Enough rows for a window taller than this one: the container clips.
+    let fits = std.num.max(((win.h + OVERDRAW - HEADER_H) / ROW_H).to_u64() + 1, 1)
     let top = std.num.min(s.top, if d.rows.is_empty() { 0 } else { d.rows.len() - 1 })
     let end = std.num.min(top + fits, d.rows.len())
     let selected_rows_lo = std.num.min(s.anchor.row, s.cursor.row)
     let selected_rows_hi = std.num.max(s.anchor.row, s.cursor.row)
     let col_lo = std.num.min(s.anchor.col, s.cursor.col)
     let col_hi = std.num.max(s.anchor.col, s.cursor.col)
+    let hot: Option<u64> = if s.grab is .Resize { col, .. } { .Some(col) } else { s.edge_hover }
 
-    v.col("grid", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
-        v.row("header", ui.Box { h: .Fixed(HEADER_H) }) { mut v =>
-            v.text_box("corner", "#", .Fixed(gutter), .Fixed(HEADER_H), num)
-            for i in 0..cols.len() {
-                let col = cols[i]
-                let title = display_text(d.columns[col], fit(widths[i]))
-                for k in d.sort {
-                    if k.col == col { title.push(if k.desc { " ▼" } else { " ▲" }) }
-                }
-                v.text_box(keys[i], title, .Fixed(widths[i]), .Fixed(HEADER_H), head)
-            }
-        }
-        for r in top..end {
-            let in_rows = s.kind == .All || (r >= selected_rows_lo && r <= selected_rows_hi)
-            v.row_ix(r, ui.Box { h: .Fixed(ROW_H) }) { mut v =>
-                let row_mark = if d.row_marks.len() > 0 { d.row_marks.lookup(r) } else { Option<grid.Mark>.None }
-                let number = "${d.row_offset + r + 1}"
-                if row_mark is .Some(m) {
-                    number.push(match m {
-                        .Edited => " •"
-                        .Deleted => " −"
-                        .Inserted => " +"
-                        .Conflict => " !"
-                    })
-                }
-                let whole = in_rows && s.kind != .Cells
-                let num_style = if row_mark is .Some(_) || whole { looks[mark_bg(row_mark, whole) * 4 + 1] } else { num }
-                v.text_box("n", number, .Fixed(gutter), .Fixed(ROW_H), num_style)
-                for i in 0..cols.len() {
-                    let col = cols[i]
-                    let w = widths[i]
-                    if s.editing is .Some(e) && e.row == r && e.col == col {
-                        v.col_ix(col, ui.Box { w: .Fixed(w), h: .Fixed(ROW_H) }) { mut v =>
-                            editor(e.draft, e.original is .None && !e.dirty, w, mut v)
+    v.stack("grid", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("cells", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+                    v.row("header", ui.Box { h: .Fixed(HEADER_H) }) { mut v =>
+                        v.text_box("corner", "#", .Fixed(gutter), .Fixed(HEADER_H), num)
+                        for i in 0..cols.len() {
+                            let col = cols[i]
+                            let title = display_text(d.columns[col], fit(widths[i]))
+                            for k in d.sort {
+                                if k.col == col { title.push(if k.desc { " ▼" } else { " ▲" }) }
+                            }
+                            let look = if hot == .Some(col) { head_hot } else if d.is_numeric(col) { head_right } else { head }
+                            v.text_box(keys[i], title, .Fixed(widths[i]), .Fixed(HEADER_H), look)
                         }
-                    } else {
-                        let selected = in_rows && (s.kind != .Cells || (col >= col_lo && col <= col_hi))
-                        let at_cursor = s.kind == .Cells && r == s.cursor.row && col == s.cursor.col
-                        let is_null = true
-                        let text = "NULL"
-                        if col < d.rows[r].len() {
-                            if d.rows[r][col] is .Some(t) {
-                                is_null = false
-                                text = display_text(t, fit(w))
+                    }
+                    for r in top..end {
+                        let in_rows = s.kind == .All || (r >= selected_rows_lo && r <= selected_rows_hi)
+                        v.row_ix(r, ui.Box { h: .Fixed(ROW_H) }) { mut v =>
+                            let row_mark = if d.row_marks.len() > 0 { d.row_marks.lookup(r) } else { Option<grid.Mark>.None }
+                            let number = "${d.row_offset + r + 1}"
+                            if row_mark is .Some(m) {
+                                match m {
+                                    .Edited => number.push(" •")
+                                    .Deleted => number.push(" −")
+                                    // A new row has no number yet.
+                                    .Inserted => number = "NEW"
+                                    .Conflict => number.push(" !")
+                                }
+                            }
+                            let whole = in_rows && s.kind != .Cells
+                            let num_style = if row_mark is .Some(_) || whole { looks[BGS * 4 + mark_bg(row_mark, whole) * 4 + 1] } else { num }
+                            v.text_box("n", number, .Fixed(gutter), .Fixed(ROW_H), num_style)
+                            for i in 0..cols.len() {
+                                let col = cols[i]
+                                let w = widths[i]
+                                if s.editing is .Some(e) && e.row == r && e.col == col {
+                                    let wide = std.num.max(w, grid.EDIT_MIN_W)
+                                    v.col_ix(col, ui.Box { w: .Fixed(wide), h: .Fixed(ROW_H) }) { mut v =>
+                                        let required = d.is_required(col)
+                                        editor(e.draft, e.original is .None && !e.dirty, required, wide, faint, mut v)
+                                    }
+                                } else {
+                                    let selected = in_rows && (s.kind != .Cells || (col >= col_lo && col <= col_hi))
+                                    let at_cursor = s.kind != .All && r == s.cursor.row && col == s.cursor.col
+                                    let is_null = true
+                                    let text = "NULL"
+                                    if col < d.rows[r].len() {
+                                        if d.rows[r][col] is .Some(t) {
+                                            is_null = false
+                                            text = display_text(t, fit(w))
+                                        }
+                                    }
+                                    let bg = mark_bg(mark_of(d, r, col), selected)
+                                    let look = bg * 4 + (if is_null { 1 } else { 0 }) + (if at_cursor { 2 } else { 0 })
+                                    v.text_box(keys[i], text, .Fixed(w), .Fixed(ROW_H), looks[if d.is_numeric(col) { BGS * 4 + look } else { look }])
+                                }
                             }
                         }
-                        let bg = mark_bg(mark_of(d, r, col), selected)
-                        let look = bg * 4 + (if is_null { 1 } else { 0 }) + (if at_cursor { 2 } else { 0 })
-                        v.text_box(keys[i], text, .Fixed(w), .Fixed(ROW_H), looks[look])
                     }
+                    if d.rows.is_empty() { v.text("empty", "No rows", num) }
+                }
+                if s.has_vbar(d) {
+                    let (_, start, len) = s.vthumb(d)
+                    grid.vertical_bar(mut v, "vbar", HEADER_H, start, len)
                 }
             }
+            if s.max_left(d) > 0 {
+                let (_, start, len) = s.hthumb(d)
+                grid.horizontal_bar(mut v, "hbar", start, len)
+            }
         }
-        if d.rows.is_empty() { v.text("empty", "No rows", num) }
+        if s.over_null && s.null_button(d) is .Some(at) {
+            let required = if s.editing is .Some(e) { d.is_required(e.col) } else { false }
+            null_hint(at.0, at.1 + ROW_H, required, mut v)
+        }
     }
     v.on_input({ move e => react(s, d, move e) })
 }
 
-priv fn editor(draft: str, was_null: bool, w: f32, mut v: ui.View<grid.Msg>) {
-    let spec = ui.FieldSpec { w: .Fixed(std.num.max(w - 26.0, 22.0)), h: .Fixed(ROW_H) }
+/// The hint under the NULL button.
+priv fn null_hint(x: f32, y: f32, required: bool, mut v: ui.View<grid.Msg>) {
+    let look = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 3.0)
+        bg: .Some(ui.Color.from_rgb(0x3a3d46, 1.0))
+        color: .Some(ui.Color.from_rgb(0xf4eeee, 1.0))
+        font: ui.Font.sized(12.0, 0)
+    })
+    let text = if required { "Column is NOT NULL" } else { "Set this cell to NULL" }
+    v.col("tip", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.spacer("down", .Fill, .Fixed(y))
+        v.row("across", ui.Box { h: .Fixed(ROW_H) }) { mut v =>
+            v.spacer("over", .Fixed(std.num.max(x - 90.0, 0.0)), .Fixed(ROW_H))
+            v.text_box("text", text, .Fixed(170.0), .Fixed(ROW_H), look)
+        }
+    }
+}
+
+/// The inline field and its NULL button.
+priv fn editor(draft: str, was_null: bool, required: bool, w: f32, faint: ui.Color, mut v: ui.View<grid.Msg>) {
+    let field_w = w - grid.NULL_W
+    let spec = ui.FieldSpec { w: .Fixed(field_w), h: .Fixed(ROW_H) }
     v.row("edit", ui.Box { h: .Fixed(ROW_H) }) { mut v =>
-        v.col("value", ui.Box { w: .Fixed(std.num.max(w - 26.0, 22.0)) }) { mut v =>
+        v.col("value", ui.Box { w: .Fixed(field_w) }) { mut v =>
             v.field("editor", if was_null { "Cell value (NULL)" } else { "Cell value" }, draft, spec, { move t => grid.Msg.Draft { text: t } })
             v.on_key(.Enter, ui.Mods {}, grid.Msg.CommitEdit { advance: false })
             v.on_key(.Tab, ui.Mods {}, grid.Msg.CommitEdit { advance: true })
             v.on_key(.Escape, ui.Mods {}, grid.Msg.CancelEdit)
-            v.on_key(.Backspace, ui.Mods { cmd: true }, grid.Msg.SetNull)
         }
-        v.button("null", "∅", grid.Msg.SetNull)
+        let look = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(if required { 0x222429 } else { 0x34363d }, 1.0))
+            color: .Some(if required { faint } else { ui.Color.from_rgb(0xf4eeee, 1.0) })
+            hover_bg: if required { .None } else { .Some(ui.Color.from_rgb(0x4a4d59, 1.0)) }
+            pressed_bg: if required { .None } else { .Some(ui.Color.from_rgb(0x45506b, 1.0)) }
+            border_w: 1.5
+            border: .Some(ui.Color.from_rgb(0x55575f, 1.0))
+            pressed_border: .Some(ui.Color.from_rgb(EDGE_HOT, 1.0))
+            font: ui.Font.sized(11.0, 0)
+            radius: 4.0
+        })
+        v.button_box("null", "NULL", .Fixed(grid.NULL_W), .Fixed(ROW_H), look, if required { grid.Msg.NullRefused } else { grid.Msg.SetNull })
+        if required { v.describe(ui.DISABLED, "column is NOT NULL") }
+    }
+}
+
+/// The resize edge under the pointer, and the shape the pointer should have there.
+priv fn pointer_at(s: grid.State, d: grid.Data, x: f32, y: f32) -> (Option<u64>, ui.PointerCursor) {
+    let over_bar = (s.has_vbar(d) && x >= s.view_w - grid.BAR_W) || (s.max_left(d) > 0 && y >= s.view_h - grid.BAR_W)
+    if over_bar { return (.None, ui.PointerCursor.Default) }
+    match s.hit(d, x, y) {
+        .Edge { col } => (.Some(col), ui.PointerCursor.ResizeEW)
+        .Cell { row, .. } => {
+            let editable = d.read_only is .None && !(mark_of(d, row, 0) == .Some(.Deleted))
+            (.None, if editable { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
+        }
+        _ => (.None, ui.PointerCursor.Default)
     }
 }
 
@@ -212,12 +294,24 @@ priv fn react(s: grid.State, d: grid.Data, move e: ui.InputEvent) -> ui.Reply<gr
             .Send(.Pointer { phase: .Down, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks, right: button == .Right, shift: e.mods.shift })
         }
         .Move => {
-            if s.grab == .Idle { return .Pass }
+            if s.grab == .Idle {
+                // Only a change of what is under the pointer is worth a message.
+                let (edge, shape) = pointer_at(s, d, x, y)
+                let over_null = if s.null_button(d) is .Some(at) { x >= at.0 && x < at.0 + grid.NULL_W && y >= at.1 && y < at.1 + ROW_H } else { false }
+                let shape = if over_null { ui.PointerCursor.Default } else { shape }
+                if edge != s.edge_hover || shape != s.pointer || over_null != s.over_null { return .Send(.Hover { col: edge, shape, over_null }) }
+                if w != s.view_w || h != s.view_h { return .Send(.Viewport { w, h }) }
+                return .Pass
+            }
             .Send(.Pointer { phase: .Move, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks: 0, right: false, shift: e.mods.shift })
         }
         .Up { .. } => {
             if s.grab == .Idle { return .Pass }
             .Send(.Pointer { phase: .Up, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks: 0, right: false, shift: e.mods.shift })
+        }
+        .Leave => {
+            if (s.edge_hover is .None && s.pointer == ui.PointerCursor.Default && !s.over_null) || s.grab != .Idle { return .Pass }
+            .Send(.Hover { col: .None, shape: ui.PointerCursor.Default, over_null: false })
         }
         .Cancel => {
             if s.grab == .Idle { return .Pass }
@@ -235,8 +329,8 @@ priv fn react(s: grid.State, d: grid.Data, move e: ui.InputEvent) -> ui.Reply<gr
                 // cmd-Enter belongs to the application (run).
                 .Enter => !cmd
                 .Up | .Down | .Left | .Right | .PageUp | .PageDown | .Home | .End | .Tab | .Delete | .Backspace => true
-                .Escape => s.kind != .Cells || s.anchor != s.cursor
-                .Char { ch } => cmd && (ch == 'a' || ch == 'A' || ch == 'c' || ch == 'C')
+                .Escape => !cmd
+                .Char { ch } => cmd && !(e.mods.shift && (ch == 'z' || ch == 'Z' || ch == 'v' || ch == 'V')) && (ch == 'a' || ch == 'A' || ch == 'c' || ch == 'C' || ch == 'v' || ch == 'V' || ch == 'z' || ch == 'Z')
                 _ => false
             }
             if !wanted { return .Pass }

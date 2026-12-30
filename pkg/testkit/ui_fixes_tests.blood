@@ -1,0 +1,335 @@
+/// The sidebar, row selection and copy/paste, the NULL button, the filter lists,
+/// the query library and the pointer, all through wheel, pointer and key events.
+namespace testkit
+
+priv fn ux_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.item(
+            id serial primary key,
+            code int generated always as identity,
+            name text not null,
+            price int,
+            double int generated always as (price * 2) stored);
+        insert into shop.item(name, price) select 'item-' || g, g from generate_series(1, 4) g;
+        """)
+}
+
+priv fn ux_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn ux_value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "NULL" }
+}
+
+priv fn ux_open(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table("item")
+}
+
+priv fn ux_click_cell(mut t: testkit.Harness, row: u64, col: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(row, col)
+    t.click_at(x, y)
+    // The harness has no clock, so a second click here counts as a double click.
+    if t.s.app.windows[0].tabs[0].grid.editing is .Some(_) { t.key(.Escape) }
+}
+
+priv fn ux_list() -> ui.Id { testkit.root().child("cols").child("side").child("scroller").child("list") }
+
+priv fn ux_wheel(mut t: testkit.Harness, dy: f32) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let .Some(r) = t.w.rect_of(ux_list()) else { assert false; return }
+    t.send(.Wheel { x: r.x + 40.0, y: r.y + 100.0, dy, precise: true })
+}
+
+test "[NAV-01] the sidebar wheel follows the system's direction, keeps fractions, stops at both ends and has a draggable bar" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch")?
+        for n in 100..180 { std.sys.write_text("$root/scratch/q$n.sql", "select $n")? }
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("postgres")
+        t.show_queries()
+        assert t.shows("q100.sql") && !t.shows("q179.sql")
+        // Positive dy is down the list, as in the grid.
+        ux_wheel(mut t, 220.0)
+        assert !t.shows("q100.sql") && t.shows("q111.sql")
+        assert t.s.app.windows[0].sidebar.queries_offset == 220.0
+        // Small trackpad deltas add up instead of being dropped or jumping.
+        for _ in 0..44 { ux_wheel(mut t, 0.5) }
+        assert t.s.app.windows[0].sidebar.queries_offset == 242.0
+        assert !t.shows("q109.sql") && t.shows("q110.sql")
+        // Far past the end, one step back moves at once.
+        ux_wheel(mut t, 100000.0)
+        assert t.shows("q179.sql")
+        let end = t.s.app.windows[0].sidebar.queries_offset
+        ux_wheel(mut t, -44.0)
+        assert t.s.app.windows[0].sidebar.queries_offset == end - 44.0 && !t.shows("q179.sql")
+        ux_wheel(mut t, -100000.0)
+        assert t.s.app.windows[0].sidebar.queries_offset == 0.0 && t.shows("q100.sql")
+        ux_wheel(mut t, 66.0)
+        assert t.s.app.windows[0].sidebar.queries_offset == 66.0
+        ux_wheel(mut t, -100000.0)
+        // Dragging the thumb to the foot of the bar reaches the last file.
+        let .Some(bar) = t.w.rect_of(testkit.root().child("cols").child("side").child("scroller").child("bar")) else { assert false; return }
+        let x = bar.x + bar.w / 2.0
+        t.send(.Down { x, y: bar.y + 4.0 })
+        t.send(.Move { x, y: bar.y + bar.h + 200.0 })
+        t.send(.Up { x, y: bar.y + bar.h + 200.0 })
+        assert t.shows("q179.sql")
+        t.send(.Move { x, y: bar.y })
+        assert t.shows("q179.sql")
+    }
+}
+
+test "[SQL-02] the sidebar switches between the database and the library of saved queries" {
+    provide { pq.Libpq, std.sys.Host } {
+        ux_seed("dbx_ux_library")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch/reports")?
+        std.sys.write_text("$root/scratch/reports/sales.sql", "select 'sales'")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_ux_library")
+        assert t.shows("Schemas") && !t.shows("sales.sql")
+        t.show_queries()
+        assert t.shows("sales.sql") && t.shows("reports/") && t.shows("+ New query") && !t.shows("Schemas")
+        t.click(testkit.side("frreports/sales.sql").child("freports/sales.sql"))
+        assert t.shows("select 'sales'") && t.shows("sales.sql")
+        t.click(testkit.root().child("cols").child("side").child("mode").child("database"))
+        assert t.shows("Schemas")
+        ux_drop("dbx_ux_library")
+    }
+}
+
+test "[DATA-07] cmd-C and cmd-V duplicate rows as new ones without their generated keys, and cmd-Z takes them back" {
+    provide { pq.Libpq, std.sys.Host } {
+        ux_seed("dbx_ux_paste")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ux_open(mut t, "dbx_ux_paste")
+        ux_click_cell(mut t, 1, 2)
+        t.key(.Down, ui.Mods { shift: true })
+        t.cmd('c')
+        assert t.clipboard.contains("item-2") && t.clipboard.contains("item-3")
+        t.cmd('v')
+        let tab = t.s.app.windows[0].tabs[0]
+        assert tab.table.staged.inserts.len() == 2
+        for cells in tab.table.staged.inserts {
+            assert cells.len() == 2
+            for c in cells { assert c.column == "name" || c.column == "price" }
+        }
+        // The new rows are selected, in view and marked.
+        let picked = tab.grid.selection(tab.table.data)
+        assert picked is .Some(s) && s.first_row == 4 && s.last_row == 5 && s.whole_rows
+        assert t.shows("NEW")
+        t.cmd('z')
+        assert t.s.app.windows[0].tabs[0].table.staged.is_empty() && !t.shows("NEW")
+        // Text another program put there, under a line of column names.
+        t.clipboard = "name\tprice\nfrom-elsewhere\t9"
+        ux_click_cell(mut t, 0, 2)
+        t.cmd('v')
+        assert t.s.app.windows[0].tabs[0].table.staged.inserts.len() == 1
+        t.clipboard = "just some words"
+        ux_click_cell(mut t, 0, 2)
+        t.cmd('v')
+        assert t.s.app.windows[0].tabs[0].table.staged.inserts.len() == 1 && t.shows("Nothing to paste")
+        // Applied, the database gives each copy its own keys.
+        t.cmd('z')
+        ux_click_cell(mut t, 0, 2)
+        t.cmd('c')
+        t.cmd('v')
+        t.cmd('s')
+        t.cmd('s')
+        assert ux_value("dbx_ux_paste", "select count(*) from shop.item where name = 'item-1'") == "2"
+        assert ux_value("dbx_ux_paste", "select count(distinct id) || ' ' || count(distinct code) from shop.item") == "5 5"
+        ux_drop("dbx_ux_paste")
+    }
+}
+
+test "[EDIT-02] cmd-Backspace and Delete on a clicked row stage its deletion and never NULL" {
+    provide { pq.Libpq, std.sys.Host } {
+        ux_seed("dbx_ux_delete")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ux_open(mut t, "dbx_ux_delete")
+        ux_click_cell(mut t, 1, 3)
+        t.key(.Backspace, ui.Mods { cmd: true })
+        let tab = t.s.app.windows[0].tabs[0]
+        assert tab.table.staged.count() == 1 && tab.table.staged.rows[0].delete && tab.table.staged.rows[0].cells.is_empty()
+        ux_click_cell(mut t, 2, 3)
+        t.key(.Delete)
+        assert t.s.app.windows[0].tabs[0].table.staged.count() == 2
+        t.cmd('z')
+        assert t.s.app.windows[0].tabs[0].table.staged.count() == 1
+        t.cmd('z')
+        assert t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        // "Set cell to NULL" on a selected row empties the focused cell only.
+        ux_click_cell(mut t, 0, 3)
+        t.run_command("set cell to null")
+        let edit = t.s.app.windows[0].tabs[0].table.staged.rows[0]
+        assert edit.cells.len() == 1 && edit.cells[0].column == "price" && edit.cells[0].value is .None
+        // Numbers are right aligned.
+        let data = t.s.app.windows[0].tabs[0].table.data
+        assert data.is_numeric(0) && data.is_numeric(3) && !data.is_numeric(2)
+        ux_drop("dbx_ux_delete")
+    }
+}
+
+test "[EDIT-01] the editor's button says NULL, explains itself on hover and is off for a NOT NULL column" {
+    provide { pq.Libpq, std.sys.Host } {
+        ux_seed("dbx_ux_null")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ux_open(mut t, "dbx_ux_null")
+        let (nx, ny) = t.cell(0, 2)
+        t.click_at(nx, ny)
+        t.key(.Enter)
+        let button = t.s.app.windows[0].tabs[0].grid.row_id(0).index(2).child("edit").child("null")
+        let .Some(b) = t.w.rect_of(button) else { assert false; return }
+        t.send(.Move { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 })
+        assert t.shows("Column is NOT NULL")
+        t.click(button)
+        assert t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        t.key(.Escape)
+        let (px, py) = t.cell(1, 3)
+        t.click_at(px, py)
+        t.key(.Enter)
+        let button = t.s.app.windows[0].tabs[0].grid.row_id(1).index(3).child("edit").child("null")
+        let .Some(b) = t.w.rect_of(button) else { assert false; return }
+        t.send(.Move { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 })
+        assert t.shows("Set this cell to NULL")
+        t.click(button)
+        let edit = t.s.app.windows[0].tabs[0].table.staged.rows[0]
+        assert edit.cells.len() == 1 && edit.cells[0].column == "price" && edit.cells[0].value is .None
+        ux_drop("dbx_ux_null")
+    }
+}
+
+test "[DATA-04] the filter's column and operator are picked from lists, hidden columns included" {
+    provide { pq.Libpq, std.sys.Host } {
+        ux_seed("dbx_ux_filter")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ux_open(mut t, "dbx_ux_filter")
+        ux_click_cell(mut t, 0, 3)
+        t.run_command("hide current column")
+        t.click(testkit.in_body("filter").child("column"))
+        assert t.shows("price    integer") && t.shows("name    text") && t.shows("double    integer")
+        let options = testkit.in_body("filter_menu").child("panel").child("options")
+        t.click(options.child("opt3"))
+        assert t.s.app.windows[0].tabs[0].table.filter_column == "price" && !t.shows("name    text")
+        t.click(testkit.in_body("filter").child("op"))
+        assert t.shows("is null") && t.shows("starts with")
+        t.click(options.child("opt5"))
+        assert t.s.app.windows[0].tabs[0].table.filter_op == .Ge
+        t.fill(testkit.in_body("filter").child("value"), "3")
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[0].table.base.len() == 2
+        // Escape closes a list without choosing.
+        t.click(testkit.in_body("filter").child("column"))
+        t.key(.Escape)
+        assert !t.shows("name    text") && t.s.app.windows[0].tabs[0].table.filter_column == "price"
+        ux_drop("dbx_ux_filter")
+    }
+}
+
+test "[WIN-04] Escape leaves the grid, the buttons take Tab, Return and Space, and focus is ringed" {
+    provide { pq.Libpq, std.sys.Host } {
+        ux_seed("dbx_ux_keys")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ux_open(mut t, "dbx_ux_keys")
+        ux_click_cell(mut t, 0, 2)
+        // The first Escape lets go of the row, the second of the grid.
+        t.key(.Escape)
+        t.key(.Escape)
+        assert ui.Scene.focused(t.w) == testkit.action("next")
+        assert ui.Scene.focus_visible(t.w)
+        t.key(.Tab)
+        assert ui.Scene.focused(t.w) == testkit.action("count")
+        t.key(.Enter)
+        assert t.shows("4 rows")
+        t.key(.Tab)
+        assert ui.Scene.focused(t.w) == testkit.action("structure")
+        t.key(.Space)
+        assert t.s.app.windows[0].tabs[0].table.show_structure
+        ux_drop("dbx_ux_keys")
+    }
+}
+
+test "[DATA-06] the pointer shows resize over a column edge and a text cursor over cells and the editor" {
+    provide { pq.Libpq, std.sys.Host } {
+        ux_seed("dbx_ux_pointer")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ux_open(mut t, "dbx_ux_pointer")
+        let (x, y) = t.cell(0, 0)
+        let tab = t.s.app.windows[0].tabs[0]
+        t.send(.Move { x: x + tab.grid.width(tab.table.data, 0) / 2.0, y: y - grid.ROW_H })
+        assert t.s.app.windows[0].pointer == ui.PointerCursor.ResizeEW
+        t.send(.Move { x, y })
+        assert t.s.app.windows[0].pointer == ui.PointerCursor.Text
+        t.send(.Move { x: 20.0, y: 400.0 })
+        assert t.s.app.windows[0].pointer == ui.PointerCursor.Default
+        t.cmd('t')
+        let .Some(r) = t.w.rect_of(testkit.in_body("editor_area")) else { assert false; return }
+        t.send(.Move { x: r.x + 100.0, y: r.y + 40.0 })
+        assert t.s.app.windows[0].pointer == ui.PointerCursor.Text
+        t.send(.Move { x: 20.0, y: 400.0 })
+        assert t.s.app.windows[0].pointer == ui.PointerCursor.Default
+        ux_drop("dbx_ux_pointer")
+    }
+}
+
+test "[WIN-05] the window can be laid out again while it is resized: no view reads its size" {
+    provide { pq.Libpq, std.sys.Host } {
+        ux_seed("dbx_ux_resize")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        ux_open(mut t, "dbx_ux_resize")
+        assert !ui.Scene.reads_viewport(t.w)
+        t.cmd('t')
+        assert !ui.Scene.reads_viewport(t.w)
+        ux_drop("dbx_ux_resize")
+    }
+}
+
+test "[WIN-02] the top left of the window is left clear for the traffic lights" {
+    provide { pq.Libpq, std.sys.Host } {
+        ux_seed("dbx_ux_titlebar")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        let .Some(form) = t.w.rect_of(testkit.root().child("connect")) else { assert false; return }
+        assert form.y >= app.TITLEBAR_H
+        ux_open(mut t, "dbx_ux_titlebar")
+        let .Some(side) = t.w.rect_of(testkit.root().child("cols")) else { assert false; return }
+        assert side.y >= app.TITLEBAR_H
+        ux_drop("dbx_ux_titlebar")
+    }
+}

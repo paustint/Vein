@@ -182,6 +182,7 @@ pub fn show_result(mut q: app.QueryTab, index: u64) {
     let r = q.results[index]
     q.data.columns = [c.name.clone() for c in r.columns]
     q.data.rows = [row.clone() for row in r.rows]
+    q.data.numeric = [app.is_number(c.type_oid) for c in r.columns]
     q.data.read_only = .Some("Query results are read-only. Open the table to edit.")
 }
 

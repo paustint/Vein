@@ -13,7 +13,15 @@ pub struct Tunnel {
     pub port: u64
     pub since_ns: u64
     pub ready: bool = false
+    /// What it was opened with, to open it again on another port.
+    pub dest: str = ""
+    pub target: str = ""
+    pub remote: u64 = 0
+    pub tries: u64 = 0
 }
+
+/// A port picked by chance can be in use; another is tried this many times.
+pub const TUNNEL_TRIES: u64 = 5
 
 priv fn name_byte(b: u8) -> bool {
     (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 45u8 || b == 95u8
@@ -46,6 +54,16 @@ pub fn tunnel_args(dest: str, local: u64, target: str, port: u64) -> Vec<str> {
 
 /// Runs `words` until `$$0.stop` appears or the app is gone, then ends it.
 pub const TUNNEL_SCRIPT: str = "app=$$1; shift; \"$$@\" >\"$$0.out\" 2>&1 </dev/null & p=$$!; while kill -0 $$p 2>/dev/null && kill -0 $$app 2>/dev/null && [ ! -e \"$$0.stop\" ]; do sleep 0.1; done; kill $$p 2>/dev/null; wait $$p 2>/dev/null; if [ -e \"$$0.stop\" ]; then rm -f \"$$0.stop\" \"$$0.out\"; else echo gone >\"$$0.status\"; fi"
+
+/// Whether ssh's debug output says the local end accepts connections.
+/// "Local forwarding listening" is written before the socket is bound, so the
+/// channel made for the listener, once `listen` has succeeded, is what counts.
+/// Not "Entering interactive session": a jump host's own ssh says that before
+/// ours is listening.
+pub fn tunnel_listening(output: str, port: u64) -> bool {
+    let parts = std.text.split(output, "Local forwarding listening on 127.0.0.1 port $port.")
+    parts.len() > 1 && (parts[1].contains("port listener") || parts[1].contains("port-listener"))
+}
 
 /// ssh's own account of what went wrong, without the debugging lines.
 pub fn tunnel_failure(output: str) -> str {

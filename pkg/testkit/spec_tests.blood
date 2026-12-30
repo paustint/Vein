@@ -225,6 +225,7 @@ test "[SQL-02] scratch folders: create, write in, move into, rename and delete" 
         let t = testkit.start(root)
         defer t.close()
         t.connect("dbx_sp_folders")
+        t.show_queries()
         assert t.shows("v reports/") && t.shows("sales.sql") && t.shows("> old/") == false && t.shows("v old/")
         t.click(testkit.side("drreports").child("dreports"))
         assert t.shows("> reports/") && !t.shows("sales.sql") && t.shows("loose.sql")
@@ -865,6 +866,10 @@ priv const SP_FAKE_SSH: str = """
         with open(os.path.join(here, "ssh.log"), "a") as f:
             f.write(json.dumps({"pid": os.getpid(), "args": args}) + "\\n")
         dest = args[-1]
+        if dest == "crowded" and not os.path.exists(os.path.join(here, "crowded")):
+            open(os.path.join(here, "crowded"), "w").close()
+            sys.stderr.write("bind [127.0.0.1]:1: Address already in use\\n")
+            sys.exit(255)
         if dest == "nowhere":
             sys.stderr.write("debug1: Reading configuration\\nssh: Could not resolve hostname nowhere\\n")
             sys.exit(255)
@@ -874,6 +879,7 @@ priv const SP_FAKE_SSH: str = """
         server.bind((bind, int(local)))
         server.listen()
         sys.stderr.write("debug1: Local forwarding listening on %s port %s.\\n" % (bind, local))
+        sys.stderr.write("debug1: channel 0: new port-listener [port listener]\\n")
         sys.stderr.write("debug1: Entering interactive session.\\n")
         sys.stderr.flush()
         def pipe(a, b):
@@ -1133,5 +1139,32 @@ test "[CONN-07] a connection that fails with tabs open can be given its password
         assert t.s.app.windows[0].conn is .Connected
         assert t.shows("shop.item") && !t.shows("Not connected")
         drop("dbx_sp_repass")
+    }
+}
+
+test "[CONN-05] a tunnel is ready only once ssh has its listener, not when it says it will" {
+    let early = "debug1: Local forwarding listening on 127.0.0.1 port 5000.\n"
+    assert !host.tunnel_listening(early, 5000)
+    assert !host.tunnel_listening("${early}debug1: Entering interactive session.\n", 5000)
+    assert host.tunnel_listening("${early}debug1: channel 0: new port-listener [port listener]\n", 5000)
+    assert host.tunnel_listening("${early}debug1: channel 0: new [port listener]\n", 5000)
+    assert !host.tunnel_listening("${early}debug1: channel 0: new [port listener]\n", 5001)
+}
+
+test "[CONN-05] a tunnel whose port is taken is opened again on another" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_crowded")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/fake_ssh.py", SP_FAKE_SSH)?
+        let t = testkit.start(root)
+        defer t.close()
+        t.host.ssh = ["python3", "-I", "$root/fake_ssh.py"]
+        sp_tunnel_form(mut t, "dbx_sp_crowded", "crowded")
+        assert t.s.app.windows[0].conn is .Connected
+        assert std.text.split(sp_read("$root/ssh.log"), "\"pid\"").len() == 3
+        t.click(testkit.status("disconnect"))
+        sp_drop("dbx_sp_crowded")
     }
 }

@@ -222,6 +222,14 @@ priv fn dump_dialog(w: app.Win, d: app.Dump, l: app.Look, mut v: ui.View<app.Act
 /// The first lines of a long text.
 priv fn lines(mut v: ui.View<app.Act>, text: str, l: app.Look) {
     let owned = text.clone()
+    // What went wrong goes first: the end of a long output can be out of sight.
+    let e: u64 = 0
+    for line in owned.lines() {
+        if line.contains("ERROR") && e < 5 {
+            app.text_line(mut v, "error$e", line.clone(), l.bad)
+            e += 1
+        }
+    }
     let n: u64 = 0
     for line in owned.lines() {
         if n >= 20 {

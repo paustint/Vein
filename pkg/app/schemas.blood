@@ -40,7 +40,7 @@ pub fn save_prefs(mut x: app.Ctx) {
 
 pub fn set_filter(mut w: app.Win, text: str) {
     w.sidebar.filter = text.clone()
-    w.sidebar.top = 0
+    w.sidebar.offset = 0.0
     w.sidebar.cursor = if text.trim().is_empty() { .None } else { .Some(0) }
 }
 
@@ -106,7 +106,7 @@ pub fn mark_matching(mut s: app.App, i: u64, hide_them: bool) {
     if names.len() > 0 {
         s.windows[i].sidebar.filter = ""
         s.windows[i].sidebar.cursor = .None
-        s.windows[i].sidebar.top = 0
+        s.windows[i].sidebar.offset = 0.0
         app.save_prefs(mut s.ctx)
     }
 }

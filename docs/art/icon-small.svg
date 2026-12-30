@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="ground" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#231013"/><stop offset=".55" stop-color="#0c0c0c"/><stop offset="1" stop-color="#0c0c0c"/></linearGradient>
+<linearGradient id="blood" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#ff3d57"/><stop offset=".5" stop-color="#e01e3c"/><stop offset="1" stop-color="#8f0b22"/></linearGradient>
+<clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+<clipPath id="vee"><path d="M186 236L404 236L512 590L620 236L838 236L616 808L408 808Z"/></clipPath>
+</defs>
+<rect x="100" y="112" width="824" height="824" rx="185" fill="#000" opacity=".28"/>
+<g clip-path="url(#tile)">
+<rect x="100" y="100" width="824" height="824" fill="url(#ground)"/>
+
+<path fill="url(#blood)" stroke="#0c0c0c" stroke-width="30" stroke-linejoin="round" paint-order="stroke" d="M186 236L404 236L512 590L620 236L838 236L616 808L408 808Z"/>
+<g clip-path="url(#vee)"></g>
+</g>
+<rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="#f4eeee" stroke-opacity=".12" stroke-width="4"/>
+</svg>

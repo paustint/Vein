@@ -508,7 +508,7 @@ priv fn deliver(move events: Vec<dbcore.Event>, mut out: Vec<app.Msg>) {
 }
 
 /// Collects whatever the database has sent, without blocking.
-pub fn Host.tick(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+pub fn Host.tick(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     collect_tools(mut h, mut out)
     watch_tunnels(mut h, mut out)
     let events: Vec<dbcore.Event> = []
@@ -517,7 +517,7 @@ pub fn Host.tick(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.
 }
 
 /// Blocks until the database is idle. For tests and tools.
-pub fn Host.settle(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+pub fn Host.settle(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let events: Vec<dbcore.Event> = []
     h.driver.run_until_idle(mut events)
     deliver(move events, mut out)
@@ -656,8 +656,18 @@ priv fn open_tunnel(mut h: host.Host, win: u64, id: u64, dest: str, target: str,
     let refusal = host.tunnel_refusal(dest, target)
     if !refusal.is_empty() { return move refusal }
     let prefix = "${h.config_dir}/ssh-$id-${std.sys.Process.pid()}"
-    // A port picked at random; ssh refuses to start when it is taken.
-    let local = 20000 + (std.perf.now_ns() / 1000) % 40000
+    let local = pick_port(0)
+    if !spawn_tunnel(h, prefix, dest, target, port, local) { return "Could not start ssh" }
+    h.tunnels.push(host.Tunnel { id, win, prefix: move prefix, port: local, since_ns: std.perf.now_ns(), dest: dest.clone(), target: target.clone(), remote: port })
+    ""
+}
+
+/// A port picked at random; ssh refuses to start when it is taken.
+priv fn pick_port(tries: u64) -> u64 needs { std.sys.Clock } {
+    20000 + (std.perf.now_ns() / 1000 + tries * 7919) % 40000
+}
+
+priv fn spawn_tunnel(h: host.Host, prefix: str, dest: str, target: str, port: u64, local: u64) -> bool needs { std.sys.Env, std.sys.Process } {
     let cmd = std.sys.command("/bin/sh")
     let wrapped = "(${host.TUNNEL_SCRIPT}) </dev/null >/dev/null 2>&1 &"
     let words: Vec<str> = ["-c", move wrapped, prefix.clone(), "${std.sys.Process.pid()}"]
@@ -670,9 +680,7 @@ priv fn open_tunnel(mut h: host.Host, win: u64, id: u64, dest: str, target: str,
     cmd.env = .Some(move env)
     cmd.timeout_ns = 10000000000
     let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    if ran.is_none() { return "Could not start ssh" }
-    h.tunnels.push(host.Tunnel { id, win, prefix: move prefix, port: local, since_ns: std.perf.now_ns() })
-    ""
+    ran.is_some()
 }
 
 priv fn close_tunnel(mut h: host.Host, id: u64) needs { std.sys.Fs } {
@@ -688,7 +696,7 @@ priv fn close_tunnel(mut h: host.Host, id: u64) needs { std.sys.Fs } {
     }
 }
 
-priv fn watch_tunnels(mut h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+priv fn watch_tunnels(mut h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let i: u64 = 0
     while i < h.tunnels.len() {
         let id = h.tunnels[i].id
@@ -701,12 +709,27 @@ priv fn watch_tunnels(mut h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.F
         let said = read("$prefix.out") ?? ""
         let gone = exists("$prefix.status")
         let late = (std.perf.now_ns() - h.tunnels[i].since_ns) / 1000000 > host.TUNNEL_WAIT_MS
-        // Not "Entering interactive session": a jump host's own ssh says that
-        // before ours is listening.
-        if said.contains("Local forwarding listening on 127.0.0.1 port ${h.tunnels[i].port}.") && !gone {
+        if host.tunnel_listening(said, h.tunnels[i].port) && !gone {
             h.tunnels[i].ready = true
             out.push(app.Msg { win, act: .TunnelReady { tunnel: id, port: h.tunnels[i].port } })
             i += 1
+        } else if gone && said.contains("Address already in use") && h.tunnels[i].tries < host.TUNNEL_TRIES {
+            let tries = h.tunnels[i].tries + 1
+            let local = pick_port(tries)
+            let _ = try std.sys.Fs.remove("$prefix.status")
+            let _ = try std.sys.Fs.remove("$prefix.out")
+            let dest = h.tunnels[i].dest.clone()
+            let target = h.tunnels[i].target.clone()
+            let started = spawn_tunnel(h, prefix, dest, target, h.tunnels[i].remote, local)
+            h.tunnels[i].tries = if started { tries } else { host.TUNNEL_TRIES }
+            h.tunnels[i].port = local
+            h.tunnels[i].since_ns = std.perf.now_ns()
+            if !started {
+                out.push(app.Msg { win, act: .TunnelFailed { tunnel: id, message: "Could not start ssh" } })
+                close_tunnel(mut h, id)
+            } else {
+                i += 1
+            }
         } else if gone || late {
             let message = if gone { host.tunnel_failure(said) } else { "ssh did not connect in time" }
             out.push(app.Msg { win, act: .TunnelFailed { tunnel: id, message: move message } })

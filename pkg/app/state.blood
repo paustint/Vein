@@ -14,6 +14,17 @@ pub struct SchemaNode {
     pub loading: bool = true
 }
 
+/// Which of the filter bar's lists is open.
+@derive(Copy, Eq)
+pub enum FilterMenu { Closed, Column, Op }
+
+/// The rows last copied, so that pasting them keeps NULL apart from empty text.
+pub struct RowClip {
+    /// What was put on the clipboard: pasting uses these rows only while it is still there.
+    pub text: str
+    pub rows: Vec<Vec<model.CellEdit>>
+}
+
 pub struct Sidebar {
     pub schemas: Vec<model.Schema> = []
     pub open: Vec<app.SchemaNode> = []
@@ -22,7 +33,15 @@ pub struct Sidebar {
     pub matches: Vec<model.Relation> = []
     pub search_job: u64 = 0
     pub show_system: bool = false
-    pub top: u64 = 0
+    /// The Queries library is shown instead of the database.
+    pub queries: bool = false
+    /// Scroll positions in points, of the database list and of the library.
+    pub offset: f32 = 0.0
+    pub queries_offset: f32 = 0.0
+    /// The list's height, as the last pointer event measured it; 0 before one.
+    pub view_h: f32 = 0.0
+    /// Where the scrollbar's thumb is held, while it is being dragged.
+    pub drag: Option<f32> = .None
     pub loading: bool = false
     /// The schema filter box (CAT-05).
     pub filter: str = ""
@@ -67,6 +86,9 @@ pub struct TableTab {
     pub filter_column: str = ""
     pub filter_op: model.FilterOp = .Eq
     pub filter_value: str = ""
+    pub filter_menu: app.FilterMenu = app.FilterMenu.Closed
+    /// Narrows the column list.
+    pub filter_find: str = ""
     pub where_draft: str = ""
     /// Position while stepping through the WHERE history with the arrows.
     pub history_at: Option<u64> = .None
@@ -252,6 +274,8 @@ pub struct Win {
     pub now: u64 = 0
     /// Text in the saved-connection search box.
     pub conn_search: str = ""
+    /// The pointer shape last asked of the window.
+    pub pointer: ui.PointerCursor = ui.PointerCursor.Default
 }
 
 /// What a finished job was for.
@@ -332,6 +356,7 @@ pub enum Effect {
     /// Answers `TunnelReady` or `TunnelFailed`.
     OpenTunnel { win: u64, tunnel: u64, ssh: str, host: str, port: u64 }
     CloseTunnel { tunnel: u64 }
+    SetCursor { win: u64, shape: ui.PointerCursor }
     /// Answers `CatalogLoaded` when there is a cache for the account.
     LoadCatalog { win: u64, account: str }
     SaveCatalog { account: str, json: str }
@@ -353,6 +378,7 @@ pub struct Ctx {
     pub prefs: model.Prefs = model.Prefs {}
     /// The session file as last saved, and whether the windows are being torn down.
     pub saved_session: str = ""
+    pub row_clip: Option<app.RowClip> = .None
     pub quitting: bool = false
     priv last_job: u64 = 0
     priv last_tab: u64 = 0
@@ -444,7 +470,11 @@ pub enum Act {
     ToggleSchema { oid: str }
     OpenRelation { rel: model.Relation }
     ToggleSystem
-    ScrollSidebar { rows: i64 }
+    /// The wheel over the sidebar's list, `dy` points down, the list `view_h` tall.
+    ScrollSidebar { dy: f32, view_h: f32 }
+    /// The sidebar's scrollbar is pressed or dragged at `y` of its track.
+    SidebarBar { phase: grid.Phase, y: f32, view_h: f32 }
+    SidebarMode { queries: bool }
     Refresh
     // Table tab
     Grid { tab: u64, msg: grid.Msg }
@@ -454,6 +484,15 @@ pub enum Act {
     CountRows
     ToggleStructure
     FilterColumn { text: str }
+    FilterMenu { menu: app.FilterMenu }
+    FilterFind { text: str }
+    /// The first column the list shows.
+    FilterPickFirst
+    PickFilterOp { op: model.FilterOp }
+    /// Takes back the last staged change.
+    Undo
+    /// The pointer came over, or left, a place with a shape of its own.
+    Pointer { shape: ui.PointerCursor }
     CycleFilterOp
     FilterValue { text: str }
     AddFilter

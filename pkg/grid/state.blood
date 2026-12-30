@@ -9,7 +9,7 @@ pub const MIN_COL_W: f32 = 48.0
 pub const MAX_AUTO_COL_W: f32 = 360.0
 pub const MAX_COL_W: f32 = 1200.0
 /// Half width of the header's resize handle.
-pub const EDGE: f32 = 4.0
+pub const EDGE: f32 = 5.0
 /// `NearEnd` fires when this few loaded rows remain below the view.
 pub const NEAR_END_ROWS: u64 = 50
 /// Longer values open in the caller's viewer instead of the one-line editor.
@@ -33,6 +33,9 @@ pub enum Grab {
     Rows
     Header { col: u64 }
     Resize { col: u64, x0: f32, w0: f32 }
+    /// A scrollbar's thumb, held `at` points from its start.
+    VBar { at: f32 }
+    HBar { at: f32 }
 }
 
 /// The inline edit in progress.
@@ -68,6 +71,12 @@ pub struct State {
     pub editing: Option<grid.Editing> = .None
     pub grab: grid.Grab = grid.Grab.Idle
     pub near_end_at: u64 = 0
+    /// The column whose resize edge is under the pointer.
+    pub edge_hover: Option<u64> = .None
+    /// The pointer shape last asked for.
+    pub pointer: ui.PointerCursor = ui.PointerCursor.Default
+    /// The pointer is over the editor's NULL button.
+    pub over_null: bool = false
 }
 
 pub fn State.new(id: ui.Id) -> grid.State { grid.State { id } }
@@ -84,6 +93,9 @@ pub fn State.rewind(mut s: grid.State) {
     s.editing = .None
     s.grab = .Idle
     s.near_end_at = 0
+    s.edge_hover = .None
+    s.pointer = ui.PointerCursor.Default
+    s.over_null = false
 }
 
 /// Also forgets the column setup, for a different table or query.
@@ -102,8 +114,14 @@ pub fn State.grid_id(s: grid.State) -> ui.Id { s.id.child("grid") }
 
 /// The `Id` the editor field has while `(row, col)` is being edited.
 pub fn State.editor_id(s: grid.State, row: u64, col: u64) -> ui.Id {
-    s.grid_id().index(row).index(col).child("edit").child("value").child("editor")
+    s.row_id(row).index(col).child("edit").child("value").child("editor")
 }
+
+/// The `Id` of the container of the header and rows.
+pub fn State.cells_id(s: grid.State) -> ui.Id { s.grid_id().child("body").child("main").child("cells") }
+
+/// The `Id` of a drawn row.
+pub fn State.row_id(s: grid.State, row: u64) -> ui.Id { s.cells_id().index(row) }
 
 /// The selected block: inclusive rows and the visible data columns, left to right.
 @derive(Eq, Show)
@@ -134,6 +152,14 @@ pub enum Effect {
     CopyRequested { selection: grid.Selection, special: bool }
     ContextRequested { target: grid.Target, x: f32, y: f32 }
     DeleteRowsRequested { first: u64, last: u64 }
+    /// cmd-V: the parent reads the clipboard and stages new rows.
+    PasteRequested
+    /// cmd-Z: the parent takes back its last staged change.
+    UndoRequested
+    /// The pointer should take another shape: over a resize edge, or a cell that can be edited.
+    Cursor { shape: ui.PointerCursor }
+    /// Escape with nothing left to collapse: the keyboard goes to the controls.
+    Leave
     NearEnd { loaded: u64 }
     /// Move keyboard focus here (`grid.apply_focus` does it).
     Focus { id: ui.Id }
@@ -159,6 +185,9 @@ pub enum Msg {
     CommitEdit { advance: bool }
     CancelEdit
     SetNull
+    /// The NULL button of a column that does not allow it.
+    NullRefused
+    Hover { col: Option<u64>, shape: ui.PointerCursor, over_null: bool }
     HideColumn { col: u64 }
     /// Moves a column one visible place left or right.
     MoveColumn { col: u64, delta: i64 }
@@ -281,10 +310,85 @@ pub fn State.gutter(s: grid.State, d: grid.Data) -> f32 {
     std.num.max((digits + 2).to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0, 44.0)
 }
 
-/// Whole rows that fit under the header.
-pub fn State.page_rows(s: grid.State) -> u64 {
-    let n = ((s.view_h - HEADER_H) / ROW_H).to_u64()
+/// Rows that fit under the header when there is no horizontal bar.
+priv fn State.full_rows(s: grid.State) -> u64 {
+    std.num.max(((s.view_h - HEADER_H) / ROW_H).to_u64(), 1)
+}
+
+/// The largest `left` still needed to see the last column in full.
+pub fn State.max_left(s: grid.State, d: grid.Data) -> u64 {
+    let vis = s.visible_columns(d)
+    let bar: f32 = if d.rows.len() > s.full_rows() { BAR_W } else { 0.0 }
+    let room = s.view_w - s.gutter(d) - bar
+    let p = vis.len()
+    let used: f32 = 0.0
+    while p > 0 {
+        used += s.width(d, vis[p - 1])
+        if used > room { break }
+        p -= 1
+    }
+    if vis.is_empty() { 0 } else { std.num.min(p, vis.len() - 1) }
+}
+
+/// Whole rows that fit under the header, above the horizontal bar if there is one.
+pub fn State.page_rows(s: grid.State, d: grid.Data) -> u64 {
+    let bar: f32 = if s.max_left(d) > 0 { BAR_W } else { 0.0 }
+    let n = ((s.view_h - HEADER_H - bar) / ROW_H).to_u64()
     if n < 1 { 1 } else { n }
+}
+
+pub fn State.has_vbar(s: grid.State, d: grid.Data) -> bool { d.rows.len() > s.page_rows(d) }
+
+/// Track length, thumb start and thumb length of the vertical bar.
+pub fn State.vthumb(s: grid.State, d: grid.Data) -> (f32, f32, f32) {
+    let under: f32 = if s.max_left(d) > 0 { BAR_W } else { 0.0 }
+    let track = std.f32.max(s.view_h - HEADER_H - under, MIN_THUMB)
+    let t = grid.thumb(d.rows.len().to_f64().to_f32(), s.page_rows(d).to_f64().to_f32(), s.top.to_f64().to_f32(), track)
+    (track, t.0, t.1)
+}
+
+/// The same for the horizontal bar, counted in columns.
+pub fn State.hthumb(s: grid.State, d: grid.Data) -> (f32, f32, f32) {
+    let n = s.visible_columns(d).len()
+    let most = s.max_left(d)
+    let beside: f32 = if s.has_vbar(d) { BAR_W } else { 0.0 }
+    let track = std.f32.max(s.view_w - beside, MIN_THUMB)
+    let t = grid.thumb(n.to_f64().to_f32(), (n - std.num.min(most, n)).to_f64().to_f32(), s.left.to_f64().to_f32(), track)
+    (track, t.0, t.1)
+}
+
+/// Selects whole rows `first..=last` and scrolls them into view.
+pub fn State.select_rows(mut s: grid.State, d: grid.Data, first: u64, last: u64) {
+    if d.rows.is_empty() { return }
+    let end = std.num.min(last, d.rows.len() - 1)
+    let start = std.num.min(first, end)
+    s.anchor.row = start
+    s.cursor.row = end
+    s.kind = .Rows
+    s.editing = .None
+    let page = s.page_rows(d)
+    if end >= s.top + page { s.top = end + 1 - page }
+    if start < s.top { s.top = start }
+}
+
+/// Room the editor needs: the field and the NULL button.
+pub const NULL_W: f32 = 46.0
+pub const EDIT_MIN_W: f32 = 110.0
+
+/// Where the open editor's NULL button is, from the grid's top left corner.
+pub fn State.null_button(s: grid.State, d: grid.Data) -> Option<(f32, f32)> {
+    let .Some(e) = s.editing else { return .None }
+    if e.row < s.top { return .None }
+    let x = s.gutter(d)
+    let vis = s.visible_columns(d)
+    for p in std.num.min(s.left, vis.len())..vis.len() {
+        let w = s.width(d, vis[p])
+        if vis[p] == e.col {
+            return .Some((x + std.f32.max(w, EDIT_MIN_W) - NULL_W, HEADER_H + (e.row - s.top).to_f64().to_f32() * ROW_H))
+        }
+        x += w
+    }
+    .None
 }
 
 /// The selected block, or `.None` when there are no cells.

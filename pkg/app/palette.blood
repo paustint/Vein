@@ -72,8 +72,9 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Discard staged changes", "", .Discard)
         item(mut out, "Insert row", "", .InsertRow)
         item(mut out, "Duplicate row", "", .DuplicateRow)
-        item(mut out, "Delete rows", "", .DeleteRows)
-        item(mut out, "Set cell to NULL", "cmd-Backspace", .SetNull)
+        item(mut out, "Delete rows", "cmd-Backspace", .DeleteRows)
+        item(mut out, "Set cell to NULL", "", .SetNull)
+        item(mut out, "Undo the last staged change", "cmd-Z", .Undo)
         item(mut out, "Import CSV or JSON…", "", .ImportDialog)
         item(mut out, "Next page", "", .NextPage)
         item(mut out, "Previous page", "", .PrevPage)
@@ -115,6 +116,8 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
             item(mut out, "Show result ${n + 1}", "", .ShowResult { index: n })
         }
     }
+    item(mut out, "Sidebar: show the database", "", .SidebarMode { queries: false })
+    item(mut out, "Sidebar: show saved queries", "", .SidebarMode { queries: true })
     item(mut out, "New query tab", "cmd-T", .NewQueryTab)
     item(mut out, "Query history…", "cmd-Y", .QueryHistory)
     item(mut out, "Complete name", "cmd-J", .Complete)

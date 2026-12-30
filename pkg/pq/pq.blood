@@ -29,6 +29,7 @@ pub extern service Libpq {
     fn cancel(h: u64, delay_ms: i32) -> i32 = "dbx_cancel"
     fn finish(h: u64) = "dbx_finish"
     fn cancelling(h: u64) -> i32 = "dbx_cancelling"
+    fn cancel_failure(h: u64, mut b: [u8]) -> u64 = "dbx_cancel_failure"
     fn client_encoding(h: u64, mut b: [u8]) -> u64 = "dbx_client_encoding"
     fn res_status(r: u64) -> i32 = "dbx_res_status"
     fn res_nrows(r: u64) -> i32 = "dbx_res_nrows"
@@ -182,6 +183,12 @@ pub fn Conn.cancel(c: pq.Conn, delay_ms: i32 = 0) -> bool needs { pq.Libpq } { L
 
 /// A cancel request is still on its way: whatever is sent now could be what it hits.
 pub fn Conn.cancelling(c: pq.Conn) -> bool needs { pq.Libpq } { Libpq.cancelling(c.handle) == 1 }
+
+/// Why the last cancel request never reached the server, once; empty otherwise.
+pub fn Conn.take_cancel_failure(c: pq.Conn) -> str needs { pq.Libpq } {
+    let h = c.handle
+    read_text({ mut b => Libpq.cancel_failure(h, mut b) })
+}
 
 /// The encoding the server reports for this session, which a `set` may change.
 pub fn Conn.client_encoding(c: pq.Conn) -> str needs { pq.Libpq } {
@@ -348,16 +355,28 @@ priv fn absorb(mut c: pq.Conn, r: u64) needs { pq.Libpq } {
     c.partial.push(move set)
 }
 
+/// Writes what is still waiting to be written; false when the connection has failed.
+priv fn flush(mut c: pq.Conn) -> bool needs { pq.Libpq } {
+    // PQflush: 0 all written, 1 more to write, -1 failed.
+    let r = Libpq.flush(c.handle)
+    c.flushing = r == 1
+    r >= 0
+}
+
+/// Ends the query in flight because the connection failed. The statement may have
+/// reached the server, so it is not sent again.
+priv fn broken(mut c: pq.Conn) -> pq.Progress needs { pq.Libpq } {
+    c.in_flight = false
+    c.flushing = false
+    let results = std.mem.replace(mut c.partial, [])
+    results.push(dbcore.ResultSet { error: .Some(dbcore.PgError { message: c.last_error(), sqlstate: "08006" }) })
+    .Done { results }
+}
+
 /// Takes whatever the server has sent, without blocking.
 pub fn Conn.ready(mut c: pq.Conn) -> pq.Progress needs { pq.Libpq } {
     if !c.in_flight { return .Done { results: [] } }
-    c.flushing = Libpq.flush(c.handle) == 1
-    if Libpq.consume(c.handle) != 1 {
-        c.in_flight = false
-        let results = std.mem.replace(mut c.partial, [])
-        results.push(dbcore.ResultSet { error: .Some(dbcore.PgError { message: c.last_error(), sqlstate: "08006" }) })
-        return .Done { results }
-    }
+    if !flush(mut c) || Libpq.consume(c.handle) != 1 { return broken(mut c) }
     loop {
         // While copying, libpq hands out the same result forever until the copy ends.
         if c.copy_mode == 2 {
@@ -366,7 +385,7 @@ pub fn Conn.ready(mut c: pq.Conn) -> pq.Progress needs { pq.Libpq } {
                 break
             }
             c.copy_mode = 0
-            c.flushing = Libpq.flush(c.handle) == 1
+            if !flush(mut c) { return broken(mut c) }
         }
         if c.copy_mode == 1 {
             if Libpq.copy_skip(c.handle) == 0 { break }
