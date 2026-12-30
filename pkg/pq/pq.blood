@@ -237,6 +237,8 @@ pub fn Conn.send(mut c: pq.Conn, sql: str, row_cap: u64 = 0) -> bool needs { pq.
         return false
     }
     if row_cap > 0 { let _ = Libpq.single_row(c.handle) }
+    // What the socket would not take at once needs a timer to follow it.
+    c.flushing = Libpq.flush(c.handle) == 1
     true
 }
 
@@ -256,6 +258,8 @@ pub fn Conn.send_params(mut c: pq.Conn, sql: str, params: Vec<Option<str>>, by_r
         return false
     }
     if by_row { let _ = Libpq.single_row(c.handle) }
+    // What the socket would not take at once needs a timer to follow it.
+    c.flushing = Libpq.flush(c.handle) == 1
     true
 }
 

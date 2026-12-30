@@ -105,6 +105,15 @@ priv fn load_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let _ = app.catalog(mut x, w, model.FOREIGN_KEYS_SQL, [.Some(oid.clone())], .ForeignKeys { tab: id })
 }
 
+priv fn discard(mut t: app.TableTab) {
+    // The dialog may have been answered after an apply began.
+    if t.applying { return }
+    t.staged.clear()
+    t.conflict = []
+    t.notice = "Changes discarded"
+    t.refresh()
+}
+
 pub fn close_tab(mut w: app.Win, i: u64) {
     let _ = try w.tabs.remove(i)
     // The same tab stays in front when one before it goes.
@@ -117,7 +126,7 @@ priv fn request_close_tab(mut w: app.Win, i: u64) {
         return
     }
     if (w.tabs[i].kind is .Table && !w.tabs[i].table.staged.is_empty()) || (w.tabs[i].kind is .Query && w.tabs[i].query.unsaved) {
-        w.dialog = .DiscardTab { tab: w.tabs[i].id }
+        w.dialog = .DiscardTab { tab: w.tabs[i].id, close: true }
         return
     }
     close_tab(mut w, i)
@@ -228,6 +237,11 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
         w.form.error = "Enter a host"
         return
     }
+    let refusal = app.sslmode_refusal(w.form.sslmode.trim())
+    if !refusal.is_empty() {
+        w.form.error = move refusal
+        return
+    }
     let next = app.form_profile(w.form, port)
     if next.conninfo(w.form.password).is_empty() {
         w.form.error = "A setting contains a NUL byte"
@@ -268,7 +282,6 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
     w.editing_connection = false
     w.tx = .Idle
     w.server = ""
-    w.server_pending = true
     w.meta_retried = false
     w.meta_down = false
     if w.sidebar.schemas.is_empty() { x.outbox.push(app.Effect.LoadCatalog { win: w.id, account: w.profile.account() }) }
@@ -486,7 +499,9 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         .Page { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
             if w.tabs[i].table.load_job != job || results.is_empty() { return }
+            keep_draft(mut w.tabs[i])
             app.page_arrived(mut w.tabs[i].table, results[0])
+            if dbcore.first_error(results).is_none() { w.tabs[i].table.loaded_on = w.server.clone() }
             w.tabs[i].table.loaded = job
             // An open editor or copy dialog points at rows that were replaced.
             w.tabs[i].grid.editing = .None
@@ -549,8 +564,10 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             }
         }
         .Identity => {
-            w.server_pending = false
-            w.server = if message.is_empty() && !results.is_empty() && !results[0].rows.is_empty() { model.cell(results[0].rows[0], 0) } else { "" }
+            let said = if message.is_empty() && results.len() == 2 && !results[1].rows.is_empty() { model.cell(results[1].rows[0], 0) } else { "" }
+            let enforced = !results.is_empty() && !results[0].rows.is_empty() && model.cell(results[0].rows[0], 0) == "on"
+            if w.profile.read_only && !enforced { w.status = app.NOT_ENFORCED }
+            w.server = if said.is_empty() { "?$job" } else { move said }
         }
         .Startup => {
             if !message.is_empty() { w.status = "Startup SQL failed: $message" }
@@ -586,6 +603,12 @@ priv fn close_copy(mut w: app.Win, tab: u64) {
 }
 
 /// Tells servers apart, and databases on one.
+/// Whether the server took the read-only setting: a pooler may drop it. Asked
+/// first, since the other question may be refused.
+priv const READ_ONLY_SQL: str = "select pg_catalog.current_setting('default_transaction_read_only')"
+
+pub const NOT_ENFORCED: str = "The server does not enforce read-only here (a pooler may drop the setting): only what plainly writes is refused, not what a function does"
+
 priv const IDENTITY_SQL: str = "select s.system_identifier::text || '/' || d.oid::text from pg_catalog.pg_control_system() s, pg_catalog.pg_database d where d.datname = pg_catalog.current_database()"
 
 priv fn reload_tables(mut x: app.Ctx, mut w: app.Win) {
@@ -615,8 +638,6 @@ priv fn drop_meta_work(mut x: app.Ctx, mut w: app.Win) -> Vec<u64> {
         if tab != 0 && !waiting.contains(tab) { waiting.push(tab) }
         let _ = try x.pending.remove(k)
     }
-    // No answer about which server this is will come now.
-    w.server_pending = false
     w.sidebar.loading = false
     for n in 0..w.sidebar.open.len() { w.sidebar.open[n].loading = false }
     for n in 0..w.sidebar.objects.len() { w.sidebar.objects[n].loading = false }
@@ -629,7 +650,6 @@ priv fn drop_meta_work(mut x: app.Ctx, mut w: app.Win) -> Vec<u64> {
 
 priv fn open_meta(mut x: app.Ctx, mut w: app.Win) {
     w.meta_down = false
-    w.server_pending = true
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Connect { key: w.meta_key(), conninfo: w.conninfo(), label: w.profile.name.clone() } })
 }
 
@@ -645,8 +665,13 @@ priv fn reconnect_meta(mut x: app.Ctx, mut w: app.Win, message: str) {
     w.status = "Catalog connection lost; reconnecting"
     open_meta(mut x, mut w)
     for t in 0..w.tabs.len() {
-        if waiting.contains(w.tabs[t].id) { load_table(mut x, mut w, t) }
+        if waiting.contains(w.tabs[t].id) || lacks_meta(w.tabs[t]) { load_table(mut x, mut w, t) }
     }
+}
+
+/// A table tab whose columns and keys were never read, and are not being read.
+priv fn lacks_meta(t: app.Tab) -> bool {
+    t.kind is .Table && t.table.meta is .None && !t.table.loading
 }
 
 priv fn database(mut s: app.App, move event: dbcore.Event) {
@@ -665,11 +690,12 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
     match move event {
         .Connected { server_version, .. } => {
             if key.meta {
-                let _ = app.catalog(mut s.ctx, s.windows[i], IDENTITY_SQL, [], .Identity)
                 refresh_catalog(mut s.ctx, mut s.windows[i])
             } else {
                 s.windows[i].conn = .Connected
                 s.windows[i].server_version = server_version
+                // Before anything is read, so that each page knows where it came from.
+                let _ = app.command(mut s.ctx, s.windows[i], .Catalog, "$READ_ONLY_SQL; $IDENTITY_SQL", .Identity)
                 run_search(mut s.ctx, mut s.windows[i])
                 // Open tables are read again: the data may have moved on.
                 for t in 0..s.windows[i].tabs.len() {
@@ -679,7 +705,8 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
                     }
                 }
                 let startup = s.windows[i].profile.startup_sql.clone()
-                if !startup.is_empty() { let _ = app.command(mut s.ctx, s.windows[i], .System, startup, .Startup) }
+                if s.windows[i].profile.read_only && sqltext.writes(startup) { s.windows[i].status = "Startup SQL was not run: it writes, and this connection is read-only" }
+                else if !startup.is_empty() { let _ = app.command(mut s.ctx, s.windows[i], .System, startup, .Startup) }
             }
         }
         .ConnectFailed { message, .. } => {
@@ -712,10 +739,10 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             if !key.meta {
                 s.windows[i].tx = tx
                 track_tx(mut s.ctx, mut s.windows[i])
-            } else if dbcore.first_error(results).is_none() {
-                s.windows[i].meta_retried = false
             }
             let .Some(p) = take_pending(mut s.ctx, job) else { return }
+            // What killed the catalog connection may still be waiting to be asked again.
+            if key.meta && dbcore.first_error(results).is_none() && !s.ctx.pending.any({ p => p.win == key.window && p.meta }) { s.windows[i].meta_retried = false }
             // What a transaction showed may be gone with it (an apply reloads for itself).
             let stale = !key.meta && !(p.purpose is .Apply) && ((was_open && tx is .Idle) || rolled_back)
             match move p { app.Pending { purpose, .. } => finished(mut s.ctx, mut s.windows[i], move purpose, job, move results, notices, ms) }
@@ -746,7 +773,7 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                     } else {
                         app.copy_query(w.tabs[i].query, .Tsv, selection)
                     }
-                    keep_rows(mut x, w.tabs[i], selection, text)
+                    keep_rows(mut x, mut w.tabs[i], selection, text)
                     x.outbox.push(app.Effect.Copy { text })
                 }
             }
@@ -800,12 +827,31 @@ pub fn copy_query(q: app.QueryTab, format: app.CopyFormat, selection: grid.Selec
     app.copy_text(format, model.Relation { oid: "", schema: "", name: "results", kind: "r" }, .None, q.data.columns, types, q.data.rows, selection)
 }
 
-/// Keeps whole rows copied from a table, to be pasted as new rows.
-priv fn keep_rows(mut x: app.Ctx, t: app.Tab, selection: grid.Selection, text: str) {
+/// Keeps whole rows just copied, to be pasted as new rows: only the columns that
+/// were copied, with NULL told apart from a new row's cell that was never given.
+priv fn keep_rows(mut x: app.Ctx, mut t: app.Tab, selection: grid.Selection, text: str) {
     x.row_clip = .None
-    if !(t.kind is .Table) || !selection.whole_rows || t.table.base.len() + t.table.staged.inserts.len() == 0 { return }
+    if !selection.whole_rows { return }
+    // Nothing on the clipboard stands for these rows, so nothing could be pasted by it.
+    if text.is_empty() {
+        let why = "The copied row shows as nothing (NULL or empty text), so it cannot be pasted"
+        if t.kind is .Table { t.table.notice = why } else { t.query.message = why }
+        return
+    }
     let rows: Vec<Vec<model.CellEdit>> = []
-    for r in selection.first_row..=selection.last_row { rows.push(t.table.cells_of_row(r)) }
+    for r in selection.first_row..=selection.last_row {
+        let cells: Vec<model.CellEdit> = []
+        if t.kind is .Table {
+            let names = [t.table.data.columns[c].clone() for c in selection.cols if c < t.table.data.columns.len()]
+            let all = t.table.cells_of_row(r)
+            cells = [model.CellEdit { column: c.column.clone(), value: c.value.clone() } for c in all if names.contains(c.column)]
+            // Hidden columns held all there was to this new row.
+            if cells.is_empty() && !all.is_empty() { return }
+        } else {
+            cells = [model.CellEdit { column: t.query.data.columns[c].clone(), value: t.query.data.value(r, c) } for c in selection.cols if c < t.query.data.columns.len()]
+        }
+        rows.push(move cells)
+    }
     x.row_clip = .Some(app.RowClip { text: text.clone(), rows: move rows })
 }
 
@@ -817,6 +863,19 @@ priv fn show_new_rows(mut t: app.Tab, first: u64, last: u64) {
 priv fn paste_into(mut x: app.Ctx, mut t: app.Tab, text: str) {
     let added = app.paste_rows(mut t.table, x.row_clip, text)
     if added is .Some(rows) { show_new_rows(mut t, rows.0, rows.1) }
+}
+
+/// Puts text that is not rows on the clipboard: rows copied before are not on it now.
+pub fn copy_out(mut x: app.Ctx, text: str) {
+    x.row_clip = .None
+    x.outbox.push(app.Effect.Copy { text: text.clone() })
+}
+
+/// The rows to be deleted: rows picked as rows, never those a block of cells crosses.
+priv fn rows_to_delete(w: app.Win) -> Option<(u64, u64)> {
+    let t = w.tabs[w.active]
+    if t.grid.selection(t.table.data) is .Some(s) && s.whole_rows { return .Some((s.first_row, s.last_row)) }
+    .None
 }
 
 /// The selected rows of the active table tab, for row actions.
@@ -847,6 +906,7 @@ priv fn add_and_show(mut t: app.Tab, from: Option<u64>) {
 priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
     if w.active >= w.tabs.len() || !(w.tabs[w.active].kind is .Table) { return }
     let i = w.active
+    w.tabs[i].grid.settle(w.tabs[i].table.data)
     let applying = w.apply.is_some()
     if applying && reads_rows(act) {
         w.tabs[i].table.notice = "Wait for the changes being applied"
@@ -867,7 +927,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         .CopyDdl => {
             if w.tabs[i].table.meta is .Some(meta) {
                 match w.tabs[i].table.parts {
-                    .Some(parts) => x.outbox.push(app.Effect.Copy { text: model.ddl(w.tabs[i].table.rel, meta, parts) })
+                    .Some(parts) => app.copy_out(mut x, model.ddl(w.tabs[i].table.rel, meta, parts))
                     .None => {
                         w.tabs[i].table.show_structure = true
                         load_structure(mut x, mut w, i)
@@ -948,7 +1008,9 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
             if !applying && selected_rows(w) is .Some(r) { add_and_show(mut w.tabs[i], .Some(r.0)) }
         }
         .DeleteRows => {
-            if !applying && selected_rows(w) is .Some(r) { app.delete_rows(mut w.tabs[i].table, r.0, r.1) }
+            if applying { return }
+            if rows_to_delete(w) is .Some(r) { app.delete_rows(mut w.tabs[i].table, r.0, r.1) }
+            else { w.tabs[i].table.notice = "${grid.PICK_ROWS}" }
         }
         .SetNull => {
             if applying { return }
@@ -962,27 +1024,15 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
                 let first = if s.whole_rows { row } else { s.first_row }
                 let last = if s.whole_rows { row } else { s.last_row }
                 let cols: Vec<u64> = if s.whole_rows { [col] } else { s.cols.clone() }
-                let mark = w.tabs[i].table.staged.history.len()
-                let refused = false
-                for r in first..=last {
-                    for c in cols {
-                        if w.tabs[i].table.data.is_required(c) { refused = true }
-                        else { app.stage_cell(mut w.tabs[i].table, r, c, .None) }
-                    }
-                }
-                w.tabs[i].table.staged.squash(mark)
-                if refused { w.tabs[i].table.notice = "A NOT NULL column cannot be set to NULL" }
+                app.stage_nulls(mut w.tabs[i].table, first, last, cols)
             }
         }
         .Review => {
             if let_review(w.tabs[i].table) is .Some(preview) { w.dialog = .Review { tab: w.tabs[i].id, preview: preview.clone() } }
         }
         .Discard => {
-            if w.tabs[i].table.applying { return }
-            w.tabs[i].table.staged.clear()
-            w.tabs[i].table.conflict = []
-            w.tabs[i].table.notice = "Changes discarded"
-            w.tabs[i].table.refresh()
+            if w.tabs[i].table.applying || w.tabs[i].table.staged.is_empty() { return }
+            w.dialog = .DiscardTab { tab: w.tabs[i].id, close: false }
         }
         .ImportDialog => {
             w.import_plan = .None
@@ -1099,12 +1149,25 @@ priv fn copy_as(mut s: app.App, i: u64, format: app.CopyFormat) {
             } else {
                 text = app.copy_query(s.windows[i].tabs[t].query, format, selection)
             }
-            if format is .Tsv { keep_rows(mut s.ctx, s.windows[i].tabs[t], selection, text) }
+            s.ctx.row_clip = .None
+            if format is .Tsv { keep_rows(mut s.ctx, mut s.windows[i].tabs[t], selection, text) }
         }
         _ => return
     }
     s.ctx.outbox.push(app.Effect.Copy { text })
     s.windows[i].dialog = .Closed
+}
+
+/// Selections and open editors follow their rows, or are dropped with them, before
+/// anything is drawn or asked of them.
+priv fn settle_grids(mut s: app.App) {
+    for i in 0..s.windows.len() {
+        for t in 0..s.windows[i].tabs.len() {
+            if s.windows[i].tabs[t].kind is .Table && s.windows[i].tabs[t].grid.seen != s.windows[i].tabs[t].table.data.rev {
+                s.windows[i].tabs[t].grid.settle(s.windows[i].tabs[t].table.data)
+            }
+        }
+    }
 }
 
 /// Notes which server each table's staged changes were first made against.
@@ -1113,8 +1176,10 @@ priv fn stamp_staged(mut s: app.App) {
         for t in 0..s.windows[i].tabs.len() {
             if s.windows[i].tabs[t].table.staged.is_empty() {
                 s.windows[i].tabs[t].table.staged_on = ""
-            } else if s.windows[i].tabs[t].table.staged_on.is_empty() && !s.windows[i].server_pending {
-                s.windows[i].tabs[t].table.staged_on = s.windows[i].server.clone()
+            } else if s.windows[i].tabs[t].table.staged_on.is_empty() {
+                // Rows staged before any page came belong nowhere known.
+                let from = s.windows[i].tabs[t].table.loaded_on.clone()
+                s.windows[i].tabs[t].table.staged_on = if from.is_empty() { "?" } else { move from }
             }
         }
     }
@@ -1132,6 +1197,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                     .ScratchFolders { folders } => s.ctx.scratch_folders = move folders
                     _ => {}
                 }
+                settle_grids(mut s)
                 stamp_staged(mut s)
                 app.save_session(mut s)
                 return
@@ -1140,6 +1206,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
             let found = if win == 0 && s.windows.len() > 0 { Option<u64>.Some(0) } else { s.find_window(win) }
             let .Some(i) = found else { return }
             act_on(mut s, i, move act, mut cmds)
+            settle_grids(mut s)
             stamp_staged(mut s)
             app.save_session(mut s)
         }
@@ -1191,22 +1258,48 @@ priv fn copy_cells(mut s: app.App, i: u64) {
     } else {
         app.copy_query(s.windows[i].tabs[t].query, .Tsv, found.1)
     }
-    keep_rows(mut s.ctx, s.windows[i].tabs[t], found.1, text)
+    keep_rows(mut s.ctx, mut s.windows[i].tabs[t], found.1, text)
     s.ctx.outbox.push(app.Effect.Copy { text })
 }
 
+priv fn saved_one(mut q: app.QueryTab) { if q.saving > 0 { q.saving -= 1 } }
+
 /// Asks before closing when work would be lost (EDIT-08). One question covers
 /// every window, so nothing is thrown away until all of it is agreed to.
-priv fn quit(mut s: app.App, mut cmds: ui.Cmds<app.Msg>) {
+priv fn quit(mut s: app.App, i: u64, mut cmds: ui.Cmds<app.Msg>) {
+    if saving(s) {
+        s.ctx.waiting.push(app.Closing.Quit { win: s.windows[i].id })
+        return
+    }
     for k in 0..s.windows.len() {
         if s.windows[k].unsaved() > 0 {
-            s.windows[k].dialog = .Leave { quit: true }
+            // Asked in front of the user: the window with the work may be hidden.
+            s.windows[i].dialog = .Leave { quit: true }
             return
         }
     }
     s.ctx.quitting = true
     for k in 0..s.windows.len() { disconnect(mut s.ctx, mut s.windows[k]) }
     cmds.quit()
+}
+
+/// Text is on its way to a file, and may yet turn out not to be saved.
+priv fn saving(s: app.App) -> bool {
+    for w in s.windows { for t in w.tabs { if t.query.saving > 0 { return true } } }
+    false
+}
+
+/// Goes on with closing once every save was answered.
+priv fn resume_closing(mut s: app.App, mut cmds: ui.Cmds<app.Msg>) {
+    if s.ctx.waiting.is_empty() || saving(s) { return }
+    for c in std.mem.replace(mut s.ctx.waiting, []) {
+        let (win, act) = match c {
+            .Tab { win, tab } => (win, app.Act.CloseTab { tab })
+            .Window { win } => (win, app.Act.CloseWindow)
+            .Quit { win } => (win, app.Act.Quit)
+        }
+        if s.find_window(win) is .Some(i) { act_on(mut s, i, move act, mut cmds) }
+    }
 }
 
 /// The commit of an apply is on its way, too late to take back.
@@ -1322,7 +1415,27 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
     if hide { app.hide(mut s, i, items[n].schema) } else { app.pin(mut s, i, items[n].schema) }
 }
 
+/// Acts that would drop what is typed in an open cell editor, or go on without it.
+priv fn ends_draft(act: app.Act) -> bool {
+    reads_rows(act) || act is .Primary | .Review | .ApplyChanges | .Discard | .Refresh | .InsertRow | .DuplicateRow | .DeleteRows | .SetNull | .Undo | .CloseTab { .. } | .CloseActiveTab | .CloseWindow | .Quit | .Connect | .Disconnect
+}
+
+/// Stages what is typed in the tab's open cell editor, as Enter would.
+priv fn keep_draft(mut t: app.Tab) {
+    if t.kind is .Query || t.grid.editing is .None { return }
+    for f in grid.update(mut t.grid, .CommitEdit { advance: false }, t.table.data) {
+        if f is .EditCommitted { row, col, value } { app.stage_cell(mut t.table, row, col, value) }
+        if f is .EditRefused { reason } { t.table.notice = reason.clone() }
+    }
+}
+
 priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.Msg>) {
+    if ends_draft(act) {
+        for k in 0..s.windows.len() {
+            if k != i && !(act is .Quit) { continue }
+            for t in 0..s.windows[k].tabs.len() { keep_draft(mut s.windows[k].tabs[t]) }
+        }
+    }
     match move act {
         .FormName { text } => s.windows[i].form.name = move text
         .FormHost { text } => s.windows[i].form.host = move text
@@ -1387,7 +1500,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let p = s.windows[i].profile.duplicate()
             app.copy_url(mut s, i, p)
         }
-        .PasswordLoaded { password } => s.windows[i].form.password = move password
+        .PasswordLoaded { account, password } => {
+            // The form may be about another server by now, or have one typed in.
+            if app.form_account(s.windows[i].form) == account && s.windows[i].form.password.is_empty() { s.windows[i].form.password = move password }
+        }
         .Disconnect => {
             if s.windows[i].unsaved() > 0 && !(s.windows[i].tx is .Idle) {
                 s.windows[i].status = "Commit or roll back the open transaction first"
@@ -1397,17 +1513,21 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .NewWindow => { let _ = s.add_window() }
         .CloseWindow => {
-            if s.windows[i].unsaved() > 0 { s.windows[i].dialog = .Leave { quit: false } }
+            if s.windows[i].tabs.any({ t => t.query.saving > 0 }) { s.ctx.waiting.push(app.Closing.Window { win: s.windows[i].id }) }
+            else if s.windows[i].unsaved() > 0 { s.windows[i].dialog = .Leave { quit: false } }
             else { remove_window(mut s, i, mut cmds) }
         }
-        .Quit => quit(mut s, mut cmds)
+        .Quit => quit(mut s, i, mut cmds)
         .NewQueryTab => new_query_tab(mut s.ctx, mut s.windows[i], "", "", mut cmds)
         .CloseTab { tab } => {
-            if s.windows[i].find_tab(tab) is .Some(t) { request_close_tab(mut s.windows[i], t) }
+            if s.windows[i].find_tab(tab) is .Some(t) {
+                if s.windows[i].tabs[t].query.saving > 0 { s.ctx.waiting.push(app.Closing.Tab { win: s.windows[i].id, tab }) }
+                else { request_close_tab(mut s.windows[i], t) }
+            }
         }
         .CloseActiveTab => {
             if s.windows[i].tabs.is_empty() { act_on(mut s, i, .CloseWindow, mut cmds) }
-            else { request_close_tab(mut s.windows[i], s.windows[i].active) }
+            else { act_on(mut s, i, .CloseTab { tab: s.windows[i].tabs[s.windows[i].active].id }, mut cmds) }
         }
         .SelectTab { index } => select_tab(mut s, i, index, mut cmds)
         .NextTab => {
@@ -1480,10 +1600,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .ScrollSidebar { dy, view_h } => app.scroll_sidebar(mut s, i, dy, view_h)
         .SidebarBar { phase, y, view_h } => app.drag_sidebar(mut s, i, phase, y, view_h)
         .Refresh => {
-            if s.windows[i].meta_down && s.windows[i].conn is .Connected {
-                open_meta(mut s.ctx, mut s.windows[i])
+            if s.windows[i].conn is .Connected {
+                if s.windows[i].meta_down { open_meta(mut s.ctx, mut s.windows[i]) }
                 for t in 0..s.windows[i].tabs.len() {
-                    if s.windows[i].tabs[t].kind is .Table && s.windows[i].tabs[t].table.meta is .None { load_table(mut s.ctx, mut s.windows[i], t) }
+                    if lacks_meta(s.windows[i].tabs[t]) { load_table(mut s.ctx, mut s.windows[i], t) }
                 }
             }
             refresh_catalog(mut s.ctx, mut s.windows[i])
@@ -1590,7 +1710,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let .Some(pair) = dialog_path(s.windows[i]) else { return }
             let .Some(t) = s.windows[i].find_tab(tab) else { return }
             if pair.0 != tab { return }
-            let plan = app.new_plan(tab, pair.1.trim().clone(), text, s.windows[i].tabs[t].table.data.columns)
+            let plan = app.new_plan(tab, pair.1.trim().clone(), text, s.windows[i].tabs[t].table.data.columns, s.windows[i].tabs[t].table.json_columns())
             s.windows[i].dialog = .Import { tab, path: pair.1.clone(), error: plan.error.clone() }
             s.windows[i].import_plan = .Some(move plan)
         }
@@ -1611,7 +1731,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .SuggestPick { index } => pick_suggestion(mut s, i, index, mut cmds)
         .SuggestClose => s.windows[i].suggest = .None
-        .WindowResized { w, h } => {
+        .WindowResized { w, h, focused } => {
+            if focused { s.ctx.focused = s.windows[i].id }
             if w >= 200.0 && h >= 150.0 {
                 s.windows[i].width = w
                 s.windows[i].height = h
@@ -1684,14 +1805,19 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 s.windows[i].tabs[t].query.message = move reason
                 s.windows[i].tabs[t].query.conflicted = true
                 s.windows[i].tabs[t].query.unsaved = lost
+                saved_one(mut s.windows[i].tabs[t].query)
             }
+            resume_closing(mut s, mut cmds)
         }
         .ScratchSaved { tab } => {
             if s.windows[i].find_tab(tab) is .Some(t) {
+                // Only worth a word after one that failed.
+                if s.windows[i].tabs[t].query.unsaved { s.windows[i].tabs[t].query.message = "Saved" }
                 s.windows[i].tabs[t].query.unsaved = false
                 s.windows[i].tabs[t].query.conflicted = false
-                s.windows[i].tabs[t].query.message = "Saved"
+                saved_one(mut s.windows[i].tabs[t].query)
             }
+            resume_closing(mut s, mut cmds)
         }
         .FolderDeleted { name } => app.folder_deleted(mut s, name)
         .ScratchNamed { tab, file } => {
@@ -1835,6 +1961,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                     if d.run == run {
                         d.running = false
                         d.output = "$note\n$output"
+                        if !ok { d.output.push(app.restrict_note(output)) }
                     }
                     s.windows[i].dialog = .Dump { dump: move d }
                 }
@@ -1888,6 +2015,9 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 let selected = s.windows[i].tabs[t].query.editor.has_selection()
                 let source = if selected { s.windows[i].tabs[t].query.editor.selected_text() } else { s.windows[i].tabs[t].query.editor.text_lf().to_owned() }
                 let next = sqltext.format_sql(source)
+                // What follows the selection must stay as far from it as it was: a line
+                // break may be all that ends a comment.
+                if selected && !next.is_empty() { next = keep_edges(source, next) }
                 if selected && splits_token(s.windows[i].tabs[t].query.editor) {
                     s.windows[i].tabs[t].query.message = "Select whole words, strings and comments to format them"
                 } else if !next.is_empty() && next != source {
@@ -1937,9 +2067,12 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 .None => close_tab(mut s.windows[i], t)
             }
         }
-        .PasswordRestored { password, connect: now } => {
+        .PasswordRestored { account, password, connect: now, denied } => {
+            if app.form_account(s.windows[i].form) != account { return }
             s.windows[i].form.password = move password
-            if now { connect(mut s.ctx, mut s.windows[i]) }
+            // Without it the server would only be sent an empty one.
+            if denied { s.windows[i].status = "The keychain did not give the saved password: enter it, or allow access and press Reconnect" }
+            else if now { connect(mut s.ctx, mut s.windows[i]) }
         }
         .QueryHistory => {
             s.windows[i].query_log = .Some(app.QueryLog {})
@@ -1975,6 +2108,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             s.windows[i].log_origin = move origin
             s.windows[i].show_log = true
         }
+        .ScrollDialog { scroll } => app.scroll_dialog(mut s.windows[i].dialog, scroll)
+        .CopyDialog => app.copy_dialog(mut s.ctx, s.windows[i].dialog)
         .CloseDialog => {
             s.windows[i].dialog = .Closed
             focus_active(s.windows[i], mut cmds)
@@ -1983,8 +2118,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let dialog = std.mem.replace(mut s.windows[i].dialog, .Closed)
             match move dialog {
                 .Leave { quit } => confirmed_leave(mut s, i, quit, mut cmds)
-                .DiscardTab { tab } => {
-                    if s.windows[i].find_tab(tab) is .Some(t) { close_tab(mut s.windows[i], t) }
+                .DiscardTab { tab, close } => {
+                    if s.windows[i].find_tab(tab) is .Some(t) {
+                        if close { close_tab(mut s.windows[i], t) } else { discard(mut s.windows[i].tabs[t].table) }
+                    }
                 }
                 other => s.windows[i].dialog = move other
             }
@@ -1996,12 +2133,27 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .Status { text } => s.windows[i].status = move text
         .Db { .. } => {}
         .Tick => {}
-        other => table_act(mut s.ctx, mut s.windows[i], move other)
+        other => {
+            // These change rows: the keyboard goes there, so that cmd-Z takes it back.
+            let rows = other is .InsertRow | .DuplicateRow | .DeleteRows | .SetNull | .Undo
+            table_act(mut s.ctx, mut s.windows[i], move other)
+            if rows && s.windows[i].dialog is .Closed && active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table { focus_active(s.windows[i], mut cmds) }
+        }
     }
 }
 
 /// Whether an end of the selection falls inside a word, string, quoted name or
 /// comment: formatting it apart from the rest would change what it says.
+/// `text` between the blanks that `source` starts and ends with.
+priv fn keep_edges(source: str, text: str) -> str {
+    let body = source.trim().clone()
+    let lead = source.len() - source.trim_start().len()
+    let tail = lead + body.len()
+    let before = source[0..lead].clone()
+    let after = source[tail..source.len()].clone()
+    "$before${text.trim()}$after"
+}
+
 priv fn splits_token(e: editor.State) -> bool {
     let from = std.num.min(e.caret(), e.anchor())
     let to = std.num.max(e.caret(), e.anchor())
@@ -2038,7 +2190,7 @@ priv fn view_cell(mut w: app.Win) {
     let rows = if tab.kind is .Table { tab.table.data.rows.len() } else { tab.query.data.rows.len() }
     let row = tab.grid.cursor.row
     let col = tab.grid.cursor.col
-    if row >= rows || col >= data { return }
+    if tab.grid.cleared || row >= rows || col >= data { return }
     let value = if tab.kind is .Table { tab.table.data.value(row, col) } else { tab.query.data.value(row, col) }
     let title = if tab.kind is .Table { tab.table.data.columns[col].clone() } else { tab.query.data.columns[col].clone() }
     w.dialog = .Value { title: move title, text: match value { .Some(v) => v.clone(), .None => "NULL" } }

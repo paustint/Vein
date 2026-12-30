@@ -136,8 +136,10 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
     let end = std.num.min(top + fits, d.rows.len())
     let selected_rows_lo = std.num.min(s.anchor.row, s.cursor.row)
     let selected_rows_hi = std.num.max(s.anchor.row, s.cursor.row)
-    let col_lo = std.num.min(s.anchor.col, s.cursor.col)
-    let col_hi = std.num.max(s.anchor.col, s.cursor.col)
+    // The columns that are acted on, which moved columns need not make a range.
+    let picked: Vec<u64> = if s.selection(d) is .Some(sel) { sel.cols.clone() } else { [] }
+    let on = [picked.contains(c) for c in cols]
+    let over = s.editor_span(d)
     let hot: Option<u64> = if s.grab is .Resize { col, .. } { .Some(col) } else { s.edge_hover }
 
     v.stack("grid", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
@@ -157,7 +159,7 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                         }
                     }
                     for r in top..end {
-                        let in_rows = s.kind == .All || (r >= selected_rows_lo && r <= selected_rows_hi)
+                        let in_rows = !s.cleared && (s.kind == .All || (r >= selected_rows_lo && r <= selected_rows_hi))
                         v.row_ix(r, ui.Box { h: .Fixed(ROW_H) }) { mut v =>
                             let row_mark = if d.row_marks.len() > 0 { d.row_marks.lookup(r) } else { Option<grid.Mark>.None }
                             let number = "${d.row_offset + r + 1}"
@@ -173,9 +175,15 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                             let whole = in_rows && s.kind != .Cells
                             let num_style = if row_mark is .Some(_) || whole { looks[BGS * 4 + mark_bg(row_mark, whole) * 4 + 1] } else { num }
                             v.text_box("n", number, .Fixed(gutter), .Fixed(ROW_H), num_style)
+                            let x = gutter
                             for i in 0..cols.len() {
                                 let col = cols[i]
                                 let w = widths[i]
+                                if over is .Some(_) && s.editing is .Some(e) && e.row == r {
+                                    if e.col != col { w = s.bare(over, x, w).1 }
+                                    x += widths[i]
+                                    if w <= 0.0 { continue }
+                                }
                                 if s.editing is .Some(e) && e.row == r && e.col == col {
                                     let wide = std.num.max(w, grid.EDIT_MIN_W)
                                     v.col_ix(col, ui.Box { w: .Fixed(wide), h: .Fixed(ROW_H) }) { mut v =>
@@ -183,8 +191,8 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                                         editor(e.draft, e.original is .None && !e.dirty, required, wide, faint, mut v)
                                     }
                                 } else {
-                                    let selected = in_rows && (s.kind != .Cells || (col >= col_lo && col <= col_hi))
-                                    let at_cursor = s.kind != .All && r == s.cursor.row && col == s.cursor.col
+                                    let selected = in_rows && (s.kind != .Cells || on[i])
+                                    let at_cursor = !s.cleared && s.kind != .All && r == s.cursor.row && col == s.cursor.col
                                     let is_null = true
                                     let text = "NULL"
                                     if col < d.rows[r].len() {
@@ -322,14 +330,17 @@ priv fn react(s: grid.State, d: grid.Data, move e: ui.InputEvent) -> ui.Reply<gr
             if e.mods.shift && dx == 0.0 { return .Send(.Wheel { dx: dy, dy: 0.0, w, h }) }
             .Send(.Wheel { dx, dy, w, h })
         }
-        .Key { key, .. } => {
+        .Key { key, repeat } => {
             if s.editing is .Some(_) { return .Pass }
+            // A key held down deletes once.
+            if repeat && (key is .Delete || key is .Backspace) { return .Take }
             let cmd = e.mods.cmd || e.mods.ctrl
             let wanted = match key {
                 // cmd-Enter belongs to the application (run).
                 .Enter => !cmd
                 .Up | .Down | .Left | .Right | .PageUp | .PageDown | .Home | .End | .Tab | .Delete | .Backspace => true
                 .Escape => !cmd
+                .Space => e.mods.shift && !cmd
                 .Char { ch } => cmd && !(e.mods.shift && (ch == 'z' || ch == 'Z' || ch == 'v' || ch == 'V')) && (ch == 'a' || ch == 'A' || ch == 'c' || ch == 'C' || ch == 'v' || ch == 'V' || ch == 'z' || ch == 'Z')
                 _ => false
             }

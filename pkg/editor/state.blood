@@ -126,6 +126,8 @@ pub struct State {
     priv lines: Vec<u64>
     priv sel: ui.doc.Selection
     priv crlf: bool
+    /// How each line ends, when the loaded file mixed them (see `ending`); else empty.
+    priv ends: Vec<u8> = []
     priv undo: Vec<Group> = []
     priv redo: Vec<Group> = []
     /// Goal column for consecutive vertical moves.
@@ -149,6 +151,41 @@ priv fn history_limit() -> ui.doc.HistoryLimit {
     ui.doc.HistoryLimit { edits: 100_000, bytes: 67_108_864 }
 }
 
+priv fn ending(kind: u8) -> str { if kind == 1u8 { "\r\n" } else if kind == 2u8 { "\r" } else { "\n" } }
+
+/// The ending of each line of `text`, or none when they are all alike.
+priv fn mixed_ends(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let mixed = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '\n' { out.push(if i > 0 && text.byte(i - 1) == '\r' { 1u8 } else { 0u8 }) }
+        else if c == '\r' && !(i + 1 < text.len() && text.byte(i + 1) == '\n') { out.push(2u8) }
+        else { continue }
+        if out[out.len() - 1] != out[0] || out[0] == 2u8 { mixed = true }
+    }
+    if !mixed { out.clear() }
+    out
+}
+
+/// Keeps `ends` in step with one splice; what is typed ends as the file mostly does.
+priv fn splice_ends(mut s: editor.State, before: u64, delta: ui.doc.EditDelta) {
+    if s.ends.is_empty() { return }
+    let text = s.doc.text()
+    let first = std.bytes.count_byte(text[0..delta.at], 10u8)
+    let added = std.bytes.count_byte(text[delta.at..delta.at + delta.inserted_len], 10u8)
+    let removed = before + added - s.lines.len()
+    let next: Vec<u8> = []
+    for i in 0..std.num.min(first, s.ends.len()) { next.push(s.ends[i]) }
+    for _ in 0..added { next.push(if s.crlf { 1u8 } else { 0u8 }) }
+    let i = first + removed
+    while i < s.ends.len() {
+        next.push(s.ends[i])
+        i += 1
+    }
+    s.ends = move next
+}
+
 pub fn State.new(text: str) -> editor.State {
     let lf = normalize_newlines(text)
     let lines = index_lines(lf)
@@ -157,12 +194,27 @@ pub fn State.new(text: str) -> editor.State {
         lines: move lines
         sel: ui.doc.Selection {}
         crlf: text.contains("\r\n")
+        ends: mixed_ends(text)
     }
 }
 
-/// The document as it should be saved (CRLF restored if the loaded file used it).
+/// The document as it should be saved, its line endings as the loaded file had them.
 pub fn State.text(s: editor.State) -> str {
     let lf = s.doc.to_str()
+    if !s.ends.is_empty() {
+        let out = ""
+        let start: u64 = 0
+        let n: u64 = 0
+        for i in 0..lf.len() {
+            if lf.byte(i) != '\n' { continue }
+            out.push(lf[start..i])
+            out.push(if n < s.ends.len() { ending(s.ends[n]) } else { "\n" })
+            start = i + 1
+            n += 1
+        }
+        out.push(lf[start..lf.len()])
+        return out
+    }
     if s.crlf { lf.replace("\n", "\r\n") } else { move lf }
 }
 
@@ -228,8 +280,10 @@ priv fn reveal(mut s: editor.State) {
 /// Apply one splice to the document and line index; returns the post-edit end of the insertion.
 priv fn splice(mut s: editor.State, from: u64, to: u64, text: str) -> Option<u64> {
     let edit = ui.doc.Edit.Replace { selection: ui.doc.Selection { anchor: from, caret: to }, text: text.clone() }
+    let before = s.lines.len()
     let .Some(delta) = s.doc.apply(s.doc.rev(), edit) else { return .None }
     s.lines = splice_lines(s.lines, s.doc.text(), delta)
+    splice_ends(mut s, before, delta)
     s.error_at = .None
     let end = delta.at + delta.inserted_len
     .Some(ui.doc.boundary(s.doc.text(), end, .After))
@@ -311,6 +365,8 @@ priv fn shift_lines(mut s: editor.State, indent: bool) {
                 k = 1
             } else {
                 while k < TAB_WIDTH && from + k < to && text.byte(from + k) == ' ' { k += 1 }
+                // A space that carries a combining mark is one character with it.
+                k = ui.doc.boundary(text, from + k, .Before) - from
             }
             if k > 0 && splice(mut s, from, from + k, "") is .Some(_) {
                 steps += 1
@@ -451,14 +507,24 @@ priv fn history(mut s: editor.State, undoing: bool) {
         if undoing { s.undo.pop()? } else { s.redo.pop()? }
     } catch { NotFound { .. } => return }
     let applied: u64 = 0
+    let at = s.sel.caret
     for _i in 0..g.steps {
         let edit: ui.doc.Edit = if undoing { .Undo } else { .Redo }
+        let before = s.lines.len()
         let .Some(delta) = s.doc.apply(s.doc.rev(), edit) else { break }
         s.lines = splice_lines(s.lines, s.doc.text(), delta)
+        splice_ends(mut s, before, delta)
         applied += 1
+        at = delta.at + delta.inserted_len
     }
-    if applied != g.steps { return }
     s.error_at = .None
+    if applied != g.steps {
+        // The document forgot the rest: only so many edits are kept. What is older is
+        // gone too, and the selection may point past the end.
+        if undoing { s.undo.clear() } else { s.redo.clear() }
+        set_caret(mut s, ui.doc.boundary(s.doc.text(), at, .After), false)
+        return
+    }
     s.sel = if undoing { g.before } else { g.after }
     // A replayed step never absorbs further typing.
     let sealed = Group { burst: .None, ..g }
@@ -531,7 +597,8 @@ pub fn update(mut s: editor.State, move msg: editor.Msg) -> Option<editor.Effect
         }
         .Paste { text } => {
             s.composing = ""
-            insert_text(mut s, normalize_newlines(text), .None)
+            // An empty clipboard, or one without text, replaces nothing.
+            if !text.is_empty() { insert_text(mut s, normalize_newlines(text), .None) }
         }
         .Undo => history(mut s, true)
         .Redo => history(mut s, false)

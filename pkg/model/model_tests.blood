@@ -45,16 +45,16 @@ test "[EDIT-01] staged changes merge per row, and reverting removes them" {
     st.set(row, "name", .Some("old"), .Some("old"))
     st.set(row, "id", .Some("7"), .Some("7"))
     assert st.is_empty()
-    st.toggle_delete(row)
+    st.set_delete(row, true)
     assert st.count() == 1
-    st.toggle_delete(row)
+    st.set_delete(row, false)
     assert st.is_empty()
 }
 
 test "[EDIT-02] apply statements bind values, check xmin, and preview safely" {
     let st = model.Staged {}
     st.set(model.RowRef { key: ["7"], xmin: "900" }, "name", .Some("o'brien $$1"), .None)
-    st.toggle_delete(model.RowRef { key: ["9"], xmin: "901" })
+    st.set_delete(model.RowRef { key: ["9"], xmin: "901" }, true)
     st.inserts.push([model.CellEdit { column: "name", value: .None }])
     let sql = model.apply_sql(table(), meta(), st)
     assert sql.len() == 3

@@ -75,3 +75,7 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `ssh -v` through `ProxyJump` prints "Entering interactive session" from the inner `ssh -W` first; wait for "Local forwarding listening on 127.0.0.1 port N." instead.
 - Tests expect the TLS server and sshd as well: `scripts/pg-test.sh start-tls` and `scripts/ssh-test.sh start` (check.sh runs both).
 - `ffi` `ld_flags` refuses linker options such as `-Wl,-headerpad_max_install_names` (0.0.26): only paths inside the package and language, macro, warning, optimisation or system-dir flags.
+- A test that must miss a deadline or a wake-up has to imitate the loop (`event_loop` in runtime/driver_tests): `run_until_idle` ticks regardless and hides a stall.
+- `Runner.send` drops a message for a window that is not open yet; `dbx.deliver` gives it to the app instead.
+- `ui.doc` keeps a limited undo history: `apply(.Undo)` may give `None` before the app's own list is empty.
+- `write` of a new file follows the umask; pass a mode to `open_mode_os(.., CreateNew, mode)` for anything private.

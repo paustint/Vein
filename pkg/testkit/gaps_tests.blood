@@ -181,7 +181,7 @@ Editor=Focus editor;RunStatement=Run statement;RunAll=Run all;Cancel=Cancel runn
 SuggestPick=key;SuggestClose=key;Complete=Complete name;QueryHistory=Query history;FocusWhere=Edit WHERE
 FilterByCell=Filter by this cell;FilterFromMenu=Filter by this cell;FollowKey=Follow foreign;ToggleRecord=Record sidebar
 ToggleLog=Show or hide the statement log;LogFilter=Log: show;Refresh=Refresh;Begin=Begin transaction;Commit=Commit;Rollback=Rollback;ToggleManual=Switch to
-CopySpecial=Copy special;CopyAs=key;CloseDialog=key;Primary=key
+CopySpecial=Copy special;CopyAs=key;CopyDialog=tab;ScrollDialog=key;CloseDialog=key;Primary=key
 HistoryMove=key;HistoryAccept=key;UseHistory=key;ColumnsText=field;ColumnsMove=key;ColumnsAccept=key;ColumnsToggle=key;ColumnsToggleCursor=key
 ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab;ConfirmDelete=tab
 NameText=field;NameAccept=key;FolderText=field;FolderAccept=key
@@ -362,7 +362,7 @@ test "[WIN-04] Tab reaches the form, the record sidebar and the buttons of every
         t.click(app.editor_focus_id(t.active_tab()))
         t.type_text("delete from shop.tag")
         t.key(.Enter, ui.Mods { cmd: true })
-        gp_reaches(mut t, [gp_dialog("confirm"), gp_dialog("close")])
+        gp_reaches(mut t, [testkit.in_body("dialog").child("info").child("copy"), testkit.in_body("dialog").child("text"), gp_dialog("confirm"), gp_dialog("close")])
         t.key(.Escape)
         gp_drop("dbx_gp_tab")
     }
@@ -674,7 +674,7 @@ test "[WIN-05] filters, WHERE, sort and the window's size come back after a rest
             t.click_at(x, y - grid.ROW_H)
             assert t.s.app.windows[0].tabs[0].table.base[0][0] == .Some("16")
             // As the platform reports a resize.
-            app.update(mut t.s.app, app.Msg { win: 1, act: .WindowResized { w: 1440.0, h: 900.0 } }, mut ui.Cmds.new())
+            app.update(mut t.s.app, app.Msg { win: 1, act: .WindowResized { w: 1440.0, h: 900.0, focused: true } }, mut ui.Cmds.new())
             t.pump()
             keys = std.mem.replace(mut t.keychain, [])
             t.cmd('q')

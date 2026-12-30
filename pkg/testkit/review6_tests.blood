@@ -1,0 +1,429 @@
+/// Wrong rows, wrong columns and writes that were not shown (docs/reviews/2026-12-29-codex-ui-review.md),
+/// each through clicks and keys, and judged by what the server holds afterwards.
+namespace testkit
+
+priv const U_ITEM: str = "create table shop.item(id serial primary key, x text default 'fallback', y text); insert into shop.item(x, y) values ('red red red red', 'a'), ('blue', 'b'), ('green', 'c')"
+
+priv fn u_open(mut t: testkit.Harness, db: str, sql: str, ascii: bool = false) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    let extra = if ascii { " encoding 'SQL_ASCII' lc_collate 'C' lc_ctype 'C' template template0" } else { "" }
+    testkit.exec("postgres", "create database $db$extra")
+    testkit.exec(db, "create schema shop; $sql")
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table("item")
+}
+
+priv fn u_click(mut t: testkit.Harness, row: u64, col: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(row, col)
+    t.click_at(x, y)
+    // The harness has no clock, so a second click here counts as a double click.
+    if t.s.app.windows[0].tabs[t.s.app.windows[0].active].grid.editing is .Some(_) {
+        t.key(.Escape)
+        t.key(.Space, ui.Mods { shift: true })
+    }
+}
+
+priv fn u_delete(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } { t.key(.Backspace, ui.Mods { cmd: true }) }
+
+test "[EDIT-02] U1 deleting a pasted row twice does not go on to a row of the table" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u1", U_ITEM)
+        u_click(mut t, 0, 1)
+        t.cmd('c')
+        t.cmd('v')
+        assert t.shows("NEW") && r4_staged(t) == 1
+        u_delete(mut t)
+        assert !t.shows("NEW") && r4_staged(t) == 0
+        u_delete(mut t)
+        assert r4_staged(t) == 0 && t.shows("Select whole rows to delete them")
+        // The same when undo takes the new row away.
+        t.cmd('v')
+        assert r4_staged(t) == 1
+        t.cmd('z')
+        u_delete(mut t)
+        assert r4_staged(t) == 0
+        // A fresh pick works, and only on what was picked.
+        u_click(mut t, 1, 1)
+        u_delete(mut t)
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u1", "select string_agg(id::text, ',' order by id) from shop.item") == "1,3"
+        r4_drop("dbx_r5_u1")
+    }
+}
+
+test "[EDIT-02] U2 only rows picked as rows are deleted, and never by Backspace alone" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u2", U_ITEM)
+        u_click(mut t, 0, 1)
+        t.key(.Backspace)
+        assert r4_staged(t) == 0
+        t.key(.Escape)
+        t.key(.Down, ui.Mods { shift: true })
+        t.cmd('c')
+        assert t.clipboard.contains("red") && t.clipboard.contains("blue") && !t.clipboard.contains("1")
+        t.key(.Backspace)
+        t.key(.Delete)
+        u_delete(mut t)
+        t.click(testkit.action("delete"))
+        t.run_command("delete rows")
+        assert r4_staged(t) == 0 && t.shows("Select whole rows to delete them")
+        // The keyboard's way to pick them.
+        t.key(.Space, ui.Mods { shift: true })
+        u_delete(mut t)
+        assert r4_staged(t) == 2
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u2", "select string_agg(id::text, ',' order by id) from shop.item") == "3"
+        r4_drop("dbx_r5_u2")
+    }
+}
+
+test "[EDIT-03] U3 the review shows every statement once, the last one too" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u3", "$U_ITEM; insert into shop.item(x, y) select 'x', 'y' from generate_series(4, 90)")
+        t.edit_cell(0, 1, "ERROR text")
+        t.cmd('s')
+        assert std.text.split(t.screen(), "ERROR text").len() == 2 && t.shows("1 statement")
+        t.click(testkit.in_body("dialog").child("actions").child("close"))
+        t.run_command("undo the last staged change")
+        t.cmd('a')
+        u_delete(mut t)
+        t.cmd('s')
+        assert t.shows("90 statements") && t.shows("'90'") && !t.shows("'1'")
+        scroll_text(mut t, 0.0, 100000.0)
+        assert t.shows("'1'") && !t.shows("'90'")
+        t.click(testkit.in_body("dialog").child("actions").child("close"))
+        r4_drop("dbx_r5_u3")
+    }
+}
+
+test "[EDIT-02] U4 what is typed in a new row never lands in its neighbour" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u4b", "$U_ITEM; update shop.item set x = 'same'")
+        u_click(mut t, 0, 1)
+        t.key(.Down, ui.Mods { shift: true })
+        t.cmd('c')
+        t.cmd('v')
+        let (x, y) = t.cell(3, 1)
+        t.click_at(x, y)
+        if t.s.app.windows[0].tabs[0].grid.editing is .None { t.key(.Enter) }
+        t.cmd('a')
+        t.type_text("wrong neighbour")
+        t.click(testkit.action("delete"))
+        u_click(mut t, 3, 1)
+        t.click(testkit.action("delete"))
+        assert r4_staged(t) == 1
+        u_click(mut t, 0, 1)
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u4b", "select count(*) from shop.item where x = 'wrong neighbour'") == "0"
+        assert r4_value("dbx_r5_u4b", "select string_agg(y, ',' order by id) from shop.item") == "a,b,c,b"
+        r4_drop("dbx_r5_u4b")
+    }
+}
+
+test "[EDIT-02] U5 a click beside the open editor goes to the column seen there" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u5", U_ITEM)
+        let other = t.w.rect_of(t.s.app.windows[0].tabs[0].grid.row_id(0).child("c2")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        u_click(mut t, 0, 0)
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[0].grid.editing is .Some(_)
+        // The columns stay where their headers are.
+        let same = t.w.rect_of(t.s.app.windows[0].tabs[0].grid.row_id(0).child("c2")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert same.x == other.x && same.w == other.w && other.w > 0.0
+        t.click(t.s.app.windows[0].tabs[0].grid.row_id(0).child("c1"))
+        assert t.s.app.windows[0].tabs[0].grid.cursor.col == 1
+        if t.s.app.windows[0].tabs[0].grid.editing is .None { t.key(.Enter) }
+        t.cmd('a')
+        t.type_text("clicked x")
+        t.key(.Enter)
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u5", "select x || '/' || y from shop.item where id = 1") == "clicked x/a"
+        r4_drop("dbx_r5_u5")
+    }
+}
+
+test "[EDIT-02] U6 a reload keeps the selection on its rows, and drops it when they are gone" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u6", U_ITEM)
+        // Its row is gone: nothing is selected, not the row now in its place.
+        u_click(mut t, 0, 1)
+        testkit.exec("dbx_r5_u6", "delete from shop.item where id = 1")
+        t.run_command("reload page")
+        u_delete(mut t)
+        t.click(testkit.action("delete"))
+        assert r4_staged(t) == 0
+        // Its row moved up: still that row.
+        u_click(mut t, 1, 1)
+        testkit.exec("dbx_r5_u6", "delete from shop.item where id = 2; insert into shop.item(x) values ('four')")
+        t.run_command("reload page")
+        u_delete(mut t)
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u6", "select string_agg(id::text, ',') from shop.item") == "4"
+        // All of it, or a range, is not what it was once another row is among them.
+        t.cmd('a')
+        testkit.exec("dbx_r5_u6", "insert into shop.item(x) values ('unseen')")
+        t.run_command("reload page")
+        assert t.shows("unseen")
+        u_delete(mut t)
+        assert r4_staged(t) == 0
+        r4_drop("dbx_r5_u6")
+    }
+}
+
+test "[EDIT-01] U7 a row is copied without its hidden columns" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u7", "create table shop.item(id serial primary key, x text, y text); insert into shop.item(x, y) values ('red', E'caf\\xe9')", true)
+        u_click(mut t, 0, 2)
+        t.run_command("hide current column")
+        u_click(mut t, 0, 1)
+        t.cmd('c')
+        assert t.clipboard.contains("red") && !t.clipboard.contains("caf")
+        t.cmd('v')
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u7", "select count(*) || ' ' || count(y) from shop.item where x = 'red'") == "2 1"
+        r4_drop("dbx_r5_u7")
+    }
+}
+
+test "[EDIT-02] U8 an empty clipboard and one filled by something else paste no rows" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u8", "create table shop.item(id serial primary key, x text, y text); insert into shop.item(x, y) values (null, 'private')")
+        u_click(mut t, 0, 2)
+        t.run_command("hide current column")
+        u_click(mut t, 0, 0)
+        t.run_command("hide current column")
+        t.cmd('a')
+        t.cmd('c')
+        assert t.clipboard.is_empty() && t.shows("cannot be pasted")
+        t.cmd('v')
+        assert r4_staged(t) == 0 && t.shows("Nothing to paste")
+        // Text copied since, though it reads the same, says less than the row did:
+        // its empty field is a default, not NULL.
+        t.run_command("show all columns")
+        u_click(mut t, 0, 1)
+        t.cmd('c')
+        let row = t.clipboard.clone()
+        assert !row.is_empty()
+        app.copy_out(mut t.s.app.ctx, row)
+        t.pump()
+        t.cmd('v')
+        assert r5_table(t).staged.inserts.len() == 1 && r5_table(t).staged.inserts[0].len() == 1
+        r4_drop("dbx_r5_u8")
+    }
+}
+
+test "[EDIT-02] U9 setting many cells to NULL is one change to undo" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u9", "$U_ITEM; insert into shop.item(x, y) select 'x', 'y' from generate_series(4, 110)")
+        t.edit_cell(0, 2, "earlier")
+        u_click(mut t, 0, 1)
+        t.key(.Escape)
+        t.key(.Down, ui.Mods { cmd: true, shift: true })
+        t.run_command("set cell to null")
+        assert r4_staged(t) == 110 && r5_table(t).staged.history.len() == 2
+        t.cmd('z')
+        assert r4_staged(t) == 1 && r4_shown(t, 0, 2) == "earlier" && r4_shown(t, 0, 1).starts_with("red")
+        r4_drop("dbx_r5_u9")
+    }
+}
+
+test "[EDIT-02] U10 with moved columns, NULL is set in the highlighted ones" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u10", "$U_ITEM; alter table shop.item add column z text default 'zzz'")
+        u_click(mut t, 0, 3)
+        t.run_command("move current column left")
+        u_click(mut t, 0, 1)
+        t.key(.Right, ui.Mods { shift: true })
+        let grid_ = t.s.app.windows[0].tabs[0].grid
+        let .Some(sel) = grid_.selection(r5_table(t).data) else { assert false; return }
+        assert sel.cols == [1u64, 3]
+        t.run_command("set cell to null")
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u10", "select (x is null) || ' ' || (z is null) || ' ' || y from shop.item where id = 1") == "true true a"
+        r4_drop("dbx_r5_u10")
+    }
+}
+
+test "[EDIT-02] U11 rows that would bring nothing but defaults are not pasted" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u11", "$U_ITEM; create table shop.other(id serial primary key, note text default 'unexpected'); create table shop.part(id serial primary key, y text); insert into shop.other default values; insert into shop.part default values")
+        u_click(mut t, 0, 1)
+        t.cmd('a')
+        t.cmd('c')
+        t.click_table("other")
+        u_click(mut t, 0, 1)
+        t.cmd('v')
+        assert t.s.app.windows[0].tabs[1].table.staged.is_empty() && t.shows("Not pasted")
+        // With some columns in common, those left out are named.
+        t.click_table("part")
+        u_click(mut t, 0, 1)
+        t.cmd('v')
+        assert t.s.app.windows[0].tabs[2].table.staged.count() == 3 && t.shows("left out: x")
+        r4_drop("dbx_r5_u11")
+    }
+}
+
+test "[EDIT-02] U12 NULL copied from a query result stays NULL in the new row" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u12", U_ITEM)
+        t.cmd('t')
+        t.type_text("select null::text as x, 'source'::text as y")
+        t.key(.Enter, ui.Mods { cmd: true })
+        let (x, y) = t.cell(0, 1)
+        t.click_at(x, y)
+        t.cmd('c')
+        assert t.clipboard.contains("source")
+        t.chord('[')
+        u_click(mut t, 0, 1)
+        t.cmd('v')
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u12", "select coalesce(x, '<null>') from shop.item where y = 'source'") == "<null>"
+        r4_drop("dbx_r5_u12")
+    }
+}
+
+test "[EDIT-02] U13 duplicating a row takes what is being typed in it" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u13", U_ITEM)
+        u_click(mut t, 1, 1)
+        t.key(.Enter)
+        t.cmd('a')
+        t.type_text("unsaved")
+        t.click(testkit.action("duplicate"))
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u13", "select count(*) from shop.item where x = 'unsaved'") == "2"
+        r4_drop("dbx_r5_u13")
+    }
+}
+
+test "[EDIT-02] U14 an edited row marked for deletion takes no more edits" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u14", U_ITEM)
+        t.edit_cell(0, 1, "once")
+        u_click(mut t, 0, 1)
+        u_delete(mut t)
+        assert r5_table(t).staged.rows[0].delete
+        u_click(mut t, 0, 1)
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[0].grid.editing is .None && t.shows("marked for deletion")
+        t.run_command("set cell to null")
+        let page = r5_table(t).loaded
+        r4_act(mut t, .RecordField { row: 0, col: 1, page, text: "twice" })
+        assert r4_shown(t, 0, 1) == "once"
+        // Taking the mark back brings the edit back.
+        t.cmd('z')
+        r4_apply(mut t)
+        assert r4_value("dbx_r5_u14", "select x from shop.item where id = 1") == "once"
+        r4_drop("dbx_r5_u14")
+    }
+}
+
+test "[EDIT-02] U16 undoing a long paste leaves the table in view" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u16", U_ITEM)
+        u_click(mut t, 0, 1)
+        t.clipboard = "x"
+        for i in 0..60 { t.clipboard.push("\nextra$i") }
+        t.cmd('v')
+        t.key(.Down)
+        t.cmd('z')
+        assert r4_staged(t) == 0 && t.shows("red red") && t.shows("green")
+        r4_drop("dbx_r5_u16")
+    }
+}
+
+test "[EDIT-02] U17 cmd-Z works right after the Delete button" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u17", U_ITEM)
+        u_click(mut t, 0, 1)
+        t.click(testkit.action("delete"))
+        assert r4_staged(t) == 1
+        t.cmd('z')
+        assert r4_staged(t) == 0
+        r4_drop("dbx_r5_u17")
+    }
+}
+
+test "[DATA-04] U18 excluding NULL and a value together is refused, not half done" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        u_open(mut t, "dbx_r5_u18", "create table shop.item(id serial primary key, x text); insert into shop.item(x) values ('red'), (null), ('blue'), ('gray')")
+        u_click(mut t, 0, 1)
+        t.key(.Down, ui.Mods { shift: true })
+        t.chord('k')
+        assert r5_table(t).query.filters.is_empty() && t.shows("Not filtered")
+        u_click(mut t, 2, 1)
+        t.key(.Down, ui.Mods { shift: true })
+        t.chord('k')
+        assert r5_table(t).base.len() == 1
+        r4_drop("dbx_r5_u18")
+    }
+}

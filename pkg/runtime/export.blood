@@ -22,9 +22,16 @@ priv fn export_exists(path: str) -> bool needs { std.sys.Fs } {
 /// Why the export cannot start, as a message and SQLSTATE; `tmp` is made otherwise.
 priv fn open_writer(to: dbcore.ExportTo, job: u64, mut w: Writer) -> Option<(str, str)> needs { std.sys.Fs } {
     if !to.replace && export_exists(to.path) { return .Some(("${to.path} exists", runtime.EXISTS)) }
-    w.tmp = "${to.path}.dbx-partial-$job"
-    let made = try std.sys.write_text(w.tmp, "")
-    if made is .Err(_) {
+    // Another run of the app may be on the same job number.
+    w.tmp = "${to.path}.dbx-partial-$job-${std.perf.now_ns()}"
+    // The rows may be anyone's: the file is the user's alone, unless the one it
+    // replaces was opened to others.
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(to.path)
+    let mode: u32 = if found is .Some(st) && !(st.kind is .Symlink) { (st.mode & 511u16).to_u32() | 128u32 } else { 384u32 }
+    let made: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(w.tmp), std.sys.OpenHow.CreateNew, mode)
+    if move made is .Some(fd) {
+        std.sys.Fs.close_quiet(move fd)
+    } else {
         w.tmp = ""
         return .Some(("Could not write ${to.path}", "58030"))
     }

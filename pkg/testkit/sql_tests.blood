@@ -67,7 +67,7 @@ test "[EDIT-04] apply statements change exactly their row, and a concurrent chan
         let pair = meta_of("tk_edit", "Odd \"T")
         let st = model.Staged {}
         st.set(model.RowRef { key: ["1", "k1"], xmin: xmin_of("1") }, "note", .Some("it's $$2"), .None)
-        st.toggle_delete(model.RowRef { key: ["2", "k2"], xmin: xmin_of("2") })
+        st.set_delete(model.RowRef { key: ["2", "k2"], xmin: xmin_of("2") }, true)
         st.set(model.RowRef { key: ["3", "k3"], xmin: xmin_of("3") }, "note", .Some("mine"), .None)
         st.inserts.push([model.CellEdit { column: "a", value: .Some("99") }, model.CellEdit { column: "b", value: .Some("new") }])
         testkit.exec("postgres", "update tk_edit.\"Odd \"\"T\" set note = 'theirs' where a = 3")

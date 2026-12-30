@@ -16,12 +16,13 @@ pub struct JsonImportError {
 
 /// A JSON array of objects. Columns are all keys in first-seen order; a missing key or
 /// `null` is NULL, strings are unescaped, numbers and booleans keep their spelling and
-/// nested objects or arrays stay JSON text. A leading BOM is ignored.
-pub fn parse_json_rows(input: str) -> ImportTable fails { JsonImportError } {
+/// nested objects or arrays stay JSON text. Strings of the columns in `raw` stay JSON
+/// text too, quotes and all. A leading BOM is ignored.
+pub fn parse_json_rows(input: str, raw: Vec<str> = []) -> ImportTable fails { JsonImportError } {
     let text: view str = if input.starts_with("\u{FEFF}") { input[3..] } else { input }
     let bytes = std.bytes.of_str(text)
     try {
-        read_rows(bytes)?
+        read_rows(bytes, raw)?
     } catch {
         JsonImportError { line, fault } => fail JsonImportError { line, fault },
         bad => fail JsonImportError { line: line_at(text, bad.offset()), fault: .Syntax },
@@ -38,7 +39,7 @@ priv fn line_at(text: str, offset: u64) -> u64 {
     line
 }
 
-priv fn read_rows(bytes: Vec<u8>) -> ImportTable fails { std.json.Bad, JsonImportError } {
+priv fn read_rows(bytes: Vec<u8>, raw: Vec<str>) -> ImportTable fails { std.json.Bad, JsonImportError } {
     // Validate the whole document first: only this cursor's offsets are absolute.
     let whole = std.json.Cursor.new(bytes.view_of())
     whole.skip_value()?
@@ -81,7 +82,7 @@ priv fn read_rows(bytes: Vec<u8>) -> ImportTable fails { std.json.Bad, JsonImpor
             if !seen.insert(key.clone()) {
                 fail JsonImportError { line: start_line, fault: .DuplicateKey { index } }
             }
-            let value = json_cell(field.value)?
+            let value = json_cell(field.value, raw.contains(key))?
             if index_of.lookup(key) is .Some(i) {
                 row[i] = value
             } else {
@@ -116,13 +117,13 @@ priv fn line_at_bytes(bytes: Vec<u8>, offset: u64) -> u64 {
     line
 }
 
-priv fn json_cell(value: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+priv fn json_cell(value: std.json.Cursor, raw: bool) -> Option<str> fails { std.json.Bad } {
     match value.kind()? {
         .Null => {
             value.as_null()?
             .None
         },
-        .Str => .Some(value.as_str()?),
+        .Str if !raw => .Some(value.as_str()?),
         .Bool => .Some(if value.as_bool()? { "true" } else { "false" }),
         _ => .Some(std.text.from_utf8_slice(value.raw()?) ?? ""),
     }

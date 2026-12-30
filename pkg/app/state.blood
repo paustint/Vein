@@ -92,7 +92,9 @@ pub struct TableTab {
     pub where_draft: str = ""
     /// Position while stepping through the WHERE history with the arrows.
     pub history_at: Option<u64> = .None
-    /// The server the staged changes were made against.
+    /// The server the rows on screen came from, and the one the staged changes were
+    /// made against (see `Win.server`).
+    pub loaded_on: str = ""
     pub staged_on: str = ""
     /// The connection is read-only, whatever the table allows (SAFE-01).
     pub locked: bool = false
@@ -125,6 +127,8 @@ pub struct QueryTab {
     pub data: grid.Data = grid.Data {}
     pub running: bool = false
     pub job: u64 = 0
+    /// The text's revision when it was sent: an error's place holds for that text only.
+    pub ran_rev: u64 = 0
     /// Byte offset of the statement last sent, to place server error positions.
     pub ran_at: u64 = 0
     /// The text last sent, for exporting its whole result.
@@ -139,6 +143,8 @@ pub struct QueryTab {
     pub conflicted: bool = false
     /// The last save wrote the text nowhere.
     pub unsaved: bool = false
+    /// Saves on their way that have not been answered yet.
+    pub saving: u64 = 0
 }
 
 @derive(Copy, Eq)
@@ -179,15 +185,16 @@ pub struct ConnForm {
 pub enum Dialog {
     Closed
     /// Show the SQL that will run before applying staged changes (EDIT-03).
-    Review { tab: u64, preview: str }
+    Review { tab: u64, preview: str, scroll: app.DialogScroll = app.DialogScroll {} }
     /// Ask before running something destructive (SAFE-03).
-    Confirm { tab: u64, sql: str, at: u64, reason: str }
+    Confirm { tab: u64, sql: str, at: u64, reason: str, scroll: app.DialogScroll = app.DialogScroll {} }
     CopyAs { tab: u64, selection: grid.Selection }
-    Value { title: str, text: str }
+    Value { title: str, text: str, scroll: app.DialogScroll = app.DialogScroll {} }
     Import { tab: u64, path: str, error: str }
     /// `replace`: the file exists and pressing export again overwrites it.
     Export { tab: u64, path: str, replace: bool = false }
-    DiscardTab { tab: u64 }
+    /// Staged changes would be lost: by closing the tab, or by Discard.
+    DiscardTab { tab: u64, close: bool }
     /// Closing the window, or quitting, would lose work (EDIT-08).
     Leave { quit: bool }
     /// Show, hide and find columns (DATA-06).
@@ -200,14 +207,14 @@ pub enum Dialog {
     FolderName { from: str, text: str, error: str }
     DeleteFile { file: str }
     ForgetConnection { index: u64 }
-    Dump { dump: app.Dump }
+    Dump { dump: app.Dump, scroll: app.DialogScroll = app.DialogScroll {} }
     QueryLog
     Ddl { ddl: app.Ddl }
 }
 
 /// Where the apply state machine is (EDIT-04).
 @derive(Copy, Eq)
-pub enum ApplyStage { Begin, Statement, Commit, Rollback }
+pub enum ApplyStage { Begin, Check, Statement, Commit, Rollback }
 
 pub struct Apply {
     pub tab: u64
@@ -233,11 +240,10 @@ pub struct Win {
     /// The connection form is showing over a disconnected window's tabs.
     pub editing_connection: bool = false,
     pub server_version: i32 = 0
-    /// Which server and database the session reaches, as the server itself says;
-    /// empty when it will not say.
+    /// Which server and database the session reaches, as the session itself says;
+    /// empty until it has answered. One that will not say is `?` and a number that
+    /// holds for this connection only, so it never matches the next one's.
     pub server: str = ""
-    /// Connected or connecting, and `server` is not known yet.
-    pub server_pending: bool = false
     /// The metadata connection was lost: whether it was retried, and given up.
     pub meta_retried: bool = false
     pub meta_down: bool = false
@@ -322,7 +328,8 @@ pub enum Effect {
     Db { command: dbcore.Command }
     Copy { text: str }
     /// Keychain. Passwords are never written anywhere else.
-    SavePassword { account: str, password: str }
+    /// `replaces` is an account whose password goes once this one is safely stored.
+    SavePassword { win: u64, account: str, password: str, replaces: str }
     LoadPassword { win: u64, account: str }
     DeletePassword { account: str }
     SaveProfiles { json: str }
@@ -380,9 +387,15 @@ pub struct Ctx {
     pub saved_session: str = ""
     pub row_clip: Option<app.RowClip> = .None
     pub quitting: bool = false
+    /// The window last known to have the keyboard, where a question is seen.
+    pub focused: u64 = 0
+    /// Closing that waits to hear whether the text just typed was saved.
+    pub waiting: Vec<app.Closing> = []
     priv last_job: u64 = 0
     priv last_tab: u64 = 0
 }
+
+pub enum Closing { Tab { win: u64, tab: u64 }, Window { win: u64 }, Quit { win: u64 } }
 
 pub struct App {
     pub windows: Vec<app.Win> = []
@@ -426,7 +439,7 @@ pub enum Act {
     SaveProfile
     UseProfile { index: u64 }
     ForgetProfile { index: u64 }
-    PasswordLoaded { password: str }
+    PasswordLoaded { account: str, password: str }
     Disconnect
     // Windows and tabs
     NewWindow
@@ -624,7 +637,7 @@ pub enum Act {
     SuggestPick { index: u64 }
     SuggestClose
     /// The platform reports the window's size.
-    WindowResized { w: f32, h: f32 }
+    WindowResized { w: f32, h: f32, focused: bool }
     ViewCell
     ResizeColumn { delta: f32 }
     FocusFilter
@@ -633,7 +646,8 @@ pub enum Act {
     CatalogLoaded { cache: model.CatalogCache }
     MoveColumn { delta: i64 }
     ScratchRestored { tab: u64, text: Option<str> }
-    PasswordRestored { password: str, connect: bool }
+    /// `denied`: there may be one, but the keychain would not give it.
+    PasswordRestored { account: str, password: str, connect: bool, denied: bool }
     /// Shows or leaves the connection form of a window that has tabs open.
     EditConnection { open: bool }
     QueryHistory
@@ -643,6 +657,8 @@ pub enum Act {
     QueryLogAccept
     UseQuery { index: u64 }
     LogFilter { origin: str }
+    ScrollDialog { scroll: app.DialogScroll }
+    CopyDialog
     CloseDialog
     DiscardAndClose
     Primary

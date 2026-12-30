@@ -183,7 +183,7 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         let row = t.grid.cursor.row
         let names = t.data_columns()
         let total = if is_table { t.table.data.rows.len() } else { t.query.data.rows.len() }
-        if row >= total {
+        if t.grid.cleared || row >= total {
             app.text_line(mut v, "none", "No row selected", l.dim)
             return
         }

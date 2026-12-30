@@ -16,7 +16,7 @@ pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Orig
         // Reads change nothing wherever they run, and these two are how one starts over.
         statement.in_tx = !(origin is .Data) && !app.leaves_tx_alone(statement.sql) && x.expects_tx(w)
         let lower = std.text.ascii_lower_str(statement.sql.clone())
-        statement.no_cancel = (origin is .Edit && statement.params is .None) || lower == "begin" || lower == "rollback"
+        statement.no_cancel = (origin is .Edit && statement.params is .None) || lower == "begin" || lower == "commit" || lower == "rollback"
     }
     x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta, opens })
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Run { key, job, origin, statement: move statement } })

@@ -100,7 +100,7 @@ pub fn find_hazards(sql: str) -> Vec<HazardFinding> {
 /// Whether any statement may change something, judged by its words: strings,
 /// comments and quoted names are not considered, and nor is what a function does.
 pub fn writes(sql: str) -> bool {
-    let reads: Vec<str> = ["select", "show", "explain", "with", "begin", "commit", "rollback", "set", "table", "values"]
+    let reads: Vec<str> = ["select", "show", "explain", "with", "begin", "commit", "rollback", "set", "table", "values", "start", "end", "abort", "savepoint", "release", "reset", "declare", "fetch", "move", "close", "listen", "unlisten", "deallocate", "discard"]
     for words in statement_words(sql) {
         let first = ""
         for w in words {

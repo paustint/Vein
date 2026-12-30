@@ -43,6 +43,21 @@ priv fn database_arg(name: str) -> str {
     "dbname='$escaped'"
 }
 
+/// Turns off psql's own commands, which could run programs here or go to another
+/// database. The host puts a random key for the word.
+pub const RESTRICT: str = "--command=\\restrict RANDOM"
+
+/// What to say when psql refused a file for the commands in it.
+pub fn restrict_note(output: str) -> str {
+    if output.contains("backslash commands are restricted") {
+        return "\nNot restored: the file holds a psql command, such as \\connect or \\!, which could reach another database or run programs on this computer. Remove it to restore the file."
+    }
+    if output.contains("invalid command \\restrict") {
+        return "\nNot restored: this psql is too old to turn off commands inside the file. Install a current one (17.6, 16.10, 15.14, 14.19 or later)."
+    }
+    ""
+}
+
 /// The arguments, without the program. The password is never one of them.
 pub fn dump_args(d: app.Dump, p: model.Profile) -> Vec<str> {
     let out: Vec<str> = ["--host=${p.host}", "--port=${p.port}", "--username=${p.user}", "--dbname=${database_arg(p.dbname)}", "--no-password"]
@@ -52,10 +67,13 @@ pub fn dump_args(d: app.Dump, p: model.Profile) -> Vec<str> {
         out.push("--no-psqlrc")
         out.push("--set=ON_ERROR_STOP=1")
         out.push("--single-transaction")
+        out.push("${app.RESTRICT}")
         out.push("--file=$path")
     } else if program == "pg_restore" {
         out.push("--single-transaction")
         out.push("--exit-on-error")
+        // Whatever the file is called, it is not an option.
+        out.push("--")
         out.push(path)
     } else {
         out.push(if d.custom { "--format=custom" } else { "--format=plain" })
@@ -78,6 +96,8 @@ pub fn dump_args(d: app.Dump, p: model.Profile) -> Vec<str> {
 }
 
 priv fn shell_word(a: str) -> str {
+    // Pasted, it needs a key the file cannot know either.
+    if a == app.RESTRICT { return "--command=\"\\restrict $$RANDOM$$RANDOM$$RANDOM\"" }
     // Keep `~/` meaning the home folder when the command is pasted.
     if a.starts_with("~/") { return "~/${shell_word(a[2..a.len()].clone())}" }
     if a.starts_with("--file=~/") { return "--file=\"$$HOME\"/${shell_word(a[9..a.len()].clone())}" }
@@ -96,9 +116,22 @@ pub fn dump_command(d: app.Dump, p: model.Profile) -> str {
     let program = if d.tool.is_empty() { d.program() } else { d.tool.clone() }
     let words: Vec<str> = [shell_word(program)]
     for a in app.dump_args(d, p) { words.push(shell_word(a)) }
-    let text = std.text.join(words, " ")
-    let address = if p.ssh.is_empty() { "" } else { "PGHOSTADDR=127.0.0.1 " }
-    "${address}PGSSLMODE=${p.sslmode} $text"
+    let vars = ["${v.0}=${shell_word(v.1)}" for v in tool_env(p)]
+    "${std.text.join(vars, " ")} ${std.text.join(words, " ")}"
+}
+
+/// What the session was told that has no argument of its own, as libpq's variables.
+priv fn tool_env(p: model.Profile) -> Vec<(str, str)> {
+    let env: Vec<(str, str)> = []
+    // The port is the tunnel's; the name is still the server's, for TLS.
+    if !p.ssh.is_empty() { env.push(("PGHOSTADDR", "127.0.0.1")) }
+    env.push(("PGSSLMODE", p.sslmode.clone()))
+    if !p.sslrootcert.is_empty() { env.push(("PGSSLROOTCERT", p.sslrootcert.clone())) }
+    for k in p.extra {
+        let name = tool_variable(k.key)
+        if !name.is_empty() { env.push((name, k.value.clone())) }
+    }
+    env
 }
 
 /// A warning when the program is older than the server.
@@ -149,6 +182,14 @@ priv fn tool_variable(key: str) -> str {
     match key {
         "channel_binding" => "PGCHANNELBINDING"
         "connect_timeout" => "PGCONNECT_TIMEOUT"
+        "application_name" => "PGAPPNAME"
+        "gssdelegation" => "PGGSSDELEGATION"
+        "gsslib" => "PGGSSLIB"
+        "load_balance_hosts" => "PGLOADBALANCEHOSTS"
+        "sslcertmode" => "PGSSLCERTMODE"
+        "sslcrldir" => "PGSSLCRLDIR"
+        "ssl_max_protocol_version" => "PGSSLMAXPROTOCOLVERSION"
+        "sslsni" => "PGSSLSNI"
         "gssencmode" => "PGGSSENCMODE"
         "krbsrvname" => "PGKRBSRVNAME"
         "options" => "PGOPTIONS"
@@ -187,15 +228,7 @@ pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {
             d.running = true
             d.output = "Running…"
             d.run = run
-            let env: Vec<str> = ["PGSSLMODE=${profile.sslmode}"]
-            if !profile.sslrootcert.is_empty() { env.push("PGSSLROOTCERT=${profile.sslrootcert}") }
-            // What the URL set for the session holds for the tools too.
-            for k in profile.extra {
-                let name = tool_variable(k.key)
-                if !name.is_empty() { env.push("$name=${k.value}") }
-            }
-            // The port is the tunnel's; the name is still the server's, for TLS.
-            if !profile.ssh.is_empty() { env.push("PGHOSTADDR=127.0.0.1") }
+            let env = ["${v.0}=${v.1}" for v in tool_env(profile)]
             let creates = if d.restore { "" } else { d.path.trim().clone() }
             outbox.push(app.Effect.RunTool { win: id, run, program: d.tool.clone(), args: app.dump_args(d, profile), password: password.clone(), env: move env, creates: move creates, replace: d.replace })
             d.confirmed = false

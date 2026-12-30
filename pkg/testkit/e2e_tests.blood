@@ -133,6 +133,7 @@ test "[EDIT-04] a row changed by someone else is not overwritten" {
         assert value("dbx_e2e_conflict", "select string_agg(name, ',' order by id) from shop.item where id < 3") == "item-1,theirs"
         assert t.shows("Apply 2… (cmd-S)")
         t.click(testkit.action("discard"))
+        t.click(testkit.in_body("dialog").child("actions").child("discard"))
         assert t.shows("theirs") && !t.shows("also mine")
         drop("dbx_e2e_conflict")
     }

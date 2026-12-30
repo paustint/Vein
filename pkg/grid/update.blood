@@ -23,6 +23,10 @@ pub fn State.hit(s: grid.State, d: grid.Data, x: f32, y: f32) -> grid.Hit {
     if x < gutter {
         return if header { grid.Hit.Corner } else { grid.Hit.Gutter { row } }
     }
+    // The open editor is wider than its cell and lies over the ones after it.
+    if !header && s.editing is .Some(e) && e.row == row && s.editor_span(d) is .Some(o) && x >= o.0 && x < o.1 {
+        return .Cell { row, col: e.col }
+    }
     let vis = s.visible_columns(d)
     let cx = gutter
     let p = s.left
@@ -43,7 +47,8 @@ pub fn State.hit(s: grid.State, d: grid.Data, x: f32, y: f32) -> grid.Hit {
 pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.Effect> {
     let out: Vec<grid.Effect> = []
     let scrolled = false
-    clamp_to(mut s, d)
+    s.settle(d)
+    if !d.rows.is_empty() && (msg is .Key { .. } || msg is .Pointer { phase: .Down, .. } || msg is .SelectAll) { s.fresh = false }
     match move msg {
         .Pointer { phase, x, y, ox, oy, w, h, clicks, right, shift } => {
             s.view_w = w
@@ -142,7 +147,10 @@ pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.E
             }
         }
         .FindColumn { query } => find_column(mut s, d, query)
-        .SelectAll => s.kind = .All
+        .SelectAll => {
+            s.kind = .All
+            s.cleared = false
+        }
         .Viewport { w, h } => {
             s.view_w = w
             s.view_h = h
@@ -164,7 +172,10 @@ priv fn clamp_to(mut s: grid.State, d: grid.Data) {
     let last_row = if d.rows.is_empty() { 0 } else { d.rows.len() - 1 }
     if s.cursor.row > last_row { s.cursor.row = last_row }
     if s.anchor.row > last_row { s.anchor.row = last_row }
-    if s.top > last_row { s.top = last_row }
+    // The last page stays full. `full_rows` is the most a page can be, and costs nothing.
+    if s.top > 0 && s.top + s.full_rows() > d.rows.len() {
+        s.top = std.num.min(s.top, d.rows.len() - std.num.min(s.page_rows(d), d.rows.len()))
+    }
     if s.editing is .Some(e) {
         if e.row >= d.rows.len() || e.col >= d.columns.len() { s.editing = .None }
     }
@@ -224,7 +235,10 @@ priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32,
             select_row(mut s, row, shift)
             s.grab = .Rows
         }
-        .Corner => s.kind = .All
+        .Corner => {
+            s.kind = .All
+            s.cleared = false
+        }
         .Header { col } => s.grab = .Header { col }
         .Edge { col } => {
             if clicks >= 2 {
@@ -345,8 +359,10 @@ priv fn wheel(mut s: grid.State, d: grid.Data, dx: f32, dy: f32) {
     s.acc_x += dx
     let vis = s.visible_columns(d)
     let max_left = s.max_left(d)
+    // One event scrolls one way: rounding may leave a rest of the other sign.
+    let forward = s.acc_x > 0.0
     loop {
-        if s.acc_x > 0.0 {
+        if s.acc_x > 0.0 && forward {
             if s.left >= max_left {
                 s.acc_x = 0.0
                 break
@@ -355,7 +371,7 @@ priv fn wheel(mut s: grid.State, d: grid.Data, dx: f32, dy: f32) {
             if s.acc_x < w / 2.0 { break }
             s.acc_x -= w
             s.left += 1
-        } else if s.acc_x < 0.0 {
+        } else if s.acc_x < 0.0 && !forward {
             if s.left == 0 {
                 s.acc_x = 0.0
                 break
@@ -399,6 +415,8 @@ priv fn ensure_col(mut s: grid.State, d: grid.Data) {
 }
 
 priv fn select_cell(mut s: grid.State, row: u64, col: u64, extend: bool) {
+    let extend = extend && !s.cleared
+    s.cleared = false
     s.cursor = grid.CellRef { row, col }
     if !extend || s.kind != .Cells { s.anchor = s.cursor }
     s.kind = .Cells
@@ -407,7 +425,7 @@ priv fn select_cell(mut s: grid.State, row: u64, col: u64, extend: bool) {
 /// A click selects the row and focuses the cell; with shift it extends, by rows
 /// down the same column and as a block of cells otherwise.
 priv fn click_cell(mut s: grid.State, row: u64, col: u64, shift: bool) {
-    if !shift {
+    if !shift || s.cleared {
         select_cell(mut s, row, col, false)
         s.kind = .Rows
     } else if s.kind == .Rows && col == s.cursor.col {
@@ -423,23 +441,29 @@ priv fn click_cell(mut s: grid.State, row: u64, col: u64, shift: bool) {
 }
 
 priv fn select_row(mut s: grid.State, row: u64, extend: bool) {
+    let extend = extend && !s.cleared
+    s.cleared = false
     s.cursor.row = row
     if !extend || s.kind == .All { s.anchor = s.cursor }
     s.kind = .Rows
 }
 
 priv fn is_selected(s: grid.State, d: grid.Data, row: u64, col: u64) -> bool {
+    if s.cleared { return false }
     if s.kind == .All { return true }
     let lo = std.num.min(s.anchor.row, s.cursor.row)
     let hi = std.num.max(s.anchor.row, s.cursor.row)
     if row < lo || row > hi { return false }
-    s.kind == .Rows || (col >= std.num.min(s.anchor.col, s.cursor.col) && col <= std.num.max(s.anchor.col, s.cursor.col))
+    // By place on screen, as `selection` has it, not by place in the data.
+    s.kind == .Rows || (if s.selection(d) is .Some(sel) { sel.cols.contains(col) } else { false })
 }
 
 /// Moves the cursor by whole rows and visible columns, stopping at the edges.
 priv fn move_cursor(mut s: grid.State, d: grid.Data, rows: i64, cols: i64, extend: bool) {
     let vis = s.visible_columns(d)
     if d.rows.is_empty() || vis.is_empty() { return }
+    let extend = extend && !s.cleared
+    s.cleared = false
     // Sideways from a selected row: the block starts at the focused cell.
     if extend && s.kind == .Rows && cols != 0 { s.anchor.col = s.cursor.col }
     let row = step(s.cursor.row, rows, d.rows.len() - 1)
@@ -492,18 +516,29 @@ priv fn keyboard(mut s: grid.State, d: grid.Data, key: ui.KeyIn, shift: bool, cm
             s.kind = .Cells
         }
         .Delete | .Backspace => {
-            // With or without cmd: stages the selected rows for deletion, never NULL.
+            // Stages the selected rows for deletion, never NULL. Backspace alone is too
+            // easily meant for a cell.
+            if key is .Backspace && !cmd { return }
             if s.selection(d) is .Some(sel) {
-                if d.read_only is .Some(reason) {
+                if !sel.whole_rows {
+                    out.push(.EditRefused { reason: grid.PICK_ROWS })
+                } else if d.read_only is .Some(reason) {
                     out.push(.EditRefused { reason: reason.clone() })
                 } else {
                     out.push(.DeleteRowsRequested { first: sel.first_row, last: sel.last_row })
                 }
+            } else {
+                out.push(.EditRefused { reason: grid.PICK_ROWS })
             }
+        }
+        // Whole rows from the keyboard, as spreadsheets have it.
+        .Space => {
+            if shift && !s.cleared && !d.rows.is_empty() && s.kind == .Cells { s.kind = .Rows }
         }
         .Char { ch } => {
             if cmd && (ch == 'a' || ch == 'A') {
                 s.kind = .All
+                s.cleared = false
             } else if cmd && (ch == 'c' || ch == 'C') {
                 if s.selection(d) is .Some(sel) {
                     out.push(.CopyRequested { selection: sel.clone(), special: shift })
@@ -518,6 +553,8 @@ priv fn keyboard(mut s: grid.State, d: grid.Data, key: ui.KeyIn, shift: bool, cm
     }
 }
 
+pub const PICK_ROWS: str = "Select whole rows to delete them: click a row, or shift-Space"
+
 /// Why `(row, col)` cannot be edited, or `.None`.
 priv fn refusal(d: grid.Data, row: u64, col: u64) -> Option<str> {
     if d.read_only is .Some(reason) { return .Some(reason.clone()) }
@@ -526,6 +563,7 @@ priv fn refusal(d: grid.Data, row: u64, col: u64) -> Option<str> {
 }
 
 priv fn begin_edit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
+    if s.cleared { return }
     let row = s.cursor.row
     let col = s.cursor.col
     if row >= d.rows.len() || col >= d.columns.len() { return }
@@ -555,7 +593,8 @@ priv fn begin_edit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
 /// Ends the edit, reporting it only when the value differs from the original.
 priv fn commit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
     if s.editing is .Some(e) {
-        let same = if e.original is .Some(o) { o == e.draft } else { false }
+        // NULL is shown as nothing: typing and erasing leaves it as it was.
+        let same = if e.original is .Some(o) { o == e.draft } else { e.draft.is_empty() }
         if e.dirty && !same {
             // The caller replaced the rows under the editor: writing would hit another value.
             if d.value(e.row, e.col) != e.original {
@@ -571,7 +610,7 @@ priv fn commit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
 priv fn set_null(s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
     let row = s.cursor.row
     let col = s.cursor.col
-    if row >= d.rows.len() || col >= d.columns.len() { return }
+    if s.cleared || row >= d.rows.len() || col >= d.columns.len() { return }
     if refusal(d, row, col) is .Some(reason) {
         out.push(.EditRefused { reason: reason.clone() })
     } else if d.value(row, col) is .Some(_) {

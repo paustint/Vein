@@ -719,3 +719,82 @@ test "[DATA-02] both scrollbars can be dragged to the far end and back" {
         assert h.app.fx.is_empty() && h.app.grid.editing is .None
     }
 }
+
+test "[DATA-10] R66 the cells painted as selected are the ones acted on, in moved columns" {
+    let d = Data { columns: ["a", "b", "c", "d"], rows: [[.Some("a0"), .Some("b0"), .Some("c0"), .Some("d0")]] }
+    let s = State.new(ui.key("g"))
+    s.order = ["b", "c", "a", "d"]
+    // From b to a on screen, which takes in c but not d.
+    s.anchor = CellRef { row: 0, col: 1 }
+    s.cursor = CellRef { row: 0, col: 0 }
+    let .Some(sel) = s.selection(d) else { assert false; return }
+    for c in 0..4 { assert is_selected(s, d, 0, c) == sel.cols.contains(c) }
+    assert is_selected(s, d, 0, 2) && !is_selected(s, d, 0, 3)
+}
+
+priv fn named(ids: Vec<str>, rev: u64) -> grid.Data {
+    let d = table(ids.len(), ["id", "name"])
+    d.ids = [i.clone() for i in ids]
+    d.rev = rev
+    move d
+}
+
+test "[EDIT-02] U1 U6 the selection and the editor follow their row, and end with it" {
+    let s = grid.State.new(ui.Id.root())
+    let d = named(["a", "b", "c", "d"], 1)
+    s.settle(d)
+    s.select_rows(d, 1, 2)
+    // Moved together: still selected.
+    let d = named(["b", "c", "d"], 2)
+    s.settle(d)
+    let .Some(sel) = s.selection(d) else { assert false; return }
+    assert sel.first_row == 0 && sel.last_row == 1 && sel.whole_rows
+    // Another row came between them.
+    let d = named(["b", "x", "c", "d"], 3)
+    s.settle(d)
+    assert s.selection(d) is .None && s.anchor == s.cursor
+    let fx = grid.update(mut s, .Key { key: .Delete, shift: false, cmd: false, w: 800.0, h: 400.0 }, d)
+    assert fx.len() == 1 && fx[0] is .EditRefused { .. }
+    // An arrow picks again.
+    let _ = grid.update(mut s, .Key { key: .Down, shift: true, cmd: false, w: 800.0, h: 400.0 }, d)
+    assert s.selection(d) is .Some(one) && one.first_row == one.last_row
+    // The editor moves with its row, and closes without it.
+    s.cursor = grid.CellRef { row: 2, col: 1 }
+    let _ = grid.update(mut s, .Key { key: .Enter, shift: false, cmd: false, w: 800.0, h: 400.0 }, d)
+    let _ = grid.update(mut s, .Draft { text: "typed" }, d)
+    let d = named(["c", "d"], 4)
+    s.settle(d)
+    assert s.editing is .Some(e) && e.row == 0 && e.draft == "typed" && e.dirty
+    let d = named(["d"], 5)
+    s.settle(d)
+    assert s.editing is .None
+    // A column that is gone takes both along too.
+    s.select_rows(d, 0, 0)
+    let d = named(["d"], 6)
+    d.columns = ["name", "id"]
+    s.cursor.col = 1
+    s.settle(d)
+    assert s.cursor.col == 0 && s.selection(d) is .Some(_)
+}
+
+test "[EDIT-02] U1 a key held down deletes once" {
+    let data = table(5, ["a"])
+    let s = grid.State.new(ui.Id.root())
+    s.select_rows(data, 1, 1)
+    for key in [ui.KeyIn.Backspace, ui.KeyIn.Delete] {
+        let held = ui.InputEvent { kind: .Key { key, repeat: true }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 800.0, 400.0), mods: ui.Mods { cmd: true }, time_ns: 0 }
+        assert react(s, data, move held) is .Take
+        let first = ui.InputEvent { kind: .Key { key, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 800.0, 400.0), mods: ui.Mods { cmd: true }, time_ns: 0 }
+        assert react(s, data, move first) is .Send(_)
+    }
+}
+
+test "U15 a sideways scroll of exactly half a column comes to an end" {
+    let data = table(5, ["a", "b", "c"])
+    let s = grid.State.new(ui.Id.root())
+    for c in ["a", "b", "c"] { s.widths.insert(c.clone(), 48.0) }
+    let _ = grid.update(mut s, .Wheel { dx: 24.0, dy: 0.0, w: 98.0, h: 400.0 }, data)
+    assert s.left == 1
+    let _ = grid.update(mut s, .Wheel { dx: -24.0, dy: 0.0, w: 98.0, h: 400.0 }, data)
+    assert s.left <= 1
+}

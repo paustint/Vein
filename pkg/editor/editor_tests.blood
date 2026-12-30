@@ -502,3 +502,46 @@ test "[SQL-04] the parent can focus an editor by id and type into it" {
     assert h.right.text() == "hi"
     assert h.left.text() == ""
 }
+
+test "[SQL-01] R69 outdent keeps a space that carries a combining mark" {
+    // What a pasted emoji leaves behind: spaces, then a variation selector.
+    let s = State.new("select 1\n    \u{FE0F}x")
+    let _ = update(mut s, editor.Msg { act: .Move { to: .DocEnd, extend: false } })
+    let _ = update(mut s, editor.Msg { act: .Outdent })
+    assert s.text() == "select 1\n \u{FE0F}x" && s.caret() == s.text().len()
+    let _ = update(mut s, editor.Msg { act: .Insert { text: "y" } })
+    assert s.text().ends_with("xy")
+}
+
+test "[SQL-01] R69 undo goes back as far as the document remembers, and stays usable" {
+    let s = State.new("")
+    for _ in 0..1650 {
+        for _ in 0..10 {
+            for ch in ["a", "b", "c", "d", "e", " "] { let _ = update(mut s, editor.Msg { act: .Insert { text: ch.clone() } }) }
+        }
+        let _ = update(mut s, editor.Msg { act: .Newline })
+    }
+    for _ in 0..20000 {
+        if s.undo.is_empty() { break }
+        let _ = update(mut s, editor.Msg { act: .Undo })
+    }
+    assert s.undo.is_empty() && s.caret() <= s.text_lf().len()
+    let was = s.text_lf().len()
+    let _ = update(mut s, editor.Msg { act: .Insert { text: "z" } })
+    let _ = update(mut s, editor.Msg { act: .Move { to: .Down, extend: false } })
+    assert s.text_lf().len() == was + 1
+}
+
+test "[SQL-02] R75 a file with mixed line endings keeps each of them" {
+    let text = "one\r\ntwo\nthree\r\nfour\rfive"
+    let s = State.new(text)
+    assert s.text() == text
+    let _ = update(mut s, editor.Msg { act: .Select { anchor: 4, caret: 7 } })
+    let _ = update(mut s, editor.Msg { act: .Insert { text: "2a\n2b" } })
+    assert s.text() == "one\r\n2a\r\n2b\nthree\r\nfour\rfive"
+    let _ = update(mut s, editor.Msg { act: .Undo })
+    assert s.text() == text
+    let _ = update(mut s, editor.Msg { act: .Select { anchor: 3, caret: 8 } })
+    let _ = update(mut s, editor.Msg { act: .Delete { forward: true, grain: .Cluster } })
+    assert s.text() == "onethree\r\nfour\rfive"
+}

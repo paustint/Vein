@@ -25,6 +25,8 @@ pub struct ImportPlan {
     pub total: u64 = 0
     /// Table column each file column goes to; empty to leave it out.
     pub mapping: Vec<str> = []
+    /// Table columns that hold JSON: a JSON file's strings stay JSON for them.
+    priv json: Vec<str> = []
     pub error: str = ""
 }
 
@@ -32,11 +34,13 @@ pub fn ImportPlan.is_json(p: app.ImportPlan) -> bool { std.text.ascii_lower_str(
 
 priv fn parsed(p: app.ImportPlan) -> Result<sqltext.ImportTable, str> {
     if p.is_json() {
-        let table = sqltext.parse_json_rows(p.text) catch { sqltext.JsonImportError { line, .. } => return .Err("Invalid JSON near line $line") }
+        let raw: Vec<str> = []
+        for c in 0..p.mapping.len() { if p.json.contains(p.mapping[c]) { raw.push(p.columns[c].clone()) } }
+        let table = sqltext.parse_json_rows(p.text, raw) catch { sqltext.JsonImportError { line, .. } => return .Err("Invalid JSON near line $line") }
         if p.empty_is_null {
             for r in 0..table.rows.len() {
                 for c in 0..table.rows[r].len() {
-                    if table.rows[r][c] == .Some("") { table.rows[r][c] = .None }
+                    if table.rows[r][c] == .Some("") || (table.rows[r][c] == .Some("\"\"") && raw.contains(table.columns[c])) { table.rows[r][c] = .None }
                 }
             }
         }
@@ -81,13 +85,15 @@ pub fn reparse(mut p: app.ImportPlan, targets: Vec<str>) {
             if !same {
                 p.mapping = [guess(targets, c) for c in table.columns]
                 p.columns = [c.clone() for c in table.columns]
+                // Which values stay JSON is only known now.
+                if p.is_json() && p.mapping.any({ m => p.json.contains(m) }) { app.reparse(mut p, targets) }
             }
         }
     }
 }
 
-pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>) -> app.ImportPlan {
-    let p = app.ImportPlan { tab, path: path.clone(), text: text.clone() }
+pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>, move json: Vec<str> = []) -> app.ImportPlan {
+    let p = app.ImportPlan { tab, path: path.clone(), text: text.clone(), json: move json }
     app.reparse(mut p, targets)
     p
 }

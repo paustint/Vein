@@ -3,6 +3,8 @@ namespace app
 
 priv const SAVEPOINT: str = "dbx_apply"
 
+pub const OTHER_SERVER: str = "these changes were made against another server or database. Discard them"
+
 pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
     if w.apply.is_some() { return }
     let .Some(meta) = w.tabs[i].table.meta else { return }
@@ -11,20 +13,19 @@ pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
         w.tabs[i].table.notice = "Not connected"
         return
     }
+    if w.profile.read_only {
+        w.tabs[i].table.notice = "Not applied: this connection is read-only"
+        return
+    }
     let was = w.tabs[i].table.staged_on.clone()
-    if !was.is_empty() {
-        if w.server_pending {
-            w.tabs[i].table.notice = "Still checking which server this is: try again"
-            return
-        }
-        if w.meta_down && w.server.is_empty() {
-            w.tabs[i].table.notice = "Which server this is could not be checked: refresh, then apply"
-            return
-        }
-        if !w.server.is_empty() && w.server != was {
-            w.tabs[i].table.notice = "Not applied: these changes were made against another server or database. Discard them"
-            return
-        }
+    if w.server.is_empty() {
+        w.tabs[i].table.notice = "Still checking which server this is: try again"
+        return
+    }
+    if w.server != was {
+        let unknown = was.starts_with("?") || w.server.starts_with("?")
+        w.tabs[i].table.notice = if unknown { "Not applied: whether this is the server these changes were made against could not be checked. Discard them" } else { "Not applied: ${app.OTHER_SERVER}" }
+        return
     }
     // What the statement in flight does to the transaction is not yet known.
     if x.session_busy(w.id) {
@@ -53,7 +54,7 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
     let failure = dbcore.first_error(results)
     let a = move a
     // A cancel that found nothing running still stops the apply short of the commit.
-    if a.cancelled && failure is .None && (a.stage is .Begin || a.stage is .Statement) {
+    if a.cancelled && failure is .None && (a.stage is .Begin || a.stage is .Check || a.stage is .Statement) {
         a.failure = "cancelled"
         a.stage = .Rollback
         let sql = if a.nested { "rollback to savepoint dbx_apply; release savepoint dbx_apply" } else { "rollback" }
@@ -67,7 +68,22 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
                 finish_apply(mut x, mut w, a.tab, e.message.clone())
                 return
             }
-            a.stage = .Statement
+            // Behind a pooler each transaction may reach a different server, so the one
+            // that writes is asked too, unless this server never says.
+            a.stage = if w.server.starts_with("?") { .Statement } else { .Check }
+        }
+        .Check => {
+            let here = if results.is_empty() || results[0].rows.is_empty() { "" } else { model.cell(results[0].rows[0], 0) }
+            let was = if w.find_tab(a.tab) is .Some(i) { w.tabs[i].table.staged_on.clone() } else { "" }
+            if failure is .Some(e) {
+                a.failure = "which server this is could not be checked: ${e.message}"
+                a.stage = .Rollback
+            } else if here.is_empty() || here != was {
+                a.failure = app.OTHER_SERVER
+                a.stage = .Rollback
+            } else {
+                a.stage = .Statement
+            }
         }
         .Statement => {
             let affected = if results.is_empty() { 0 } else { results[0].rows.len() }
@@ -105,6 +121,7 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
     }
     if a.stage is .Statement && a.next >= a.steps.len() { a.stage = .Commit }
     match a.stage {
+        .Check => { let _ = app.command(mut x, w, .Edit, IDENTITY_SQL, .Apply) }
         .Statement => {
             let step = a.steps[a.next]
             let sql = model.Sql { text: step.text.clone(), params: step.params.clone() }

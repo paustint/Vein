@@ -79,7 +79,7 @@ pub fn toggle_column(mut t: app.Tab, col: u64) {
 priv fn current_cell(t: app.Tab) -> Option<(u64, str, Option<str>)> {
     let row = t.grid.cursor.row
     let col = t.grid.cursor.col
-    if col >= t.table.data.columns.len() || row >= t.table.data.rows.len() { return .None }
+    if t.grid.cleared || col >= t.table.data.columns.len() || row >= t.table.data.rows.len() { return .None }
     .Some((col, t.table.data.columns[col].clone(), t.table.data.value(row, col)))
 }
 
@@ -99,10 +99,13 @@ pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
     let column = cell.1.clone()
     let values: Vec<str> = []
     let listable = true
+    let nulls: u64 = 0
+    let picked_rows: u64 = 1
     if w.tabs[i].grid.selection(w.tabs[i].table.data) is .Some(sel) {
         if (sel.whole_rows || sel.cols.len() == 1) && sel.last_row > sel.first_row {
             // Selected rows are filtered by the focused column.
             let col = if sel.whole_rows { cell.0 } else { sel.cols[0] }
+            picked_rows = sel.last_row - sel.first_row + 1
             for r in sel.first_row..=sel.last_row {
                 if app.bad_at(w.tabs[i].table.bad, r, col) { listable = false }
                 match w.tabs[i].table.data.value(r, col) {
@@ -110,10 +113,16 @@ pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
                         if v.contains(",") || v.trim() != v { listable = false }
                         if !values.contains(v) { values.push(v.clone()) }
                     }
-                    .None => listable = false
+                    .None => nulls += 1
                 }
             }
         }
+    }
+    // One filter holds a list of plain values or NULL, not both. Taking only the
+    // focused value would keep rows that were asked to go.
+    if (nulls > 0 && nulls < picked_rows) || (!listable && values.len() > 1) {
+        w.tabs[i].table.notice = "Not filtered: the selected values cannot be listed together (NULL, or a value with a comma or outer spaces). Select one row, or use WHERE"
+        return
     }
     let filter = if listable && values.len() > 1 {
         let list = std.text.join(values, ",")
@@ -253,5 +262,7 @@ pub fn record_field(mut t: app.TableTab, row: u64, col: u64, page: u64, text: st
     if t.data.value(row, col) is .None && text.is_empty() { return }
     // The field rewrites some characters: what it sends back for such a value is not an edit.
     if t.data.value(row, col) is .Some(v) && ui.field_single_line(v) != v { return }
-    app.stage_cell(mut t, row, col, .Some(text.clone()))
+    // The field shows NULL as nothing, so nothing is what a NULL erased again is.
+    let was_null = row < t.base.len() && t.base[row][col] is .None
+    app.stage_cell(mut t, row, col, if was_null && text.is_empty() { .None } else { .Some(text.clone()) })
 }

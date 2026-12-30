@@ -360,3 +360,103 @@ test "[SQL-06] a Stop that cannot reach the server is reported while the stateme
         d.shutdown()
     }
 }
+
+/// Ticks only when a watched socket is readable or a timer was asked for, as the
+/// app's loop does. True when everything finished.
+priv fn event_loop(mut d: runtime.Driver, mut events: Vec<dbcore.Event>, ms: u64) -> bool needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+    let started = std.perf.now_ns()
+    while !d.idle() && elapsed_ms(started) < ms {
+        let due = d.needs_timer()
+        for l in d.links {
+            let waiting = if l.ready { l.current.is_some() && l.held.is_none() } else { !l.for_write && !l.conn.resolving() }
+            if waiting && l.conn.wait(false, 0) { due = true }
+        }
+        if due { d.tick(mut events) } else { std.time.sleep(std.time.millis(1)) }
+    }
+    d.idle()
+}
+
+test "[CONN-07] R57 a write that finished is reported when its cancel cannot be delivered" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver { cancel_delay_ms: 2500 }
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "create temp table w(n int)"), mut events)
+        d.run_until_idle(mut events)
+        d.cancel_timeout_ms = 600
+        d.execute(run(1, 2, "insert into w select 1 from pg_sleep(0.2)"), mut events)
+        d.execute(run(1, 3, "select 'queued'"), mut events)
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        d.run_until_idle(mut events, 2000)
+        // The answer, what was queued behind it, and only then the loss.
+        assert outcome(events, 2).0 == "" && outcome(events, 3).0 != "no answer"
+        assert events[events.len() - 1] is .Lost { .. }
+        d.shutdown()
+    }
+}
+
+test "[DATA-02] R58 a guard is closed again when its statement cannot be sent" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.run_until_idle(mut events)
+        // More parameters than the protocol can count.
+        let params: Vec<Option<str>> = [.Some("1") for _ in 0..70000]
+        d.execute(dbcore.Command.Run { key: key(1), job: 7, origin: .Data, statement: dbcore.Statement { sql: "select 1", params: .Some(move params), read_only: true } }, mut events)
+        d.run_until_idle(mut events)
+        let o = outcome(events, 7)
+        assert o.0 == "08006" && o.1 is .Idle
+        d.shutdown()
+    }
+}
+
+test "[PERF-05] R60 the event loop is woken for a large value and for what waits behind the setup" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "begin"), mut events)
+        d.run_until_idle(mut events)
+        let big = std.bytes.Bytes.with_capacity(64000000)
+        for _ in 0..1000000 { big.push_str("0123456789012345678901234567890123456789012345678901234567890123") }
+        let text = big.to_str()?
+        d.execute(dbcore.Command.Run { key: key(1), job: 2, origin: .Data, statement: dbcore.Statement { sql: "select length($$1)", params: .Some([.Some(text)]) } }, mut events)
+        assert event_loop(mut d, mut events, 8000)
+        assert outcome(events, 2).0 == ""
+
+        d.execute(run(1, 3, "rollback"), mut events)
+        d.execute(run(1, 4, "drop database if exists dbx_r5_ascii with (force)"), mut events)
+        d.execute(run(1, 5, "create database dbx_r5_ascii encoding 'SQL_ASCII' lc_collate 'C' lc_ctype 'C' template template0"), mut events)
+        d.run_until_idle(mut events)
+        d.execute(dbcore.Command.Connect { key: key(2), conninfo: "host=127.0.0.1 port=54329 user=postgres password=testpw dbname=dbx_r5_ascii client_encoding=UTF8", label: "a" }, mut events)
+        d.execute(run(2, 6, "select 1"), mut events)
+        assert event_loop(mut d, mut events, 4000)
+        assert outcome(events, 6).0 == ""
+        d.execute(dbcore.Command.Disconnect { key: key(2) }, mut events)
+        d.execute(run(1, 8, "drop database if exists dbx_r5_ascii with (force)"), mut events)
+        d.run_until_idle(mut events)
+        d.shutdown()
+    }
+}
+
+test "[SQL-05] R71 the user's own statements are not sent under another client_encoding" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "create temp table w(n text)"), mut events)
+        d.execute(run(1, 2, "begin"), mut events)
+        d.execute(run(1, 3, "set client_encoding = 'LATIN1'"), mut events)
+        d.execute(run(1, 4, "insert into w values ('café')"), mut events)
+        // What puts it right, or ends the transaction, still runs.
+        d.execute(run(1, 5, "rollback"), mut events)
+        d.execute(run(1, 6, "set client_encoding = 'LATIN1'"), mut events)
+        d.execute(run(1, 7, "-- back again\nreset client_encoding"), mut events)
+        d.execute(run(1, 8, "insert into w values ('café')"), mut events)
+        d.run_until_idle(mut events)
+        assert outcome(events, 4).0 == "22021"
+        for job in [5u64, 6, 7, 8] { assert outcome(events, job).0 == "" }
+        d.shutdown()
+    }
+}

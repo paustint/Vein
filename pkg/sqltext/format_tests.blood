@@ -132,3 +132,10 @@ test "[IO-02] Markdown" {
     rows.push(row1("a|b\\\r\nc"))
     assert copy_markdown(keys("x|y"), [], rows) == "| x\\|y |\n| --- |\n| a\\|b\\\\<br>c |"
 }
+
+test "[IO-01] R75 the text \\N is not left bare, where others read NULL" {
+    let row: Vec<Option<str>> = [.Some("\\N"), .None]
+    let rows: Vec<Vec<Option<str>>> = []
+    rows.push(move row)
+    assert copy_tsv(keys("a"), rows, false) == "\"\\N\"\t"
+}

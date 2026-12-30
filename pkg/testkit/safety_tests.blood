@@ -43,6 +43,11 @@ test "[SAFE-01] a read-only connection refuses writes and says why editing is of
         t.cmd('t')
         t.type_text("delete from shop.item where id = 1")
         t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("Not run: this writes, and the connection is read-only")
+        // What a function does only the server can refuse.
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("select nextval('shop.item_id_seq')")
+        t.key(.Enter, ui.Mods { cmd: true })
         assert t.shows("ERROR [25006]") && t.shows("read-only transaction")
         assert sf_value("dbx_sf_ro", "select count(*) from shop.item") == "650"
         sf_drop("dbx_sf_ro")

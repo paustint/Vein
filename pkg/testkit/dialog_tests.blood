@@ -1,0 +1,175 @@
+/// Read-only dialogs share the same viewport, but receive text from different sources.
+namespace testkit
+
+priv fn viewer_id() -> ui.Id { testkit.in_body("dialog").child("text") }
+priv fn copy_id() -> ui.Id { testkit.in_body("dialog").child("info").child("copy") }
+
+priv fn scroll_text(mut t: testkit.Harness, dx: f32, dy: f32) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let .Some(r) = t.w.rect_of(viewer_id()) else {
+        assert false
+        return
+    }
+    assert r.h > 0.0 && r.w > 0.0
+    t.send(.Wheel { x: r.x + 20.0, y: r.y + 10.0, dx, dy, precise: true })
+}
+
+priv fn wide_text() -> str {
+    let text = ""
+    for _ in 0..100 { text.push("東京é abc ") }
+    text
+}
+
+test "[SAFE-03] long dialog exposes and copies a destructive statement below and beyond the first screen" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("postgres")
+        t.cmd('t')
+        let sql = "select 'first;statement';\n"
+        for i in 0..90 { sql.push("-- comment $i;\n") }
+        sql.push("/* ${wide_text()} */ drop table if exists pg_temp.dialog_tail;")
+        t.type_text(sql)
+        t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        assert t.shows("2 statements") && t.shows("92 lines") && t.shows("first;statement")
+        assert !t.shows("dialog_tail")
+        scroll_text(mut t, 0.0, 100000.0)
+        assert !t.shows("first;statement") && t.shows("東京é") && !t.shows("dialog_tail")
+        // Accessibility text alone can include rows clipped below the viewport.
+        let pane = t.w.rect_of(viewer_id()) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let last = t.w.rect_of(viewer_id().child("l91")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert last.h > 0.0 && last.y >= pane.y && last.y + last.h <= pane.y + pane.h
+        scroll_text(mut t, 100000.0, 0.0)
+        assert t.shows("drop table if exists pg_temp.dialog_tail;")
+        t.click(copy_id())
+        assert t.clipboard == sql && t.shows("Run anyway")
+        scroll_text(mut t, -100000.0, -100000.0)
+        assert t.shows("first;statement")
+        t.click(testkit.in_body("dialog").child("actions").child("close"))
+        assert !t.shows("Run anyway") && t.s.app.windows[0].tabs[0].query.ran_sql.is_empty()
+        t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        scroll_text(mut t, 100000.0, 100000.0)
+        t.click(testkit.in_body("dialog").child("actions").child("confirm"))
+        assert t.s.app.windows[0].tabs[0].query.ran_sql == sql
+    }
+}
+
+test "[EDIT-03] long dialog reviews every staged CSV insert and keeps Apply reachable" {
+    provide { pq.Libpq, std.sys.Host } {
+        testkit.exec("postgres", "drop database if exists dbx_dialog_csv with (force)")
+        testkit.exec("postgres", "create database dbx_dialog_csv")
+        defer testkit.exec("postgres", "drop database dbx_dialog_csv with (force)")
+        testkit.exec("dbx_dialog_csv", "create schema shop; create table shop.item(name text primary key)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let csv = "name\n"
+        for i in 0..80 { csv.push("entry;$i!\n") }
+        std.sys.write_text("$root/items.csv", csv)?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_dialog_csv")
+        t.click_schema("shop")
+        t.click_table("item")
+        t.click(testkit.action("import"))
+        let dialog = testkit.in_body("dialog")
+        t.fill(dialog.child("path"), "$root/items.csv")
+        t.key(.Enter)
+        t.click(dialog.child("actions").child("import"))
+        t.cmd('s')
+        assert t.shows("80 statements") && t.shows("80 lines") && t.shows("entry;0!") && !t.shows("entry;79!")
+        scroll_text(mut t, 0.0, 100000.0)
+        assert t.shows("entry;79!") && !t.shows("entry;0!")
+        t.click(copy_id())
+        assert t.clipboard.lines().len() == 80 && t.clipboard.contains("entry;0!") && t.clipboard.contains("entry;79!")
+        t.click(dialog.child("actions").child("apply"))
+        t.pump() // The harness processes at most 60 rounds per pump.
+        assert t.shows("Applied 80 changes")
+    }
+}
+
+test "[DATA-07] long dialog scrolls a value and copies tabs, blank lines and trailing CRLF exactly" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("postgres")
+        t.cmd('t')
+        let wide = wide_text()
+        t.type_text("select 'head' || repeat(chr(13)||chr(10), 80) || chr(9) || '$wide' || 'tail value' || chr(13)||chr(10)")
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.run_command("view cell value")
+        assert t.shows("81 lines") && t.shows("head") && !t.shows("tail value")
+        t.click(viewer_id())
+        for _ in 0..4 { t.key(.PageDown) }
+        assert t.shows("東京é") && !t.shows("tail value")
+        t.key(.End)
+        assert t.shows("tail value")
+        t.click(copy_id())
+        let expected = "head"
+        for _ in 0..80 { expected.push("\r\n") }
+        expected.push("\t${wide}tail value\r\n")
+        assert t.clipboard == expected
+        t.key(.Escape)
+        t.run_command("view cell value")
+        assert t.shows("head") && !t.shows("tail value")
+    }
+}
+
+test "[CAT-08] long dialog reaches the end of function source and copies the whole definition" {
+    provide { pq.Libpq, std.sys.Host } {
+        testkit.exec("postgres", "drop database if exists dbx_dialog_fn with (force)")
+        testkit.exec("postgres", "create database dbx_dialog_fn")
+        defer testkit.exec("postgres", "drop database dbx_dialog_fn with (force)")
+        let body = ""
+        for i in 0..80 { body.push("-- line $i\n") }
+        body.push("select 13579")
+        testkit.exec("dbx_dialog_fn", "create schema shop; create function shop.long_fn() returns int language sql as '$body'")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_dialog_fn")
+        t.click_schema("shop")
+        let oid = ""
+        for s in t.s.app.windows[0].sidebar.schemas { if s.name == "shop" { oid = s.oid.clone() } }
+        t.click(testkit.side("g$oid-Functions"))
+        let function = t.s.app.windows[0].sidebar.objects[0].items[0].oid.clone()
+        t.click(testkit.side("oFunctions-$function"))
+        assert t.shows("CREATE OR REPLACE FUNCTION shop.long_fn") && !t.shows("select 13579")
+        scroll_text(mut t, 0.0, 100000.0)
+        assert t.shows("select 13579")
+        t.click(copy_id())
+        assert t.clipboard.starts_with("CREATE OR REPLACE FUNCTION") && t.clipboard.contains(body)
+    }
+}
+
+test "[IO-05] long dialog keeps late dump and restore errors accessible and copyable" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("postgres")
+        for command in ["dump with pg_dump", "restore a dump"] {
+            t.run_command(command)
+            t.fill(testkit.in_body("dialog").child("path"), "/tmp/${wide_text()}${wide_text()}.dump")
+            // Deliver deterministic stderr instead of invoking a restore.
+            let output = ""
+            for i in 0..80 { output.push("message $i\n") }
+            output.push("${wide_text()} final error from $command\n")
+            let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+            app.update(mut t.s.app, app.Msg { win: t.s.win, act: .ToolDone { run: 0, ok: false, output: output.clone() } }, mut cmds)
+            t.pump()
+            assert t.shows("82 lines") && t.shows("message 0") && !t.shows("final error")
+            scroll_text(mut t, 100000.0, 100000.0)
+            assert t.shows("final error from $command")
+            t.click(copy_id())
+            assert t.clipboard == "Failed\n$output"
+            t.click(testkit.in_body("dialog").child("actions").child("close"))
+            assert !t.shows("82 lines")
+        }
+    }
+}

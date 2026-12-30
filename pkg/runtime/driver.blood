@@ -57,6 +57,7 @@ pub struct Driver {
     /// Stand-ins for a slow DNS server and a slow cancel, for tests.
     pub lookup_delay_ms: i32 = 0
     pub cancel_delay_ms: i32 = 0
+    pub cancel_timeout_ms: u64 = CANCEL_TIMEOUT_MS
 }
 
 priv fn elapsed_ms(since_ns: u64) -> u64 { (std.perf.now_ns() - since_ns) / 1000000 }
@@ -160,6 +161,24 @@ priv fn unsent(key: dbcore.ConnKey, job: u64, message: str, sqlstate: str, tx: d
     events.push(dbcore.Event.Finished { key, job, results: [dbcore.ResultSet { error: .Some(move error) }], tx, notices: "", ms: 0 })
 }
 
+/// Whether a statement may run under any `client_encoding`: one that sets it, or
+/// only moves a transaction along.
+priv fn needs_no_text(sql: str) -> bool {
+    let harmless: Vec<str> = ["begin", "start", "commit", "end", "rollback", "abort", "savepoint", "release", "reset", "discard"]
+    for s in sqltext.split_statements(sql) {
+        let text = std.text.ascii_lower_str(sql[s.start..s.end].clone())
+        let first = ""
+        for t in sqltext.tokenize(text) {
+            if t.kind is .Comment { continue }
+            first = text[t.start..t.end].clone()
+            break
+        }
+        if harmless.contains(first) || (first == "set" && (text.contains("client_encoding") || text.contains("names"))) { continue }
+        return false
+    }
+    true
+}
+
 priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq, std.sys.Fs } {
     loop {
         if !l.ready || l.current.is_some() || l.queue.is_empty() { return }
@@ -174,7 +193,7 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
             continue
         }
         // Values written or read under another encoding would be garbled.
-        if !job.silent && (job.statement.params.is_some() || job.statement.export.is_some() || job.origin is .Data) {
+        if !job.silent && (job.statement.params.is_some() || job.statement.export.is_some() || job.origin is .Data || !needs_no_text(job.statement.sql)) {
             let now = l.conn.client_encoding()
             let want = if l.conn.is_sql_ascii() { "SQL_ASCII" } else { "UTF8" }
             if !now.is_empty() && now != want {
@@ -293,14 +312,22 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
                 let waiting = d.links[i].conn.cancelling()
                 if waiting {
                     // Sending on would be sending into its path: the connection goes instead.
-                    if elapsed_ms(d.links[i].cancel_ns) >= CANCEL_TIMEOUT_MS {
-                        events.push(dbcore.Event.Lost { key: d.links[i].key, message: "a cancel request could not be delivered" })
-                        dead.push(d.links[i].key)
+                    if elapsed_ms(d.links[i].cancel_ns) >= d.cancel_timeout_ms {
+                        // What the server answered stands, a commit above all: say so first.
+                        let key = d.links[i].key
+                        let .Some(results) = std.mem.replace(mut d.links[i].held, .None) else { break }
+                        finish(mut d, i, move results, mut events, mut dead, true)
+                        if !dead.any({ k => k.window == key.window && k.meta == key.meta }) {
+                            events.push(dbcore.Event.Lost { key, message: "a cancel request could not be delivered" })
+                            dead.push(key)
+                        }
                     }
                     break
                 }
                 let .Some(results) = std.mem.replace(mut d.links[i].held, .None) else { break }
                 finish(mut d, i, move results, mut events, mut dead)
+                // Nothing else may wake the loop for what is queued behind it.
+                if d.links[i].conn.is_ok() { start_next(mut d.links[i], mut events) }
                 break
             }
             let progress = d.links[i].conn.ready()
@@ -346,7 +373,7 @@ priv fn connect_progress(mut l: Link, mut events: Vec<dbcore.Event>, mut dead: V
                 // The server will not convert what such a database holds to UTF-8: one
                 // bad value would fail the whole read. Take the bytes as they are.
                 if l.conn.is_sql_ascii() {
-                    let rest = std.mem.replace(mut l.queue, [Job { job: 0, origin: .System, statement: dbcore.Statement { sql: "set client_encoding to 'SQL_ASCII'" }, silent: true }])
+                    let rest = std.mem.replace(mut l.queue, [Job { job: 0, origin: .System, statement: dbcore.Statement { sql: "set client_encoding to 'SQL_ASCII'", no_cancel: true }, silent: true }])
                     while !rest.is_empty() {
                         let .Ok(j) = try rest.remove(0) else { break }
                         l.queue.push(move j)
@@ -401,7 +428,11 @@ priv fn advance(mut l: Link, mut job: Job, mut results: Vec<dbcore.ResultSet>) -
         if !send_statement(mut l.conn, job.statement) {
             // The guard's success is not the statement's.
             results = [dbcore.ResultSet { error: .Some(dbcore.PgError { message: "Not sent: ${l.conn.last_error()}", sqlstate: "08006" }) }]
-            return false
+            // Nor may the guard stay open: what the user runs next would be inside it.
+            if !l.conn.is_ok() || !l.conn.send(job.post) { return false }
+            job.kept = std.mem.replace(mut results, [])
+            job.phase = 3
+            return true
         }
         job.phase = 2
         return true
@@ -418,7 +449,8 @@ priv fn advance(mut l: Link, mut job: Job, mut results: Vec<dbcore.ResultSet>) -
     false
 }
 
-priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet>, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+/// With `last` nothing more may be sent: the job ends with what it has.
+priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet>, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>, last: bool = false) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
     let .Some(job) = std.mem.replace(mut d.links[i].current, .None) else { return }
     let job = move job
     d.links[i].stopping = false
@@ -431,13 +463,20 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
             finish_writer(to, mut job.writer, mut results)
         }
     }
-    if advance(mut d.links[i], mut job, mut results) {
+    if last {
+        if job.phase == 1 { results = [dbcore.ResultSet { error: .Some(dbcore.PgError { message: "Cancelled before it ran", sqlstate: "57014" }) }] }
+        if job.phase == 3 { results = std.mem.replace(mut job.kept, []) }
+    } else if advance(mut d.links[i], mut job, mut results) {
         d.links[i].current = .Some(move job)
         return
     }
     // A statement that never ran, its guard having failed, leaves no file behind.
     discard_writer(mut job.writer)
-    if job.silent { return }
+    if job.silent {
+        let tx = d.links[i].conn.tx_state()
+        for gone in std.mem.replace(mut d.links[i].dropped, []) { unsent(d.links[i].key, gone.job, "Cancelled before it ran", "57014", tx, mut events) }
+        return
+    }
     let ms = elapsed_ms(d.links[i].started_ns)
     let rows: u64 = 0
     for r in results {

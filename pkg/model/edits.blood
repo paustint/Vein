@@ -24,6 +24,7 @@ pub struct Snapshot {
     pub rows: Vec<model.RowEdit> = []
     pub inserts: Vec<Vec<model.CellEdit>> = []
     pub origins: Vec<str> = []
+    pub insert_ids: Vec<u64> = []
 }
 
 pub const UNDO_KEEP: u64 = 100
@@ -35,6 +36,9 @@ pub struct Staged {
     /// Where each new row came from, such as a line of an imported file; may be
     /// shorter than `inserts`, and empty for rows made by hand.
     pub origins: Vec<str> = []
+    /// A number for each new row that stays its own while others come and go.
+    pub insert_ids: Vec<u64> = []
+    pub last_id: u64 = 0
     /// Earlier states, newest last.
     pub history: Vec<model.Snapshot> = []
 }
@@ -68,12 +72,7 @@ pub fn Staged.remember(mut s: model.Staged) {
     let rows = [copy_edit(r) for r in s.rows]
     let inserts: Vec<Vec<model.CellEdit>> = []
     for cells in s.inserts { inserts.push([copy_cell(c) for c in cells]) }
-    s.history.push(model.Snapshot { rows: move rows, inserts: move inserts, origins: [o.clone() for o in s.origins] })
-}
-
-/// Makes the changes since `mark` steps of history one step.
-pub fn Staged.squash(mut s: model.Staged, mark: u64) {
-    while s.history.len() > mark + 1 { let _ = try s.history.pop() }
+    s.history.push(model.Snapshot { rows: move rows, inserts: move inserts, origins: [o.clone() for o in s.origins], insert_ids: s.insert_ids.clone() })
 }
 
 /// Goes back to the last state that differs; false when there is none.
@@ -87,6 +86,7 @@ pub fn Staged.undo(mut s: model.Staged) -> bool {
         for cells in past.inserts { inserts.push([copy_cell(c) for c in cells]) }
         s.inserts = move inserts
         s.origins = [o.clone() for o in past.origins]
+        s.insert_ids = past.insert_ids.clone()
         return true
     }
 }
@@ -130,9 +130,9 @@ pub fn Staged.set(mut s: model.Staged, row: model.RowRef, column: str, value: Op
     }
 }
 
-pub fn Staged.toggle_delete(mut s: model.Staged, row: model.RowRef) {
+pub fn Staged.set_delete(mut s: model.Staged, row: model.RowRef, delete: bool) {
     let i = s.row_index(row)
-    s.rows[i].delete = !s.rows[i].delete
+    s.rows[i].delete = delete
     if s.rows[i].cells.is_empty() && !s.rows[i].delete {
         let _ = try s.rows.remove(i)
     }
@@ -150,6 +150,7 @@ pub fn Staged.clear(mut s: model.Staged) {
     s.rows.clear()
     s.inserts.clear()
     s.origins.clear()
+    s.insert_ids.clear()
     s.history.clear()
 }
 
@@ -157,12 +158,15 @@ pub fn Staged.push_insert(mut s: model.Staged, move cells: Vec<model.CellEdit>, 
     while s.origins.len() < s.inserts.len() { s.origins.push("") }
     s.inserts.push(move cells)
     s.origins.push(origin.clone())
+    s.last_id += 1
+    s.insert_ids.push(s.last_id)
 }
 
 pub fn Staged.remove_insert(mut s: model.Staged, i: u64) {
     if i >= s.inserts.len() { return }
     let _ = try s.inserts.remove(i)
     if i < s.origins.len() { let _ = try s.origins.remove(i) }
+    if i < s.insert_ids.len() { let _ = try s.insert_ids.remove(i) }
 }
 
 pub fn Staged.origin(s: model.Staged, i: u64) -> str {

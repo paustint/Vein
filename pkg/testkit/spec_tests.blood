@@ -321,6 +321,7 @@ test "[IO-04] import with preview, column mapping and NULL control, one transact
         assert t.shows("Not saved: line 5 of bad.csv") && t.shows("duplicate key")
         assert testkit.query("dbx_sp_import", "select count(*) from shop.person").rows[0][0] == .Some("3")
         t.run_command("discard staged")
+        t.click(sp_button("discard"))
         // JSON keeps "" apart from null unless told otherwise.
         t.click(testkit.action("import"))
         t.fill(sp_import("path"), "$root/people.json")
@@ -686,6 +687,7 @@ test "[EDIT-01] bytes that are not UTF-8 are shown, and never edited, copied or 
         t.click_table("keyed")
         t.edit_cell(0, 1, "9")
         assert t.shows("this row's key is not UTF-8") && t.s.app.windows[0].tabs[1].table.staged.is_empty()
+        t.click_at(t.cell(0, 0).0, t.cell(0, 0).1)
         t.run_command("delete rows")
         assert t.shows("Not deleted") && t.s.app.windows[0].tabs[1].table.staged.is_empty()
         t.cmd('t')
@@ -1057,6 +1059,7 @@ test "[DDL-01] schemas, tables, columns and indexes are changed through a previe
         assert t.shows("Apply or discard the staged changes")
         t.click(sp_button("close"))
         t.run_command("discard")
+        t.click(sp_button("discard"))
         sp_ddl(mut t, "rename table", "", "memo")
         t.click(sp_button("run"))
         assert t.s.app.windows[0].tabs.is_empty()

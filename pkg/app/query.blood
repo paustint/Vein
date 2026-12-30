@@ -99,6 +99,10 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
         w.tabs[i].query.message = "Wait for the changes being applied"
         return
     }
+    if w.profile.read_only && sqltext.writes(sql) {
+        w.tabs[i].query.message = "Not run: this writes, and the connection is read-only"
+        return
+    }
     if w.tabs[i].query.running { return }
     app.begin_if_manual(mut x, mut w, sql)
     let statement = dbcore.Statement { sql: sql.clone(), row_cap: app.QUERY_ROW_CAP }
@@ -106,6 +110,7 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
     w.tabs[i].query.running = true
     w.tabs[i].query.job = job
     w.tabs[i].query.ran_at = at
+    w.tabs[i].query.ran_rev = w.tabs[i].query.editor.revision()
     w.tabs[i].query.ran_sql = sql.clone()
     w.tabs[i].query.message = "Running…"
     w.tabs[i].query.notices = ""
@@ -202,7 +207,7 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
             let detail = e.detail.clone()
             t.query.message.push(" — $detail")
         }
-        if e.position > 0 {
+        if e.position > 0 && t.query.editor.revision() == t.query.ran_rev {
             let at = t.query.editor.byte_after_chars(t.query.ran_at, e.position - 1 - std.num.min(e.position - 1, added_before(t.query.ran_sql)))
             let _ = editor.update(mut t.query.editor, editor.Msg { act: .ShowError { at } })
         }
@@ -242,7 +247,7 @@ pub fn editor_message(mut x: app.Ctx, mut w: app.Win, i: u64, move msg: editor.M
     let effect = editor.update(mut w.tabs[i].query.editor, move msg)
     if effect is .Some(e) {
         match e {
-            .WriteClipboard { text } => x.outbox.push(app.Effect.Copy { text: text.clone() })
+            .WriteClipboard { text } => app.copy_out(mut x, text)
             .ReadClipboard => x.outbox.push(app.Effect.Paste { win: w.id, tab: w.tabs[i].id })
         }
     }
@@ -256,5 +261,6 @@ pub fn editor_message(mut x: app.Ctx, mut w: app.Win, i: u64, move msg: editor.M
         w.tabs[i].query.file = name.clone()
         w.tabs[i].title = app.file_title(name)
     }
+    w.tabs[i].query.saving += 1
     x.outbox.push(app.Effect.SaveScratch { win: w.id, tab: w.tabs[i].id, file: w.tabs[i].query.file.clone(), base: move base, text: w.tabs[i].query.editor.text(), fresh })
 }

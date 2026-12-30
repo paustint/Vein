@@ -38,6 +38,11 @@ pub struct Data {
     pub numeric: Vec<bool> = []
     /// Columns that are NOT NULL, likewise.
     pub required: Vec<bool> = []
+    /// What each row is, whatever its place: selection and the open editor follow it.
+    /// Empty when rows have no identity, and then places are all there is.
+    pub ids: Vec<str> = []
+    /// Changes whenever `columns`, `rows` or `ids` do, for data that has `ids`.
+    pub rev: u64 = 0
 }
 
 pub fn Data.is_numeric(d: grid.Data, col: u64) -> bool { col < d.numeric.len() && d.numeric[col] }
@@ -51,6 +56,8 @@ pub fn Data.value(d: grid.Data, row: u64, col: u64) -> Option<str> {
 }
 
 priv fn mark_of(d: grid.Data, row: u64, col: u64) -> Option<grid.Mark> {
+    // A row to be deleted is that before anything else: edits of its cells do not count.
+    if d.row_marks.len() > 0 && d.row_marks.lookup(row) == .Some(.Deleted) { return .Some(.Deleted) }
     if d.cell_marks.len() > 0 {
         if d.cell_marks.lookup(grid.CellRef { row, col }) is .Some(m) { return .Some(m) }
     }

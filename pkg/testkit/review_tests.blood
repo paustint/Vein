@@ -104,6 +104,7 @@ test "[EDIT-08] R1 staged rows never follow the window to another database" {
         assert t.shows("Apply or discard the staged changes")
         assert t.s.app.windows[0].profile.dbname == "dbx_rv_a" && rv_staged(t) == 1
         t.click(testkit.action("discard"))
+        t.click(rv_dialog("discard"))
         t.click(testkit.status("reconnect"))
         assert t.s.app.windows[0].profile.dbname == "dbx_rv_b" && t.s.app.windows[0].conn is .Connected
         // The table read from the other database is gone.
@@ -127,6 +128,9 @@ test "[EDIT-04] R2 a commit answered with ROLLBACK is a failure, and no page loa
         let t = testkit.start(dir.join(".")?)
         defer t.close()
         rv_open(mut t, "dbx_rv_commit")
+        // A server that will not say which one it is, so the apply does not ask.
+        t.s.app.windows[0].server = "?0"
+        t.s.app.windows[0].tabs[0].table.loaded_on = "?0"
         t.edit_cell(0, 1, "kept")
         t.cmd('s')
         rv_act(mut t, .ApplyChanges)
@@ -266,7 +270,11 @@ test "[EDIT-02] R5 an open cell editor or record field does not move to another 
         let _ = other.run("rollback")
         t.pump()
         t.key(.Enter)
-        assert rv_staged(t) == 0
+        // It is staged for the row it was typed in, not the one now in its place.
+        assert rv_staged(t) == 1 && t.s.app.windows[0].tabs[0].table.staged.rows[0].row.key[0] == "1"
+        assert t.s.app.windows[0].tabs[0].table.data.value(0, 2) != .Some("wrong row")
+        rv_act(mut t, .Discard)
+        rv_act(mut t, .DiscardAndClose)
 
         // The same for the record sidebar, when a reload puts another row under it.
         t.click(testkit.action("prev"))
@@ -858,6 +866,7 @@ test "[SAFE-03] dialogs meant for one database close with its connection, and Re
         assert t.shows("insert into") && rv_value("dbx_rv_dialogs", "select count(*) from shop.item") == "650"
         t.click(rv_dialog("close"))
         t.click(testkit.action("discard"))
+        t.click(rv_dialog("discard"))
         t.cmd('t')
         t.type_text("delete from shop.item")
         t.key(.Enter, ui.Mods { cmd: true })
@@ -967,6 +976,7 @@ test "[DDL-01] R30 a finishing schema change acts on what it named, not on the d
         // Its own change finishing after it was closed leaves the staged rows alone.
         rv_act(mut t, .CloseDialog)
         rv_act(mut t, .Discard)
+        rv_act(mut t, .DiscardAndClose)
         rv_act(mut t, .OpenDdl { op: .DropTable })
         rv_act(mut t, .DdlRun)
         rv_act(mut t, .DdlRun)

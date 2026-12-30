@@ -57,7 +57,8 @@ Selection: click selects the row and focuses the cell; shift extends, cmd toggle
 | Keys | Action |
 |---|---|
 | double-click / Return | edit cell; Tab moves on; Esc cancels |
-| cmd-Backspace (also Delete) | stage delete of selected rows |
+| cmd-Backspace (also Delete) | stage delete of rows selected as rows; a block of cells is refused, and so is a held key |
+| shift-Space | select the rows of the selected cells |
 | cmd-C | copy selected rows (TSV on the clipboard) |
 | cmd-V | stage copies as new rows, scroll to them, select them, mark NEW |
 | cmd-Z | undo the last staged change |

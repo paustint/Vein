@@ -22,8 +22,8 @@ pub struct Host {
     /// Searches for a program still running.
     priv finds: Vec<Find> = []
     priv tunnels: Vec<host.Tunnel> = []
-    /// Tabs whose last save wrote nothing.
-    priv failed: Vec<Failed> = []
+    /// Set for a run that must leave the last session as it is.
+    pub keep_session: bool = false
     /// The words that start ssh; tests put a stand-in here.
     pub ssh: Vec<str> = []
 }
@@ -33,23 +33,6 @@ priv struct Rename {
     tab: u64
     from: str
     to: str
-}
-
-priv struct Failed {
-    win: u64
-    tab: u64
-}
-
-priv fn saved(mut h: host.Host, win: u64, tab: u64, mut out: Vec<app.Msg>) {
-    let i: u64 = 0
-    while i < h.failed.len() {
-        if h.failed[i].win == win && h.failed[i].tab == tab {
-            let _ = try h.failed.remove(i)
-            out.push(app.Msg { win, act: .ScratchSaved { tab } })
-        } else {
-            i += 1
-        }
-    }
 }
 
 priv struct Find {
@@ -72,6 +55,11 @@ pub fn open(config_dir: str, scratch_dir: str) -> host.Host needs { std.sys.Fs, 
     chmod.args = ["-R", "go-rwx", config_dir.clone()]
     chmod.timeout_ns = 10000000000
     let _: Option<std.sys.Output> = try std.sys.Process.run(chmod)
+    // Answers that a run which quit before them never collected.
+    let find = std.sys.command("/usr/bin/find")
+    find.args = [config_dir.clone(), "-maxdepth", "1", "-type", "f", "(", "-name", "tool-*", "-o", "-name", "find-*", ")", "-mtime", "+2", "-delete"]
+    find.timeout_ns = 10000000000
+    let _: Option<std.sys.Output> = try std.sys.Process.run(find)
     make_dirs(scratch_dir)
     let tool_dirs: Vec<str> = ["/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin", "/opt/homebrew/bin", "/usr/local/bin", "/Applications/Postgres.app/Contents/Versions/latest/bin"]
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
@@ -96,16 +84,19 @@ priv fn read(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-priv fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
-    let r = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())
-    r is .Ok(_)
+/// A file that is there keeps its permissions; a new one gets `fresh`.
+priv fn write(path: str, text: str, fresh: u32 = 420u32) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    write_mode(path, text, match found { .Some(st) => if st.kind is .Symlink { fresh } else { (st.mode & 511u16).to_u32() }, .None => fresh })
 }
 
 /// Readable by the user alone: the app's own files quote their data and servers.
 priv const PRIVATE: u32 = 384u32
 
-priv fn write_private(path: str, text: str) -> bool needs { std.sys.Fs } {
-    let made: Option<std.sys.AtomicFile> = try std.sys.AtomicFile.create(path, host.PRIVATE)
+priv fn write_private(path: str, text: str) -> bool needs { std.sys.Fs } { write_mode(path, text, host.PRIVATE) }
+
+priv fn write_mode(path: str, text: str, mode: u32) -> bool needs { std.sys.Fs } {
+    let made: Option<std.sys.AtomicFile> = try std.sys.AtomicFile.create(path, mode)
     let .Some(f) = made else { return false }
     let file = move f
     let put = try std.sys.AtomicFile.write_all(file, std.bytes.of_str(text).view_of())
@@ -266,6 +257,7 @@ priv fn forget(mut list: Vec<Rename>, win: u64, tab: u64, file: str, matching: b
 /// Writes a tab's text. `base` is what the tab held before this change: a file
 /// holding anything else was changed by someone else and is left alone (SQL-03),
 /// as is one that cannot be read, or that already has a new tab's name.
+/// Writes a tab's text. Every call is answered once: closing waits for it.
 priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str, text: str, fresh: bool, mut out: Vec<app.Msg>) needs { std.sys.Fs, std.sys.Env } {
     // Saves queued before the app heard of a new name still carry the old one.
     let name = find_entry(h.renames, win, tab, file) ?? file.clone()
@@ -276,7 +268,10 @@ priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str,
         h.renames.push(Rename { win, tab, from: file.clone(), to: name.clone() })
         out.push(app.Msg { win, act: .ScratchNamed { tab, file: name.clone() } })
     }
-    let .Some(path) = path_of(h, name) else { return }
+    let .Some(path) = path_of(h, name) else {
+        out.push(app.Msg { win, act: .ScratchConflict { tab, reason: "Could not save $name", lost: true } })
+        return
+    }
     if exists(path) {
         let changed = match read(path) {
             .Some(disk) => differs(disk, base) && differs(disk, text)
@@ -289,11 +284,11 @@ priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str,
                 copy = unused_path("$path.conflict")
                 h.copies.push(Rename { win, tab, from: path.clone(), to: copy.clone() })
             }
-            let done = write(copy, text)
+            // The original may have been closed to others.
+            let done = write(copy, text, host.PRIVATE)
             let shown = std.text.split(copy, "/")
             let last = shown[shown.len() - 1].clone()
             let reason = if done { "$name changed on disk or cannot be read; your text is being saved to $last" } else { "Could not save $name or a copy of it" }
-            if done { saved(mut h, win, tab, mut out) } else { h.failed.push(Failed { win, tab }) }
             out.push(app.Msg { win, act: .ScratchConflict { tab, reason: move reason, lost: !done } })
             return
         }
@@ -304,9 +299,8 @@ priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str,
     let folder = app.folder_of(name)
     if !app.is_path(name) && !folder.is_empty() { make_dirs("${h.scratch_dir}/${folder[0..folder.len() - 1]}") }
     if write(follow(path), text) {
-        saved(mut h, win, tab, mut out)
+        out.push(app.Msg { win, act: .ScratchSaved { tab } })
     } else {
-        h.failed.push(Failed { win, tab })
         out.push(app.Msg { win, act: .ScratchConflict { tab, reason: "Could not save $name", lost: true } })
     }
 }
@@ -422,6 +416,13 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
             // `~` in an export path is the shell's doing, and no shell reads it.
             let command = expand_export(h, move command)
             let events: Vec<dbcore.Event> = []
+            // With a file that is not there libpq may connect without checking anything.
+            if command is .Connect { key, conninfo, .. } && missing_root(conninfo) is .Some(path) {
+                h.driver.execute(.Disconnect { key }, mut events)
+                events.push(dbcore.Event.ConnectFailed { key, message: "the SSL root certificate file $path does not exist" })
+                deliver(move events, mut out)
+                return
+            }
             h.driver.execute(move command, mut events)
             deliver(move events, mut out)
         }
@@ -447,6 +448,7 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
         }
         .SaveCatalog { account, json } => { let _ = write_private(catalog_path(h, account), json) }
         .SaveSession { json } => {
+            if h.keep_session { return }
             if !write_private("${h.config_dir}/session.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save the open windows" } }) }
         }
         .RestoreScratch { win, tab, file } => {
@@ -496,7 +498,7 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
                 out.push(app.Msg { win, act: .ExportExists { tab, path: path.clone() } })
                 return
             }
-            let done = write(target, text)
+            let done = write(target, text, host.PRIVATE)
             out.push(app.Msg { win, act: .Status { text: if done { "Exported $note to $path" } else { "Could not write $path" } } })
         }
         other => platform.push(move other)
@@ -549,8 +551,37 @@ priv fn expand_export(h: host.Host, move command: dbcore.Command) -> dbcore.Comm
             }
             .Run { key, job, origin, statement: move s }
         }
+        .Connect { key, conninfo, label } => {
+            // libpq reads `~` as a folder of that name.
+            let info = move conninfo
+            let home = h.home.replace("\\", "\\\\").replace("'", "\\'")
+            if !home.is_empty() {
+                for name in ["sslrootcert", "sslcert", "sslkey", "sslcrl", "sslcrldir"] { info = info.replace("$name='~/", "$name='$home/") }
+            }
+            .Connect { key, conninfo: move info, label: move label }
+        }
         other => other
     }
+}
+
+/// The root certificate file a connection names, when it is not there.
+priv fn missing_root(conninfo: str) -> Option<str> needs { std.sys.Fs } {
+    let from: Option<u64> = try conninfo.find("sslrootcert='")
+    let .Some(at) = from else { return .None }
+    let path = ""
+    let i = at + 13
+    let start = i
+    while i < conninfo.len() && conninfo.byte(i) != '\'' {
+        if conninfo.byte(i) == '\\' {
+            path.push(conninfo[start..i])
+            i += 1
+            start = i
+        }
+        i += 1
+    }
+    path.push(conninfo[start..i])
+    // `system` is libpq's word for the platform's own store.
+    if path.is_empty() || path == "system" || exists(path) { .None } else { .Some(move path) }
 }
 
 /// `~/` is the shell's doing, and no shell reads these.
@@ -565,6 +596,12 @@ priv fn expand_args(h: host.Host, args: Vec<str>) -> Vec<str> {
         }
     }
     out
+}
+
+/// Where a script leaves its answer: a name no other run of the app, before or
+/// beside this one, can have used.
+priv fn script_prefix(h: host.Host, what: str) -> str needs { std.sys.Process } {
+    "${h.config_dir}/$what-${std.sys.Process.pid()}-${std.perf.now_ns()}-${h.last_tool}"
 }
 
 /// Starts a shell script in the background; `$$1` onwards are `words`. Its output
@@ -605,7 +642,7 @@ priv fn find_tool(mut h: host.Host, win: u64, name: str) -> bool needs { std.sys
     }
     if candidates.is_empty() { return false }
     h.last_tool += 1
-    let prefix = "${h.config_dir}/find-${h.last_tool}"
+    let prefix = script_prefix(h, "find")
     // Prints the path, then the version line.
     let script = "for c in \"$$@\"; do if v=$$(\"$$c\" --version 2>/dev/null); then printf '%s\\n%s\\n' \"$$c\" \"$$v\"; break; fi; done"
     if !start_script(prefix, script, candidates, base_env()) { return false }
@@ -613,20 +650,46 @@ priv fn find_tool(mut h: host.Host, win: u64, name: str) -> bool needs { std.sys
     true
 }
 
+/// Feeds the file `$$1` to psql, the rest of the words, with psql's own commands
+/// turned off by a key the file cannot know: `\!` would run programs here with the
+/// password in reach, and `\connect` leave the database that was confirmed. The same
+/// pair that pg_dump writes for itself is taken out, since it does not nest. When the
+/// file cannot be read to its end, what follows fails and rolls all of it back. A psql
+/// that does not know `\restrict` refuses it, and nothing runs.
+pub const PSQL_SCRIPT: str = r#" (f=$1; shift
+if ! [ -f "$f" ] || ! [ -r "$f" ]; then echo "$f cannot be read"; exit 1; fi
+k=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+if [ ${#k} -ne 32 ]; then echo "No random key for psql"; exit 1; fi
+own=$(LC_ALL=C sed -n '1,20s/^\\restrict \([A-Za-z0-9]\{1,\}\)$/\1/p' "$f" | head -n 1)
+{ if [ -n "$own" ]; then LC_ALL=C sed -e "/^\\\\restrict $own\$/d" -e "/^\\\\unrestrict $own\$/d" "$f"; else cat "$f"; fi || printf '\n\\.\nselect 1/0;\n'; } | "$@" "--command=\\restrict $k" --file=-)"#
+
 /// Runs a program in the background. The arguments are passed as they are, never
 /// through a shell's parser, and the password only in the environment.
 /// With a `target`, the program writes beside it, and the file takes its place
 /// only when the program succeeds: a failed dump must not cost the last good one.
 priv fn start_tool(mut h: host.Host, win: u64, run: u64, program: str, args: Vec<str>, password: str, extra: Vec<str>, target: str, replace: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     h.last_tool += 1
-    let prefix = "${h.config_dir}/tool-${h.last_tool}"
+    let prefix = script_prefix(h, "tool")
     let env = base_env()
-    for e in extra { env.push(e.clone()) }
+    for e in extra {
+        let eq: Option<u64> = try e.find("=~/")
+        if e.starts_with("PGSSL") && eq is .Some(at) { env.push("${e[0..at]}=${expand(h, e[at + 1..e.len()].clone())}") } else { env.push(e.clone()) }
+    }
     if !password.is_empty() { env.push("PGPASSWORD=$password") }
     let script = "\"$$@\""
     let words: Vec<str> = [program.clone()]
     if target.is_empty() {
-        for a in args { words.push(a.clone()) }
+        let file = ""
+        for a in args {
+            if program.ends_with("psql") && a.starts_with("--file=") { file = a[7..a.len()].clone() }
+            else if a != app.RESTRICT { words.push(a.clone()) }
+        }
+        if !file.is_empty() {
+            script = host.PSQL_SCRIPT
+            let lead: Vec<str> = [move file]
+            for w in words { lead.push(w.clone()) }
+            words = move lead
+        }
     } else {
         let partial = "$target.dbx-partial-$run-${std.sys.Process.pid()}"
         // Made first so that the dump, which may hold anything, is the user's alone.
@@ -655,7 +718,7 @@ pub fn Host.busy(h: host.Host) -> bool {
 priv fn open_tunnel(mut h: host.Host, win: u64, id: u64, dest: str, target: str, port: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let refusal = host.tunnel_refusal(dest, target)
     if !refusal.is_empty() { return move refusal }
-    let prefix = "${h.config_dir}/ssh-$id-${std.sys.Process.pid()}"
+    let prefix = "${h.config_dir}/ssh-$id-${std.sys.Process.pid()}-${std.perf.now_ns()}"
     let local = pick_port(0)
     if !spawn_tunnel(h, prefix, dest, target, port, local) { return "Could not start ssh" }
     h.tunnels.push(host.Tunnel { id, win, prefix: move prefix, port: local, since_ns: std.perf.now_ns(), dest: dest.clone(), target: target.clone(), remote: port })

@@ -21,7 +21,7 @@ test "[CONN-03] a masked password field keeps the real value through edits" {
     assert model.mask("s3é") == "•••"
     assert model.unmask("", "a") == "a"
     assert model.unmask("abc", "•••d") == "abcd"
-    assert model.unmask("abc", "••") == "ab"
+    assert model.unmask("abc", "••") == ""
     assert model.unmask("abc", "•X••") == "aXbc"
     assert model.unmask("abc", "new") == "new"
     assert model.unmask("abc", "") == ""

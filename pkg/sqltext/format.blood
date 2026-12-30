@@ -71,6 +71,8 @@ priv fn push_field(mut out: std.bytes.Bytes, v: str, delimiter: u8) {
     }
     // A leading BOM would be eaten by the reader.
     if v.starts_with("\u{FEFF}") { quote = true }
+    // Bare, this is how `COPY` and others write NULL.
+    if v == "\\N" { quote = true }
     if !quote {
         out.push_str(v)
         return
@@ -264,7 +266,10 @@ pub fn copy_insert(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, r
 }
 
 /// One UPDATE per row: non-key columns are set, key columns form the WHERE.
-pub fn copy_update(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>, keys: Vec<str>) -> str fails { NulByte, CopyError } {
+/// `stored` are the same cells as the server has them, where `rows` holds edits:
+/// they name the row, and a key that was edited is set. `tables` are the oids of the
+/// tables holding the rows, for one whose children may repeat its keys.
+pub fn copy_update(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>, keys: Vec<str>, stored: Vec<Vec<Option<str>>> = [], tables: Vec<str> = []) -> str fails { NulByte, CopyError } {
     check_shape(columns, rows)?
     if keys.is_empty() { fail CopyError.NoKeyColumns }
     for k in keys {
@@ -286,13 +291,14 @@ pub fn copy_update(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, r
         let wheres: Vec<str> = []
         for i in 0..columns.len() {
             let kind = kind_of(kinds, i)
-            if is_key[i] {
-                wheres.push(predicate(names[i], rows[r][i], kind)?)
-            } else {
+            let moved = r < stored.len() && stored[r][i] != rows[r][i]
+            if is_key[i] { wheres.push(predicate(names[i], if moved { stored[r][i] } else { rows[r][i] }, kind)?) }
+            if !is_key[i] || moved {
                 let value = sql_value(rows[r][i], kind)?
                 sets.push("${names[i]} = $value")
             }
         }
+        if r < tables.len() && !tables[r].is_empty() { wheres.push("tableoid = ${tables[r]}") }
         let set_list = std.text.join(sets, ", ")
         let condition = std.text.join(wheres, " AND ")
         lines.push("UPDATE $target SET $set_list WHERE $condition;")

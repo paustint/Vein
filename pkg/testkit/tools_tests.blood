@@ -198,9 +198,16 @@ test "[CONN-04] the root certificate and SSL mode reach libpq, and its error sho
         t.fill(testkit.form("sslmode"), "require")
         t.fill(testkit.form("rootcert"), "/no/such/ca.pem")
         t.click(testkit.form("actions").child("connect"))
-        assert t.shows("does not support SSL")
+        // libpq would go on without checking the certificate at all.
+        assert t.shows("certificate file /no/such/ca.pem does not exist")
         let p = t.s.app.windows[0].profile
         assert p.conninfo("x").contains("sslrootcert='/no/such/ca.pem'") && p.url().contains("sslrootcert=")
+        let root = dir.join(".")?
+        std.sys.write_text("$root/ca.pem", "")?
+        t.host.home = root.clone()
+        t.fill(testkit.form("rootcert"), "~/ca.pem")
+        t.click(testkit.form("actions").child("connect"))
+        assert t.shows("does not support SSL")
     }
 }
 

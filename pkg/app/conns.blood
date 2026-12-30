@@ -24,9 +24,30 @@ priv fn name_taken(s: app.App, name: str) -> bool {
     false
 }
 
+priv fn account_used(s: app.App, account: str) -> bool {
+    for p in s.profiles { if p.account() == account { return true } }
+    false
+}
+
+/// The connection the form describes, as passwords are kept.
+pub fn form_account(form: app.ConnForm) -> str {
+    let port = std.num.parse_u64(form.port.trim()) catch { _ => 0 }
+    app.form_profile(form, port).account()
+}
+
+pub const PASSWORD_REFUSED: str = "Saved without the password: the keychain refused it"
+
+pub const SSL_MODES: str = "disable allow prefer require verify-ca verify-full"
+
+/// Why `mode` cannot be used, or empty.
+pub fn sslmode_refusal(mode: str) -> str {
+    if mode.is_empty() || std.text.split(app.SSL_MODES, " ").contains(mode) { return "" }
+    "invalid sslmode value: use one of ${app.SSL_MODES}"
+}
+
 /// Removes a saved password unless another saved connection still uses it.
 priv fn drop_password(mut s: app.App, account: str) {
-    for p in s.profiles { if p.account() == account { return } }
+    if account_used(s, account) { return }
     s.ctx.outbox.push(app.Effect.DeletePassword { account: account.clone() })
 }
 
@@ -51,16 +72,14 @@ priv fn clash(s: app.App, editing: str, p: model.Profile) -> str {
 pub fn save_profile(mut s: app.App, i: u64) {
     let port = std.num.parse_u64(s.windows[i].form.port.trim()) catch { _ => 5432 }
     let p = app.form_profile(s.windows[i].form, port)
-    let refusal = clash(s, s.windows[i].form.editing, p)
+    let refusal = app.sslmode_refusal(p.sslmode)
+    if refusal.is_empty() { refusal = clash(s, s.windows[i].form.editing, p) }
     if !refusal.is_empty() {
         s.windows[i].form.error = refusal.clone()
         s.windows[i].status = move refusal
         return
     }
     s.windows[i].form.error = ""
-    if !s.windows[i].form.password.is_empty() {
-        s.ctx.outbox.push(app.Effect.SavePassword { account: p.account(), password: s.windows[i].form.password.clone() })
-    }
     // Editing replaces the entry that was loaded, even when its name changed.
     let target = if s.windows[i].form.editing.is_empty() { p.name.clone() } else { s.windows[i].form.editing.clone() }
     let old = ""
@@ -73,7 +92,12 @@ pub fn save_profile(mut s: app.App, i: u64) {
         }
     }
     if !found { s.profiles.push(p.duplicate()) }
-    if !old.is_empty() && old != p.account() { drop_password(mut s, old) }
+    if old == p.account() || account_used(s, old) { old = "" }
+    if !s.windows[i].form.password.is_empty() {
+        s.ctx.outbox.push(app.Effect.SavePassword { win: s.windows[i].id, account: p.account(), password: s.windows[i].form.password.clone(), replaces: move old })
+    } else if !old.is_empty() {
+        drop_password(mut s, old)
+    }
     s.windows[i].form.editing = p.name.clone()
     store(mut s)
     s.windows[i].status = "Saved"
@@ -114,7 +138,7 @@ pub fn forget_profile(mut s: app.App, index: u64) {
 }
 
 pub fn copy_url(mut s: app.App, i: u64, p: model.Profile) {
-    s.ctx.outbox.push(app.Effect.Copy { text: p.url() })
+    app.copy_out(mut s.ctx, p.url())
     s.windows[i].status = "Copied the URL, without the password"
 }
 

@@ -77,6 +77,14 @@ pub struct State {
     pub pointer: ui.PointerCursor = ui.PointerCursor.Default
     /// The pointer is over the editor's NULL button.
     pub over_null: bool = false
+    /// The selected rows are gone: nothing is selected until the next pick.
+    pub cleared: bool = false
+    /// Nobody has picked a row since the rows were last replaced on purpose.
+    pub fresh: bool = true
+    /// The rows and columns the places above refer to, and the `Data.rev` they are from.
+    pub ids: Vec<str> = []
+    pub names: Vec<str> = []
+    pub seen: u64 = 0
 }
 
 pub fn State.new(id: ui.Id) -> grid.State { grid.State { id } }
@@ -96,6 +104,8 @@ pub fn State.rewind(mut s: grid.State) {
     s.edge_hover = .None
     s.pointer = ui.PointerCursor.Default
     s.over_null = false
+    s.cleared = false
+    s.fresh = true
 }
 
 /// Also forgets the column setup, for a different table or query.
@@ -311,7 +321,7 @@ pub fn State.gutter(s: grid.State, d: grid.Data) -> f32 {
 }
 
 /// Rows that fit under the header when there is no horizontal bar.
-priv fn State.full_rows(s: grid.State) -> u64 {
+pub fn State.full_rows(s: grid.State) -> u64 {
     std.num.max(((s.view_h - HEADER_H) / ROW_H).to_u64(), 1)
 }
 
@@ -357,9 +367,98 @@ pub fn State.hthumb(s: grid.State, d: grid.Data) -> (f32, f32, f32) {
     (track, t.0, t.1)
 }
 
+priv fn same_names(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn place_of(names: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..names.len() { if names[i] == name { return .Some(i) } }
+    .None
+}
+
+/// Where the thing that was at `at` in `old` is in `now`.
+priv fn moved_to(old: Vec<str>, now: Vec<str>, at: u64) -> Option<u64> {
+    if at >= old.len() { return .None }
+    place_of(now, old[at])
+}
+
+/// Brings the state up to date with data that was replaced or reordered: the
+/// selection and the editor stay on the rows and columns they were on, and are
+/// dropped when those are gone. A place alone never picks another row.
+pub fn State.settle(mut s: grid.State, d: grid.Data) {
+    if s.seen != d.rev {
+        s.follow(d)
+        s.seen = d.rev
+    }
+    clamp_to(mut s, d)
+}
+
+priv fn State.follow(mut s: grid.State, d: grid.Data) {
+    let lost = false
+    if !same_names(s.names, d.columns) {
+        if !s.fresh {
+            match (moved_to(s.names, d.columns, s.cursor.col), moved_to(s.names, d.columns, s.anchor.col)) {
+                (.Some(c), .Some(a)) => {
+                    s.cursor.col = c
+                    s.anchor.col = a
+                }
+                _ => lost = true
+            }
+        }
+        if s.editing is .Some(e) {
+            let col = moved_to(s.names, d.columns, e.col)
+            s.edit_at(.Some(e.row), col)
+        }
+        s.names = [c.clone() for c in d.columns]
+    }
+    if !same_names(s.ids, d.ids) {
+        if s.editing is .Some(e) {
+            let row = moved_to(s.ids, d.ids, e.row)
+            s.edit_at(row, .Some(e.col))
+        }
+        if !s.fresh && !s.cleared {
+            let lo = if s.kind == .All { 0 } else { std.num.min(s.anchor.row, s.cursor.row) }
+            let hi = if s.kind == .All { std.num.max(s.ids.len(), 1) - 1 } else { std.num.max(s.anchor.row, s.cursor.row) }
+            // Only the very same rows stay selected: none joins them, none has left.
+            let to = moved_to(s.ids, d.ids, lo)
+            if to is .Some(at) && hi < s.ids.len() && at + (hi - lo) < d.ids.len() {
+                for k in 0..=hi - lo { if s.ids[lo + k] != d.ids[at + k] { lost = true } }
+                if s.kind == .All && s.ids.len() != d.ids.len() { lost = true }
+                if !lost && at != lo {
+                    s.anchor.row = s.anchor.row - lo + at
+                    s.cursor.row = s.cursor.row - lo + at
+                    ensure_row(mut s, d)
+                }
+            } else {
+                lost = true
+            }
+        }
+        s.ids = [k.clone() for k in d.ids]
+    }
+    if lost {
+        s.cleared = true
+        s.kind = .Cells
+        s.anchor = s.cursor
+        s.grab = .Idle
+    }
+}
+
+/// Moves the editor along with its cell, or closes it when the cell is gone.
+priv fn State.edit_at(mut s: grid.State, row: Option<u64>, col: Option<u64>) {
+    let open = std.mem.replace(mut s.editing, .None)
+    if move open is .Some(e) && row is .Some(r) && col is .Some(c) {
+        s.editing = .Some(grid.Editing { row: r, col: c, draft: e.draft.clone(), original: e.original.clone(), dirty: e.dirty })
+    }
+}
+
 /// Selects whole rows `first..=last` and scrolls them into view.
 pub fn State.select_rows(mut s: grid.State, d: grid.Data, first: u64, last: u64) {
+    s.settle(d)
     if d.rows.is_empty() { return }
+    s.cleared = false
+    s.fresh = false
     let end = std.num.min(last, d.rows.len() - 1)
     let start = std.num.min(first, end)
     s.anchor.row = start
@@ -374,6 +473,24 @@ pub fn State.select_rows(mut s: grid.State, d: grid.Data, first: u64, last: u64)
 /// Room the editor needs: the field and the NULL button.
 pub const NULL_W: f32 = 46.0
 pub const EDIT_MIN_W: f32 = 110.0
+
+/// The part of `[x, x + w)`, a cell of row `row`, that the open editor leaves bare,
+/// as its start and width. The editor covers its neighbours without moving them, so
+/// that columns are where the header says, for the eye and for the pointer alike.
+pub fn State.bare(s: grid.State, over: Option<(f32, f32)>, x: f32, w: f32) -> (f32, f32) {
+    let .Some(o) = over else { return (x, w) }
+    if x + w <= o.0 || x >= o.1 { return (x, w) }
+    let start = std.f32.min(o.1, x + w)
+    (start, x + w - start)
+}
+
+/// Where the open editor starts and ends across, when its cell is scrolled into view.
+pub fn State.editor_span(s: grid.State, d: grid.Data) -> Option<(f32, f32)> {
+    let .Some(at) = s.null_button(d) else { return .None }
+    let .Some(e) = s.editing else { return .None }
+    let end = at.0 + NULL_W
+    .Some((end - std.f32.max(s.width(d, e.col), EDIT_MIN_W), end))
+}
 
 /// Where the open editor's NULL button is, from the grid's top left corner.
 pub fn State.null_button(s: grid.State, d: grid.Data) -> Option<(f32, f32)> {
@@ -394,7 +511,7 @@ pub fn State.null_button(s: grid.State, d: grid.Data) -> Option<(f32, f32)> {
 /// The selected block, or `.None` when there are no cells.
 pub fn State.selection(s: grid.State, d: grid.Data) -> Option<grid.Selection> {
     let vis = s.visible_columns(d)
-    if d.rows.is_empty() || vis.is_empty() { return .None }
+    if s.cleared || d.rows.is_empty() || vis.is_empty() { return .None }
     let last = d.rows.len() - 1
     let a = std.num.min(s.anchor.row, last)
     let b = std.num.min(s.cursor.row, last)

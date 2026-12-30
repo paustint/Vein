@@ -15,12 +15,62 @@ priv fn folders() -> (str, str) needs { std.sys.Env } {
 
 priv fn draw(win: u64, s: app.App, mut v: ui.View<app.Msg>) { app.draw(win, s, mut v) }
 
+/// The saved password, empty when there is none. `None` when there may be one that
+/// the keychain would not give.
 priv fn password_of(account: str) -> Option<str> needs { ui.desktop.CredentialHost } {
-    let found: Option<Vec<u8>> = try ui.desktop.CredentialHost.get(dbx.KEYCHAIN, account)
-    match found {
-        .Some(bytes) => match try std.text.from_utf8(bytes.clone()) { .Ok(s) => .Some(s), .Err(_) => .None }
-        .None => .None
+    match try ui.desktop.CredentialHost.get(dbx.KEYCHAIN, account) {
+        .Ok(bytes) => match try std.text.from_utf8(bytes.clone()) { .Ok(s) => .Some(s), .Err(_) => .None }
+        .Err(e) => if e is .NotFound || e is .Unsupported || e is .InvalidKey { .Some("") } else { .None }
     }
+}
+
+/// Stores a password, then drops the one it replaces: only then is it not needed.
+priv fn save_password(account: str, password: str, replaces: str) -> bool needs { ui.desktop.CredentialHost } {
+    let saved = try ui.desktop.CredentialHost.set(dbx.KEYCHAIN, account, std.bytes.of_str(password).view_of())
+    if saved is .Err(_) { return false }
+    if !replaces.is_empty() { let _ = try ui.desktop.CredentialHost.delete(dbx.KEYCHAIN, replaces) }
+    true
+}
+
+/// What a run begins with.
+priv enum Launch {
+    Restore
+    /// `DBX_URL`, for screenshots and manual testing: connect straight away.
+    Demo { profile: model.Profile, password: str }
+    Refuse { message: str }
+}
+
+/// A `DBX_URL` that cannot be read must not pass for a run with nothing open, which
+/// would be saved over the last session. It may hold a password: it is not repeated.
+priv fn launch(url: Option<str>) -> Launch {
+    let .Some(text) = url else { return .Restore }
+    match model.profile_from_url(text) {
+        .Some(pair) => .Demo { profile: pair.0.duplicate(), password: pair.1.clone() }
+        .None => .Refuse { message: "DBX_URL is not a postgres:// URL: nothing was opened" }
+    }
+}
+
+/// Hands `m` to its window, or straight to the app while that one is not open yet:
+/// the runner drops what is sent to a window it does not know.
+priv fn deliver(mut s: app.App, mut r: ui.app.Runner<u64, app.Msg>, move m: app.Msg) needs { ui.WindowHost } {
+    if s.windows.is_empty() { return }
+    let target = m.win
+    if target == 0 {
+        target = s.windows[0].id
+        for w in s.windows { if r.find_slot(w.id) is .Some(_) { target = w.id; break } }
+    }
+    if r.find_slot(target) is .Some(_) {
+        let _ = r.send(mut s, target, move m, app.update)
+        return
+    }
+    let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+    app.update(mut s, app.Msg { win: target, act: move m.act }, mut cmds)
+    r.wake_now()
+}
+
+/// The window quitting asks its question in: the one in use, else the first.
+priv fn front(s: app.App) -> u64 {
+    if s.find_window(s.ctx.focused) is .Some(_) { s.ctx.focused } else { s.windows[0].id }
 }
 
 pub fn main() -> u8 {
@@ -35,26 +85,26 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run() -> u8 needs { ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let dirs = folders()
     let h = host.open(dirs.0, dirs.1)
     defer h.shutdown()
     let s = app.App.new(h.load_profiles(), h.load_prefs())
-    // For screenshots and manual testing: connect straight away.
-    if std.sys.Env.var_non_empty("DBX_URL") is .Some(url) {
-        if model.profile_from_url(url) is .Some(pair) {
-            let form = app.form_of(pair.0)
-            form.password = pair.1.clone()
-            s.windows[0].form = move form
+    match launch(std.sys.Env.var_non_empty("DBX_URL")) {
+        // Bring back the windows and tabs of the last run, before any window exists.
+        .Restore => {
+            s.start(h.load_session())
+            restore_now(mut h, mut s)
         }
-    }
-    // Bring back the windows and tabs of the last run, before any window exists.
-    if std.sys.Env.var_non_empty("DBX_URL").is_some() {
-        s.start("")
-        demo(mut h, mut s)
-    } else {
-        s.start(h.load_session())
-        restore_now(mut h, mut s)
+        .Demo { profile, password } => {
+            h.keep_session = true
+            s.start("")
+            demo(mut h, mut s, profile, password)
+        }
+        .Refuse { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2
+        }
     }
     let r = ui.app.Runner.open<u64, app.Msg>()
     defer r.close()
@@ -69,11 +119,11 @@ priv fn run() -> u8 needs { ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, 
                 let id = w.id
                 sh.window(id, app.window_title(w), w.width, w.height)
                 sh.on_close(app.Msg { win: id, act: .CloseWindow })
-                sh.on_change({ info => app.Msg { win: id, act: .WindowResized { w: info.w, h: info.h } } })
+                sh.on_change({ info => app.Msg { win: id, act: .WindowResized { w: info.w, h: info.h, focused: info.focused } } })
             }
             if !s.windows.is_empty() {
                 let first = s.windows[0].id
-                sh.on_quit(app.Msg { win: first, act: .Quit })
+                sh.on_quit(app.Msg { win: front(s), act: .Quit })
                 if timed { sh.every("connect", std.time.millis(4), app.Msg { win: first, act: .Tick }) }
                 if aging { sh.every("age", std.time.millis(1000), app.Msg { win: first, act: .Tick }) }
                 for fd in watched { sh.fd(fd, app.Msg { win: first, act: .Tick }) }
@@ -82,7 +132,7 @@ priv fn run() -> u8 needs { ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, 
         if !more {
             // The last update's effects: the final scratch and session saves.
             for p in h.drain(mut s) {
-                if p is .SavePassword { account, password } { let _ = try ui.desktop.CredentialHost.set(dbx.KEYCHAIN, account, std.bytes.of_str(password).view_of()) }
+                if p is .SavePassword { account, password, replaces, .. } { let _ = save_password(account, password, replaces) }
                 if p is .DeletePassword { account } { let _ = try ui.desktop.CredentialHost.delete(dbx.KEYCHAIN, account) }
             }
             break
@@ -103,22 +153,27 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
             match move p {
                 .Copy { text } => {
                     if !s.windows.is_empty() {
-                        let _ = r.with_window(s.windows[0].id, { mut sh => { let _ = sh.clipboard_write(text) } })
+                        let win = front(s)
+                        let done = false
+                        let _ = r.with_window(win, { mut sh => { done = sh.clipboard_write(text) } })
+                        if !done { msgs.push(app.Msg { win, act: .Status { text: "Not copied: the clipboard refused the text. Cmd-Z brings back what was cut" } }) }
                     }
                 }
                 .Paste { win, tab } => {
+                    // An image, or nothing at all, reads as no text.
                     let pasted = ""
                     let _ = r.with_window(win, { mut sh => { pasted = sh.clipboard_read() ?? "" } })
-                    msgs.push(app.Msg { win, act: .Editor { tab, msg: editor.Msg { act: .Paste { text: move pasted } } } })
+                    if pasted.is_empty() { msgs.push(app.Msg { win, act: .Status { text: "Nothing to paste: the clipboard holds no text" } }) }
+                    else { msgs.push(app.Msg { win, act: .Editor { tab, msg: editor.Msg { act: .Paste { text: move pasted } } } }) }
                 }
-                .SavePassword { account, password } => {
-                    let saved = try ui.desktop.CredentialHost.set(dbx.KEYCHAIN, account, std.bytes.of_str(password).view_of())
-                    if saved is .Err(_) && !s.windows.is_empty() {
-                        msgs.push(app.Msg { win: s.windows[0].id, act: .Status { text: "Saved without the password: the keychain refused it" } })
-                    }
+                .SavePassword { win, account, password, replaces } => {
+                    if !save_password(account, password, replaces) { msgs.push(app.Msg { win, act: .Status { text: app.PASSWORD_REFUSED } }) }
                 }
                 .LoadPassword { win, account } => {
-                    if password_of(account) is .Some(password) { msgs.push(app.Msg { win, act: .PasswordLoaded { password: password.clone() } }) }
+                    match password_of(account) {
+                        .Some(password) => msgs.push(app.Msg { win, act: .PasswordLoaded { account: account.clone(), password: password.clone() } })
+                        .None => msgs.push(app.Msg { win, act: .Status { text: "The keychain did not give the saved password: enter it" } })
+                    }
                 }
                 .DeletePassword { account } => { let _ = try ui.desktop.CredentialHost.delete(dbx.KEYCHAIN, account) }
                 .SetCursor { win, shape } => {
@@ -134,11 +189,7 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
             if w.in_transaction() && now_ms() / 1000 != w.now / 1000 { msgs.push(app.Msg { win: w.id, act: .Clock { ms: now_ms() } }) }
         }
         if msgs.is_empty() && s.ctx.outbox.is_empty() { break }
-        for m in move msgs {
-            if s.windows.is_empty() { break }
-            let target = if m.win == 0 { s.windows[0].id } else { m.win }
-            let _ = r.send(mut s, target, move m, app.update)
-        }
+        for m in move msgs { deliver(mut s, mut r, move m) }
     }
 }
 
@@ -163,8 +214,8 @@ priv fn restore_now(mut h: host.Host, mut s: app.App) needs { pq.Libpq, ui.deskt
         for e in move effects { h.perform(move e, mut msgs, mut platform) }
         for p in move platform {
             if p is .RestorePassword { win, account, connect } {
-                let password = password_of(account) ?? ""
-                msgs.push(app.Msg { win, act: .PasswordRestored { password: move password, connect } })
+                let found = password_of(account)
+                msgs.push(app.Msg { win, act: .PasswordRestored { account: account.clone(), password: found.clone() ?? "", connect, denied: found is .None } })
             }
         }
         for m in move msgs {
@@ -193,11 +244,9 @@ priv fn settle(mut h: host.Host, mut s: app.App) needs { pq.Libpq, std.sys.Fs, s
 /// For screenshots and manual testing: connect to `DBX_URL`, then open `DBX_TABLE`
 /// (`schema.table`) and a query tab running `DBX_SQL`. `DBX_PALETTE` leaves the
 /// command palette open with that text in it.
-priv fn demo(mut h: host.Host, mut s: app.App) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
-    let url = std.sys.Env.var_non_empty("DBX_URL") ?? ""
-    let .Some(pair) = model.profile_from_url(url) else { return }
-    let form = app.form_of(pair.0)
-    form.password = pair.1.clone()
+priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let form = app.form_of(profile)
+    form.password = password.clone()
     s.windows[0].form = move form
     apply(mut s, .Connect)
     settle(mut h, mut s)
