@@ -168,3 +168,9 @@ the gaps list: editing in Structure (DDL-04), dragging tabs (WIN-09) and a light
 the catalog's connection waiting for our own lock, so the view is read again when the transaction ends. Every colour now comes from `theme.Colors`; one test checks that a
 light window paints nothing from outside the set, another the contrast of both sets. Rendered headless, light and dark, and looked at. Tests in
 `testkit/review18_tests`, `structure_edit_tests`, `tab_tests`, `appearance_tests` and `theme/theme_tests`.
+
+## 2026-12-30 the review of editing in Structure
+All six findings of `reviews/2026-12-30-codex-structure-review.md` were real; its Outcome lists each, with five more found while going over the menus, the palette and the New
+dialogs. The worst: a column dropped from a parent took it from a partition attached since the dialog opened, and CASCADE emptied or dropped what the dialog did not name.
+Tests S1 to S9 in `testkit/review19_tests.blood` and `sqltext/token_tests.blood`, seen failing with the fixes taken out. `docs/art/query.png` was taken again: the hint under
+the completions and the filter over the results had changed since.

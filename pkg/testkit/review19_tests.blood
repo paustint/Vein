@@ -1,0 +1,322 @@
+/// The review of editing in Structure (`docs/reviews/2026-12-30-codex-structure-review.md`), and
+/// what was found beside it when every way to change a definition was gone over.
+namespace testkit
+
+priv fn sv_add_index(mut t: testkit.Harness, value: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.in_body("structure").child("hINDEXES").child("add"))
+    t.fill(testkit.sheet().child("name"), "fresh")
+    t.fill(testkit.sheet().child("value"), value)
+}
+
+priv fn sv_indexes(db: str) -> str needs { pq.Libpq } { ci_one(db, "select count(*) from pg_indexes where indexname = 'fresh'") }
+
+/// As `mr_race`, for a dialog where the table `name` was typed.
+priv fn sv_race(mut t: testkit.Harness, db: str, name: str, between: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    r4_act(mut t, .DdlRun)
+    let held = rv_hold(mut t)
+    let oid = ci_one(db, "select '$name'::regclass::oid::text")
+    r4_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { rows: [[.Some(oid), .Some("read committed"), .Some("r"), .None]], tag: "SELECT 1" }], tx: .Idle, notices: "", ms: 0 } })
+    testkit.exec(db, between)
+    t.pump()
+}
+
+/// Runs a palette dialog that asks twice.
+priv fn sv_twice(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    se_run(mut t)
+    if hh_win(t).dialog is .Ddl { ddl } && ddl.confirmed { se_run(mut t) }
+}
+
+test "[DDL-04] S1 text the session would read as a second statement is refused, not run" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_sv_strings"
+        dl_seed(db, "$SE_SQL; create table spare(n int)")
+        testkit.exec("postgres", "alter database $db set standard_conforming_strings = off")
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, db, "item")
+        t.click(testkit.action("structure"))
+        // One expression of two strings as Vein reads it, and three statements as this session does.
+        let trick = r"'\' || '; drop table spare; select 'a\'b'"
+        let spare = "select to_regclass('public.spare') is not null"
+        se_ask(mut t, "COLUMNS", "note", "default")
+        t.fill(testkit.sheet().child("value"), trick)
+        se_run(mut t)
+        assert ci_one(db, spare) == "t" && se_note(t).contains("standard_conforming_strings is off")
+        // What reads the same both ways is not held up.
+        t.fill(testkit.sheet().child("value"), r"E'it\'s'")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && se_columns(db).contains("it''s")
+        // Nor is it let through where nothing but names is checked.
+        t.run_command("create table")
+        t.fill(testkit.sheet().child("schema"), "public")
+        t.fill(testkit.sheet().child("name"), "made")
+        t.fill(testkit.sheet().child("value"), r"a text default '\', b text default ' , c text default 'x\'y'")
+        se_run(mut t)
+        assert ci_one(db, "select to_regclass('public.made') is null") == "t" && se_note(t).contains("standard_conforming_strings is off")
+        dl_drop(db)
+    }
+}
+
+test "[DDL-04] S2 a column is changed only in the partitions and heirs that were listed, and not under their staged edits" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_sv_parts"
+        let t = se_start(dir.join(".")?, db, "create table item(id int not null, note text) partition by range (id); create table late(id int not null, note text); insert into late values (12, 'kept'); create table base(id int primary key, note text); create table heir() inherits (base); alter table heir add primary key (id); insert into heir values (1, 'mine')")
+        defer t.close()
+        let kept = "select note from late"
+        for entry in ["drop", "type", "null", "default", "rename"] {
+            se_ask(mut t, "COLUMNS", "note", entry)
+            if entry == "type" { t.fill(testkit.sheet().child("value"), "varchar(1)") }
+            if entry == "default" { t.fill(testkit.sheet().child("value"), "'x'") }
+            if entry == "rename" { t.fill(testkit.sheet().child("value"), "gone") }
+            mr_race(mut t, db, "alter table item attach partition late for values from (10) to (20)")
+            assert se_note(t).contains("the tables below this one changed") && ci_one(db, kept) == "kept"
+            testkit.exec(db, "alter table item detach partition late")
+            t.key(.Escape)
+        }
+        testkit.exec(db, "alter table item attach partition late for values from (10) to (20)")
+        se_ask(mut t, "COLUMNS", "note", "drop")
+        assert t.shows("Changed with it: 1 partition") && t.shows("public.late")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && ci_one(db, "select count(*) from pg_attribute where attrelid = 'late'::regclass and attname = 'note'") == "0"
+        // What is staged in a table below stops it too.
+        t.click_table("heir")
+        t.edit_cell(0, 1, "typed")
+        t.click_table("base")
+        t.click(testkit.action("structure"))
+        se_ask(mut t, "COLUMNS", "note", "drop")
+        assert t.shows("Changed with it: 1 table that inherits from it")
+        se_run(mut t)
+        assert se_note(t).contains("staged changes") && ci_one(db, "select note from heir") == "mine"
+        t.key(.Escape)
+        // A typed name has shown nobody what is below it.
+        t.click_table("item")
+        t.run_command("drop column")
+        t.fill(testkit.sheet().child("table"), "base")
+        t.fill(testkit.sheet().child("name"), "note")
+        sv_twice(mut t)
+        assert se_note(t).contains("inherit from public.base") && ci_one(db, "select note from heir") == "mine"
+        dl_drop(db)
+    }
+}
+
+test "[DDL-04] S3 a default or type taken as it was filled in means what it meant, whatever the session's search path" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_sv_path"
+        let t = se_start(dir.join(".")?, db, "create schema tenant; create sequence ids; create sequence tenant.ids; create type mood as enum ('ok'); create type tenant.mood as enum ('ok'); create table item(id int primary key, n int default nextval('ids'), feel mood)")
+        defer t.close()
+        r4_sql(mut t, "set search_path = tenant, public")
+        se_ask(mut t, "COLUMNS", "n", "default")
+        assert hh_win(t).dialog is .Ddl { ddl } && ddl.value == "nextval('public.ids'::regclass)"
+        se_run(mut t)
+        assert se_note(t).contains("nothing to change")
+        t.fill(testkit.sheet().child("value"), "nextval('public.ids'::regclass) + 1")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && ci_one(db, "select count(*) from pg_depend where refobjid = 'public.ids'::regclass and classid = 'pg_attrdef'::regclass") == "1"
+        se_ask(mut t, "COLUMNS", "feel", "type")
+        assert hh_win(t).dialog is .Ddl { ddl } && ddl.value == "public.mood"
+        dl_drop(db)
+    }
+}
+
+test "[DDL-04] S4 a menu on a column goes with its tab, and never acts on the table that comes to the front" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_sv_menu"
+        let t = se_start(dir.join(".")?, db, "$SE_SQL; create table next(id int primary key, precious text)")
+        defer t.close()
+        t.click_table("next")
+        t.click(testkit.action("structure"))
+        t.click_table("item")
+        let other = pq.connect_blocking(testkit.conninfo(db))
+        defer other.close()
+        let _ = other.run("begin; lock table item in access share mode")
+        mr_ask(mut t, cx_table(t, "item"), "rename")
+        t.fill(testkit.sheet().child("value"), "renamed")
+        gr_waits(mut t, db)
+        cx_press(mut t, "close")
+        t.right_click(st_line(t, "COLUMNS", "name"))
+        assert hh_names(t).contains("Drop column…")
+        let _ = other.run("rollback")
+        assert r9_until(mut t, { h => h.s.app.windows[0].tabs.len() == 1 })
+        t.hold = false
+        t.pump()
+        assert st_table(t).rel.name == "next" && hh_win(t).context is .None
+        r4_act(mut t, .ContextPick { level: 0, row: "drop" })
+        assert hh_win(t).dialog is .Closed
+        // Nor does it outlive a change that finishes on its own table.
+        let _ = other.run("begin; lock table next in access share mode")
+        se_ask(mut t, "COLUMNS", "id", "rename")
+        t.fill(testkit.sheet().child("value"), "no")
+        gr_waits(mut t, db)
+        cx_press(mut t, "close")
+        t.right_click(st_line(t, "COLUMNS", "precious"))
+        assert hh_names(t).contains("Drop column…")
+        let _ = other.run("rollback")
+        assert r9_until(mut t, { h => h.s.app.windows[0].status.starts_with("Done: Rename column") })
+        t.hold = false
+        t.pump()
+        assert t.shows("precious") && hh_win(t).context is .None
+        dl_drop(db)
+    }
+}
+
+test "[DDL-04] S5 an index is not built on another column that took the name of the one shown" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_sv_index"
+        let t = se_start(dir.join(".")?, db)
+        defer t.close()
+        for value in ["note", "lower(\"note\")", "(item.note)", "md5(item::text)"] {
+            sv_add_index(mut t, value)
+            t.click(testkit.sheet().child("flag"))
+            mr_race(mut t, db, "alter table item rename note to old_note; alter table item add note text")
+            assert se_note(t).contains("not the one shown here any more") && sv_indexes(db) == "0"
+            testkit.exec(db, "alter table item drop note; alter table item rename old_note to note")
+            t.key(.Escape)
+        }
+        // A column it does not name may change, and the one it names may not change its type.
+        sv_add_index(mut t, "note")
+        mr_race(mut t, db, "alter table item add extra int")
+        assert hh_win(t).dialog is .Closed && sv_indexes(db) == "1"
+        testkit.exec(db, "drop index fresh")
+        sv_add_index(mut t, "price")
+        mr_race(mut t, db, "alter table item alter price type numeric(10,0)")
+        assert se_note(t).contains("not the one shown here any more") && sv_indexes(db) == "0"
+        t.key(.Escape)
+        t.cmd('r')
+        // A conversion reads other columns too.
+        se_ask(mut t, "COLUMNS", "price", "type")
+        t.fill(testkit.sheet().child("value"), "int using length(name)")
+        mr_race(mut t, db, "alter table item rename name to was; alter table item add name text")
+        assert se_note(t).contains("not the one shown here any more") && se_columns(db).contains("price numeric(10,0)")
+        dl_drop(db)
+    }
+}
+
+test "[DDL-01] S6 the palette's index goes on the open table, or on the one that is typed, and on no replacement" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_sv_palette"
+        let t = se_start(dir.join(".")?, db, "$SE_SQL; create table other(id int, name text)")
+        defer t.close()
+        t.run_command("create index")
+        t.fill(testkit.sheet().child("name"), "fresh")
+        t.fill(testkit.sheet().child("value"), "name")
+        testkit.exec(db, "alter table item rename to item_old; create table item(id int, name text)")
+        se_run(mut t)
+        assert se_note(t).contains("item was renamed, dropped or replaced") && sv_indexes(db) == "0"
+        // Replaced after the look, a typed one is safe as well.
+        t.fill(testkit.sheet().child("table"), "other")
+        sv_race(mut t, db, "other", "alter table other rename to other_old; create table other(id int, name text)")
+        assert se_note(t).contains("renamed, dropped or replaced") && sv_indexes(db) == "0"
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && ci_one(db, "select tablename from pg_indexes where indexname = 'fresh'") == "other"
+        // A table is not renamed by the name of an index.
+        t.run_command("rename index")
+        t.fill(testkit.sheet().child("schema"), "public")
+        t.fill(testkit.sheet().child("name"), "other")
+        t.fill(testkit.sheet().child("value"), "gone")
+        se_run(mut t)
+        assert se_note(t).contains("public.other is not an index") && ci_one(db, "select to_regclass('public.other') is not null") == "t"
+        dl_drop(db)
+    }
+}
+
+test "[DDL-02] S7 the tables that CASCADE empties are named, and no others are emptied" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_sv_refs"
+        let t = mr_start(dir.join(".")?, db, "create table other.line (id int primary key, sale_id int references shop.sale); insert into other.line values (1, 10); create table other.late (sale_id int); insert into other.late values (10)")
+        defer t.close()
+        let left = "select (select count(*) from shop.item) || ' ' || (select count(*) from shop.sale) || ' ' || (select count(*) from other.line) || ' ' || (select count(*) from other.late)"
+        mr_ask(mut t, cx_table(t, "item"), "truncate")
+        assert t.shows("Not emptied unless CASCADE is ticked")
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("Emptied too: 2 tables") && t.shows("shop.sale") && t.shows("other.line")
+        // Another comes to refer to one of those.
+        mr_race(mut t, db, "alter table other.late add foreign key (sale_id) references shop.sale")
+        assert t.shows("the tables that refer to this one") && cx_one(db, left) == "4 2 1 1"
+        cx_press(mut t, "close")
+        // Staged edits of a table that would be emptied along stop it.
+        t.click_table("sale")
+        t.edit_cell(0, 1, "3")
+        mr_ask(mut t, cx_table(t, "item"), "truncate")
+        t.click(testkit.sheet().child("flag"))
+        cx_press(mut t, "run")
+        assert t.shows("staged changes") && cx_one(db, left) == "4 2 1 1"
+        cx_press(mut t, "close")
+        r4_act(mut t, .Discard)
+        r4_act(mut t, .DiscardAndClose)
+        mr_ask(mut t, cx_table(t, "item"), "truncate")
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("Emptied too: 3 tables")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one(db, left) == "0 0 0 0"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] S8 CASCADE never takes a table or a column that the dialog does not name" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_sv_spill"
+        let t = mr_start(dir.join(".")?, db, "create type other.mood as enum ('ok'); create table shop.felt (id int primary key, how other.mood, twice int generated always as (id * 2) stored); insert into shop.felt values (1, 'ok'); create table shop.base (id int); create table other.heir (more int) inherits (shop.base); insert into other.heir values (1, 2); create table shop.typed (one shop.base); create view shop.seen as select id from shop.base")
+        defer t.close()
+        mr_ask(mut t, cx_schema(t, "other"), "drop")
+        t.click(testkit.sheet().child("flag"))
+        cx_press(mut t, "run")
+        assert t.shows("CASCADE would also remove column how of shop.felt") && cx_one(db, "select how from shop.felt") == "ok"
+        cx_press(mut t, "close")
+        // Those that inherit are listed once the box is ticked; a column of the table's own type is not.
+        mr_ask(mut t, cx_table(t, "base"), "drop")
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("Dropped with it: 1 table that inherits from it") && t.shows("other.heir")
+        cx_press(mut t, "run")
+        assert t.shows("CASCADE would also remove column one of shop.typed") && cx_one(db, "select count(*) from other.heir") == "1"
+        cx_press(mut t, "close")
+        testkit.exec(db, "drop table shop.typed")
+        // A typed name lists nothing.
+        t.click_table("felt")
+        t.run_command("drop table")
+        t.fill(testkit.sheet().child("name"), "base")
+        t.click(testkit.sheet().child("flag"))
+        sv_twice(mut t)
+        assert t.shows("other tables inherit from base") && cx_one(db, "select count(*) from other.heir") == "1"
+        cx_press(mut t, "close")
+        mr_ask(mut t, cx_table(t, "base"), "drop")
+        t.click(testkit.sheet().child("flag"))
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one(db, "select to_regclass('other.heir') is null and to_regclass('shop.seen') is null") == "t"
+        // Another column of the same table counts too.
+        t.click_table("felt")
+        t.click(testkit.action("structure"))
+        se_ask(mut t, "COLUMNS", "id", "drop")
+        t.click(testkit.sheet().child("flag"))
+        se_run(mut t)
+        assert t.shows("CASCADE would also remove column twice of shop.felt") && cx_one(db, "select twice from shop.felt") == "2"
+        cx_press(mut t, "close")
+        testkit.exec(db, "alter table shop.felt drop how")
+        mr_ask(mut t, cx_schema(t, "other"), "drop")
+        t.click(testkit.sheet().child("flag"))
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one(db, "select to_regnamespace('other') is null") == "t"
+        cx_drop(db)
+    }
+}
+
+test "[CAT-09] S9 a schema's name with a line break does not end the comment in a new view's text" {
+    let text = app.template(.MatView, "a\n; drop table b; --")
+    assert !text.contains("-- create") && text.starts_with("create materialized view \"a\n; drop table b; --\".new_matview as")
+    assert app.template(.MatView, "shop").contains("-- create unique index on shop.new_matview (id);")
+}

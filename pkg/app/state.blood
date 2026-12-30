@@ -111,6 +111,8 @@ pub struct TableTab {
     pub notice: str = ""
     pub count: str = ""
     pub show_structure: bool = false
+    /// Counts what makes a menu opened on the structure out of date.
+    pub structure_no: u64 = 0
     pub filter_column: str = ""
     pub filter_op: model.FilterOp = .Eq
     pub filter_value: str = ""
@@ -586,7 +588,7 @@ pub enum Purpose {
     /// Whether the name in the dialog's statement still means what it was opened on.
     DdlCheck
     /// What the statement was, whatever dialog is open by the time it answers.
-    Ddl { op: app.DdlOp, schema: str, table: str, name: str, kind: str = "", oid: str = "" }
+    Ddl { op: app.DdlOp, schema: str, table: str, name: str, kind: str = "", oid: str = "", below: str = "" }
 }
 
 pub struct Pending {

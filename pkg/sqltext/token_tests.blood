@@ -70,3 +70,11 @@ test "[SQL-04] spans are ordered, in bounds and leave only whitespace between" (
         assert sql[at..].trim().is_empty()
     }
 }
+
+test "[SQL-04] S1 a string joined to an escaped one over a line break is read by the rules of the first" {
+    let sql = "E'a' -- on\n '\\'' ; select 'b'"
+    let tokens = sqltext.tokenize(sql)
+    assert tokens.len() == 4 && tokens[1].kind is .Punct && tokens[3].kind is .Str
+    // On one line they are two, and a plain one knows no escapes.
+    assert sqltext.tokenize("E'a' 'b'").len() == 2 && sqltext.tokenize("'a'\n'\\' ;").len() == 3
+}

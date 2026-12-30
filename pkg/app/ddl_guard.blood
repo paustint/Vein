@@ -32,8 +32,8 @@ pub fn DdlOp.needs_identity(op: app.DdlOp) -> bool {
     op.on_column() || op is .RenameSchema | .DropSchema | .RenameTable | .DropTable | .Truncate | .DropRoutine | .RenameRoutine | .RefreshView
 }
 
-/// Whether this very statement must: also for an index made or dropped where it is seen.
-pub fn Ddl.needs_identity(d: app.Ddl) -> bool { d.op.needs_identity() || (d.fixed && d.op is .CreateIndex | .DropIndex) }
+/// Whether this very statement must: also for a new index, and one dropped where it is seen.
+pub fn Ddl.needs_identity(d: app.Ddl) -> bool { d.op.needs_identity() || d.op is .CreateIndex || (d.fixed && d.op is .DropIndex) }
 
 /// The tables below one, all the way down, with their oids and the names of the first few.
 pub const TREE_SQL: str = "with recursive t(oid) as (select inhrelid from pg_catalog.pg_inherits where inhparent = $1::oid union select i.inhrelid from pg_catalog.pg_inherits i join t on i.inhparent = t.oid) select pg_catalog.count(*)::text, coalesce(pg_catalog.string_agg(t.oid::text, ',' order by t.oid), ''), coalesce((select pg_catalog.string_agg(s.name, E'\\n' order by s.name) from (select pg_catalog.format('%I.%I', n.nspname, c.relname) as name from t join pg_catalog.pg_class c on c.oid = t.oid join pg_catalog.pg_namespace n on n.oid = c.relnamespace order by 1 limit 6) s), '') from t"
@@ -42,6 +42,122 @@ pub struct Tree {
     pub count: u64 = 0
     pub oids: str = ""
     pub names: Vec<str> = []
+    /// What refers to the table, and to it or one of those below it.
+    pub refs: app.Listed = app.Listed {}
+    pub refs_all: app.Listed = app.Listed {}
+}
+
+/// Tables by oid, with the names of the first few.
+pub struct Listed {
+    pub oids: str = ""
+    pub names: Vec<str> = []
+}
+
+pub fn Listed.count(l: app.Listed) -> u64 { if l.oids.is_empty() { 0 } else { std.text.split(l.oids, ",").len() } }
+
+/// What TRUNCATE … CASCADE empties beside the table, or beside it and all below it.
+pub fn Tree.referring(t: app.Tree, whole: bool) -> view app.Listed from t { if whole { t.refs_all } else { t.refs } }
+
+pub fn names_in(text: str) -> Vec<str> { if text.is_empty() { [] } else { [n.clone() for n in std.text.split(text, "\n")] } }
+
+/// The start of TREE_SQL, which finds the tables below `it` as `t`.
+priv fn below(it: str) -> str { std.text.split(app.TREE_SQL.replace("$$1::oid", it), " select pg_catalog.count(*)")[0].clone() }
+
+/// The tables with a foreign key to `it` (with `whole`, to one below it too) or to one of
+/// those, and so on: their oids, or the names of the first few.
+priv fn refs_sql(it: str, whole: bool, names: bool) -> str {
+    let start = if whole { "select $it as oid union select oid from t" } else { "select $it as oid" }
+    let found = "${below(it)}, s(oid) as ($start), r(oid) as (select oid from s union select c.conrelid from pg_catalog.pg_constraint c join r on c.confrelid = r.oid where c.contype = 'f')"
+    if names { "$found select coalesce(pg_catalog.string_agg(q.name, E'\\n' order by q.name), '') from (select pg_catalog.format('%I.%I', n.nspname, c.relname) as name from r join pg_catalog.pg_class c on c.oid = r.oid join pg_catalog.pg_namespace n on n.oid = c.relnamespace where r.oid not in (select oid from s) order by 1 limit 6) q" }
+    else { "$found select coalesce(pg_catalog.string_agg(r.oid::text, ',' order by r.oid), '') from r where r.oid not in (select oid from s)" }
+}
+
+/// TREE_SQL, and after it what CASCADE would empty: without the tables below, and with them.
+pub fn truncated_sql() -> str {
+    let it = "$$1::oid"
+    "select tree.*, (${refs_sql(it, false, false)}), (${refs_sql(it, false, true)}), (${refs_sql(it, true, false)}), (${refs_sql(it, true, true)}) from (${app.TREE_SQL}) tree"
+}
+
+/// Of what a typed name (`$1`) means: its kind, with a `+` when there are tables below it, and
+/// the number of its column `name`.
+pub fn typed_sql(name: str) -> str {
+    "(select c.relkind::text || case when c.relkind in ('r', 'p', 'f') and exists (select from pg_catalog.pg_inherits where inhparent = c.oid) then '+' else '' end from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass($$1::text)), (select attnum::text from pg_catalog.pg_attribute where attrelid = pg_catalog.to_regclass($$1::text) and attname = ${dollar(name)}::pg_catalog.name and attnum > 0 and not attisdropped)"
+}
+
+/// Whether what was typed is read in two ways, by `standard_conforming_strings`: a backslash
+/// in a plain string is one, or takes the quote after it along. Vein reads it the first way
+/// when it looks for a second statement in it.
+pub fn Ddl.by_setting(d: app.Ddl) -> bool {
+    if !d.takes_sql() { return false }
+    for t in sqltext.tokenize(d.value) {
+        let first = d.value.byte(t.start)
+        if t.kind is .Str && (first == '\'' || first == 'n' || first == 'N') && d.value[t.start..t.end].contains("\\") { return true }
+    }
+    false
+}
+
+pub const STRINGS: str = "Nothing was done: standard_conforming_strings is off in this session, so a backslash in '...' means something else than it seems. Write the text as E'...' with each backslash doubled, or run set standard_conforming_strings = on in a query tab"
+
+priv fn strings_line() -> str { "if pg_catalog.current_setting('standard_conforming_strings') <> 'on' then ${fails(app.STRINGS)} end if;" }
+
+/// `sql`, where nothing has to be compared but how the server reads strings.
+pub fn Ddl.settled(d: app.Ddl, sql: str) -> str { "DO ${dollar("\nbegin\n  ${strings_line()}\n  execute ${dollar(sql)};\nend\n")}" }
+
+/// The names in the SQL that was typed, as the server folds them, and whether those are all
+/// the columns it can mean: not where the whole row is named, or a name is escaped or cut.
+priv fn names_typed(text: str, table: str) -> (Vec<str>, bool) {
+    let out: Vec<str> = []
+    let sure = true
+    for t in sqltext.tokenize(text) {
+        if !(t.kind is .Ident || t.kind is .Keyword) { continue }
+        let word = text[t.start..t.end].clone()
+        if word.starts_with("$$") { continue }
+        let quoted = word.starts_with("\"")
+        if quoted && (word.len() < 2 || !word.ends_with("\"")) { return ([], false) }
+        let inside: str = if quoted { word[1..word.len() - 1].clone() } else { "" }
+        let name: str = if quoted { inside.replace("\"\"", "\"") } else { std.text.ascii_lower_str(word.clone()) }
+        if word.contains("&\"") || name.len() > 63 || name == table { sure = false }
+        out.push(move name)
+    }
+    (move out, sure)
+}
+
+/// Fails when a column that the typed SQL names is not the one that was shown under that name,
+/// or `` when none were shown.
+priv fn Ddl.columns_line(d: app.Ddl, it: str, name: str) -> str {
+    if d.columns.is_empty() || !(d.op is .CreateIndex | .AddColumn | .ColumnType) { return "" }
+    let (words, sure) = names_typed(d.value, d.table)
+    let known: Vec<str> = []
+    let bare: Vec<str> = []
+    for c in d.columns { if c.type_id.is_empty() { bare.push(dollar("${c.attnum} ${c.name}")) } else { known.push(dollar("${c.attnum} ${c.type_id} ${c.name}")) } }
+    let only = if sure { " and attname::text = any (array[${std.text.join([dollar(w) for w in words], ", ")}]::text[])" } else { "" }
+    let changed = fails("Nothing was done: a column of $name that this names is not the one shown here any more. Refresh and look again. If the open transaction changed it, commit first")
+    "if exists (select from pg_catalog.pg_attribute where attrelid = $it and attnum > 0 and not attisdropped$only and not (attnum::text || ' ' || atttypid::text || '/' || atttypmod::text || ' ' || attname::text = any (array[${std.text.join(known, ", ")}]::text[]) or attnum::text || ' ' || attname::text = any (array[${std.text.join(bare, ", ")}]::text[]))) then $changed end if;"
+}
+
+/// Fails when CASCADE would take rows or values of a table that the dialog does not name: by
+/// everything that depends on what goes, as DROP follows it. Views and constraints are what
+/// the box says goes too.
+priv fn Ddl.spill_line(d: app.Ddl, it: str) -> str {
+    if !d.flag || !(d.op is .DropSchema | .DropTable | .DropColumn | .DropRoutine) { return "" }
+    let class = "'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid"
+    let col = dollar(d.name)
+    let roots: str = match d.op {
+        .DropSchema => "select 'pg_catalog.pg_namespace'::pg_catalog.regclass::pg_catalog.oid, $it, 0"
+        .DropRoutine => "select 'pg_catalog.pg_proc'::pg_catalog.regclass::pg_catalog.oid, $it, 0"
+        .DropTable => "select $class, k.oid, 0 from (select $it as oid union select oid from t) k"
+        _ => "select $class, attrelid, attnum::int from pg_catalog.pg_attribute where attrelid in (select $it union select oid from t) and attname = $col::pg_catalog.name and not attisdropped and (attrelid = $it or attinhcount > 0)"
+    }
+    let named: str = match d.op {
+        .DropSchema => "c.relnamespace = $it"
+        .DropRoutine => "false"
+        .DropTable => "(c.oid = $it or c.oid in (select oid from t))"
+        _ => "((c.oid = $it or c.oid in (select oid from t)) and a.attname = $col::pg_catalog.name)"
+    }
+    let gone = "gone(c, o, s) as ($roots union select x.* from gone g cross join lateral (select e.classid, e.objid, e.objsubid from pg_catalog.pg_depend e where e.refclassid = g.c and e.refobjid = g.o and (g.s = 0 or e.refobjsubid = g.s) union all select e.refclassid, e.refobjid, e.refobjsubid from pg_catalog.pg_depend e where e.classid = g.c and e.objid = g.o and (g.s = 0 or e.objsubid = g.s) and e.deptype in ('i', 'e')) x)"
+    let list = "${below(it)}, $gone select pg_catalog.string_agg(q.name, ', ' order by q.name) from (select distinct case when g.s = 0 then pg_catalog.format('table %I.%I', n.nspname, c.relname) else pg_catalog.format('column %I of %I.%I', a.attname, n.nspname, c.relname) end as name from gone g join pg_catalog.pg_class c on c.oid = g.o and c.relkind in ('r', 'p') join pg_catalog.pg_namespace n on n.oid = c.relnamespace left join pg_catalog.pg_attribute a on g.s <> 0 and a.attrelid = c.oid and a.attnum = g.s where g.c = $class and not coalesce($named, false) and (g.s = 0 or not exists (select from gone w where w.c = g.c and w.o = g.o and w.s = 0)) order by 1 limit 6) q"
+    let text = "Nothing was done: CASCADE would also remove %s, with what is in it. See to that first, or type the statement in a query tab"
+    "who := ($list);\n  if who is not null then raise exception using message = pg_catalog.format(${dollar(text)}, who); end if;"
 }
 
 /// Why nothing is done in a transaction that keeps the view it began with: what it reads of
@@ -52,22 +168,27 @@ priv fn fails(text: str) -> str { "raise exception using message = ${dollar(text
 
 pub const MOVED_SERVER: str = "Nothing was done: this is another server or database than the one this was opened on. Refresh and look again"
 
+pub const REFS_CHANGED: str = "Nothing was done: the tables that refer to this one, which are emptied with it, changed since this was opened. Open it again"
+
 pub const TREE_CHANGED: str = "Nothing was done: the tables below this one changed since this was opened. Open it again"
 
 /// Whether the block reads the catalog for more than what a name means, which is always the
-/// present meaning. A refresh does not.
-pub fn DdlOp.needs_fresh(op: app.DdlOp) -> bool { op.needs_identity() && !(op is .RefreshView) }
+/// present meaning. A refresh and the drop of an index do not.
+pub fn Ddl.needs_fresh(d: app.Ddl) -> bool { d.needs_identity() && !(d.op is .RefreshView | .DropIndex) }
 
 pub fn shows_now(isolation: str) -> bool { isolation == "read committed" || isolation == "read uncommitted" }
 
-/// `sql` in a block that does it to `oid` or fails, leaving everything as it was.
+/// `sql` in a block that does it to the target or fails, leaving everything as it was.
 pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
-    let it = "${d.oid}::pg_catalog.oid"
+    let target = d.target()
+    let kind = d.target_kind()
+    let it = "$target::pg_catalog.oid"
     let (look, name) = d.reference()
     let moved = fails("Nothing was done: $name was renamed, dropped or replaced since this was opened. Refresh and look again")
     let means = "if pg_catalog.$look(${dollar(name)})::pg_catalog.oid is distinct from $it then $moved end if;"
     let lines: Vec<str> = []
-    if d.op.needs_fresh() { lines.push("if pg_catalog.current_setting('transaction_isolation') not in ('read committed', 'read uncommitted') then ${fails(app.SNAPSHOT)} end if;") }
+    if d.by_setting() { lines.push(strings_line()) }
+    if d.needs_fresh() { lines.push("if pg_catalog.current_setting('transaction_isolation') not in ('read committed', 'read uncommitted') then ${fails(app.SNAPSHOT)} end if;") }
     // Behind one address there may be several servers, and an oid means nothing on another.
     if !d.server.is_empty() && !d.server.starts_with("?") { lines.push("if ($IDENTITY_SQL) is distinct from ${dollar(d.server)} then ${fails(app.MOVED_SERVER)} end if;") }
     // First hold it, so that nobody renames, moves or drops it from here to the end.
@@ -78,18 +199,21 @@ pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
         lines.push("if not found then $moved end if;")
         lines.push("execute pg_catalog.format(${dollar("GRANT USAGE ON SCHEMA %s TO %I")}, ${dollar(name)}, who);")
     } else if d.op is .DropRoutine {
-        let what = if d.kind == "p" { "PROCEDURE" } else { "FUNCTION" }
+        let what = if kind == "p" { "PROCEDURE" } else { "FUNCTION" }
         lines.push("select case when prosecdef then 'DEFINER' else 'INVOKER' end into who from pg_catalog.pg_proc where oid = $it;")
         lines.push("if not found then $moved end if;")
         lines.push("execute pg_catalog.format(${dollar("ALTER $what %s SECURITY %s")}, ${dollar(name)}, who);")
+    } else if d.op is .CreateIndex && (kind == "r" || kind == "p") {
+        // What building it takes anyway, before its columns are looked at.
+        lines.push("execute ${dollar("LOCK TABLE $name IN SHARE MODE")};")
     } else if d.op is .RenameSchema | .RenameRoutine | .RefreshView | .CreateIndex | .DropIndex {
         // Those changes would outlive a rename, and a lock taken for a refresh would keep
         // readers out. The statement holds what it takes, as those on an index do; which one
         // that was is seen after.
-    } else if d.kind == "v" || d.kind == "m" || d.kind == "f" {
+    } else if kind == "v" || kind == "m" || kind == "f" {
         // LOCK TABLE takes no such thing, or the tables under it too. Giving it to its owner
         // does. Were it given to another in between, its row would not be the same any more.
-        let what = if d.kind == "v" { "VIEW" } else if d.kind == "m" { "MATERIALIZED VIEW" } else { "FOREIGN TABLE" }
+        let what = if kind == "v" { "VIEW" } else if kind == "m" { "MATERIALIZED VIEW" } else { "FOREIGN TABLE" }
         lines.push("select pg_catalog.pg_get_userbyid(relowner), ctid into who, at from pg_catalog.pg_class where oid = $it;")
         lines.push("if not found then $moved end if;")
         lines.push("execute pg_catalog.format(${dollar("ALTER $what %s OWNER TO %I")}, ${dollar(name)}, who);")
@@ -99,16 +223,27 @@ pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
         lines.push("execute ${dollar("LOCK TABLE $only$name IN ACCESS EXCLUSIVE MODE")};")
     }
     lines.push(means.clone())
-    if d.picks_column() {
+    let number = if d.picks_column() { d.attnum() } else { d.met_attnum.clone() }
+    if d.op.on_column() && !(d.op is .AddColumn) {
         let gone = fails("Nothing was done: column ${d.name} of $name was renamed, dropped or replaced since this was opened. Refresh and look again")
-        lines.push("if not exists (select from pg_catalog.pg_attribute where attrelid = $it and attnum = ${d.attnum()} and attname = ${dollar(d.name)}::pg_catalog.name and not attisdropped) then $gone end if;")
+        lines.push("if not exists (select from pg_catalog.pg_attribute where attrelid = $it and attnum = $number and attname = ${dollar(d.name)}::pg_catalog.name and not attisdropped) then $gone end if;")
     }
-    if d.takes_tree() {
-        let below = std.text.split(app.TREE_SQL.replace("$$1::oid", it), " select pg_catalog.count(*)")[0].clone()
-        let said = if d.tree is .Some(t) { t.oids.clone() } else { "unread" }
-        lines.push("if ($below select coalesce(pg_catalog.string_agg(t.oid::text, ',' order by t.oid), '') from t) is distinct from '$said' then ${fails(app.TREE_CHANGED)} end if;")
-    }
+    let columns = d.columns_line(it, name)
+    if !columns.is_empty() { lines.push(columns.clone()) }
+    // Of a typed name it was said that there is nothing below it, and of a view there never is.
+    let said = if d.tree is .Some(t) { t.oids.clone() } else if d.wants_tree() { "unread" } else { "" }
+    let same_tree = "if (${below(it)} select coalesce(pg_catalog.string_agg(t.oid::text, ',' order by t.oid), '') from t) is distinct from '$said' then ${fails(app.TREE_CHANGED)} end if;"
+    if d.takes_tree() { lines.push(same_tree.clone()) }
+    let spill = d.spill_line(it)
+    if !spill.is_empty() { lines.push(move spill) }
     lines.push("execute ${dollar(sql)};")
+    // What could not be locked beforehand is locked now, and changes no more.
+    if d.op.on_column() && kind == "f" { lines.push(move same_tree) }
+    if d.op is .CreateIndex && !columns.is_empty() { lines.push(move columns) }
+    if d.op is .Truncate && d.flag {
+        let agreed = if d.tree is .Some(t) { t.referring(d.whole_tree()).oids.clone() } else { "unread" }
+        lines.push("if (${refs_sql(it, d.whole_tree(), false)}) is distinct from '$agreed' then ${fails(app.REFS_CHANGED)} end if;")
+    }
     // Then see that it was the one: its schema may have been renamed even so.
     if d.op is .RenameSchema | .RenameTable | .RenameRoutine {
         // Only one object can have the new name in that schema: it must be ours.
@@ -118,7 +253,7 @@ pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
     } else if d.op is .DropTable | .DropSchema | .DropRoutine | .DropIndex {
         // An oid without an object is written as the number it is.
         let type_: str = if d.op is .DropTable | .DropIndex { "regclass" } else if d.op is .DropSchema { "regnamespace" } else { "regprocedure" }
-        lines.push("if $it::pg_catalog.$type_::text <> '${d.oid}' then $moved end if;")
+        lines.push("if $it::pg_catalog.$type_::text <> '$target' then $moved end if;")
     } else { lines.push(move means) }
     let body = std.text.join(lines, "\n  ")
     "DO ${dollar("\ndeclare who text; at pg_catalog.tid;\nbegin\n  $body\nend\n")}"

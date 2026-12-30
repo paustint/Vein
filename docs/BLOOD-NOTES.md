@@ -135,3 +135,7 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - A press that a parent's `on_input` answers with `.Send` does not reach a child's `on_click`. Let it `.Pass` over the child's place (see `tab_input`).
 - The ink of a text field whose style has no `color` comes from the toolkit's theme: a light window needs `theme: .Light` in its `WindowSpec` too. `ui` cannot tell what the system's appearance is.
 - Tuples of literals in a `for` list are untyped; a small function per element is simpler.
+- Postgres: `EXECUTE` in PL/pgSQL runs several statements from one string, though the protocol takes one. With `standard_conforming_strings` off a backslash escapes in `'...'` too.
+- Postgres: `'...'` after a line break continues the string before it, by the rules of the first: `E'a'` and then `'\''` on the next line are one.
+- Postgres: `format_type`, `pg_get_expr` and `regclass` leave out the schema when it is in the search path. Set it empty in the transaction to get names that mean the same anywhere.
+- Postgres: `ALTER INDEX x RENAME` also renames a table called x.

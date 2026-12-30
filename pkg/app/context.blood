@@ -26,8 +26,9 @@ pub enum Target {
     Tab { tab: u64 }
     File { name: str }
     Folder { name: str }
-    /// A line of the structure view: what it says, and the table it names.
-    Part { name: str, text: str, open: Option<model.Relation>, is: app.PartIs = .Other }
+    /// A line of the structure view: of which tab and which reading of it, what it says,
+    /// and the table it names.
+    Part { tab: u64, read: u64, name: str, text: str, open: Option<model.Relation>, is: app.PartIs = .Other }
 }
 
 /// What of a table a line of its structure is, so that it can be changed.
@@ -487,7 +488,8 @@ pub fn context_entries(s: app.App, i: u64) -> Vec<app.Entry> {
             entry_of("rename", .Pencil, "Rename…", .RenameScratch { file: name.clone() })
             danger(entry_of("delete", .Trash2, "Delete…", .DeleteScratch { file: name.clone() }))
         ]
-        .Part { name, text, open, is } => {
+        .Part { tab, read, name, text, open, is } => {
+            let .Some(at) = w.part_tab(tab, read) else { return [] }
             let list: Vec<app.Entry> = []
             if open is .Some(rel) {
                 list.push(app.Entry { off: !(w.conn is .Connected), ..entry_of("open", .Table2, "Open ${rel.name}", .OpenRelation { rel: rel.clone() }) })
@@ -496,7 +498,7 @@ pub fn context_entries(s: app.App, i: u64) -> Vec<app.Entry> {
             list.push(entry_of("copy", .Copy, "Copy", .CopyText { text: text.clone() }))
             if !name.is_empty() && name != text { list.push(entry_of("copy_name", .Copy, "Copy name", .CopyText { text: name.clone() })) }
             list.push(entry_of("copy_all", .Copy, "Copy the whole structure", .CopyStructure))
-            part_changes(w, is, mut list)
+            part_changes(w, at, is, mut list)
             move list
         }
         .Folder { name } => [
@@ -788,11 +790,11 @@ pub fn context_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
 }
 
 /// What can be done to a column or an index where it is listed (DDL-04).
-priv fn part_changes(w: app.Win, is: app.PartIs, mut out: Vec<app.Entry>) {
-    if w.active >= w.tabs.len() || is is .Other { return }
-    let t = w.tabs[w.active].table
+priv fn part_changes(w: app.Win, i: u64, is: app.PartIs, mut out: Vec<app.Entry>) {
+    if is is .Other { return }
+    let t = w.tabs[i].table
     if !w.may_alter(t, is is .Column { .. }) { return }
-    let tab = w.tabs[w.active].id
+    let tab = w.tabs[i].id
     let off = !w.live(t)
     line(mut out)
     match is {

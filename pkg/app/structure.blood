@@ -28,6 +28,7 @@ pub fn TableTab.forget_structure(mut t: app.TableTab) {
     t.parts = .None
     t.storage = .None
     t.backs = .None
+    t.structure_no += 1
     t.structure_lost()
 }
 
@@ -40,9 +41,19 @@ pub fn TableTab.structure_lost(mut t: app.TableTab) {
     t.parts_failed = false
 }
 
+/// The tab a menu on its structure was opened in, while it still shows the same structure.
+pub fn Win.part_tab(w: app.Win, tab: u64, read: u64) -> Option<u64> {
+    let .Some(i) = w.find_tab(tab) else { return .None }
+    let t = w.tabs[i].table
+    if i == w.active && w.tabs[i].kind is .Table && t.show_structure && t.structure_no == read { .Some(i) } else { .None }
+}
+
 /// Reads what a structure on screen lacks, and nothing for one that is not looked at.
 pub fn settle_structures(mut s: app.App) {
     for i in 0..s.windows.len() {
+        // What a menu was opened on is not what is there any more.
+        let stale = s.windows[i].context is .Some(c) && c.target is .Part { tab, read, .. } && s.windows[i].part_tab(tab, read).is_none()
+        if stale { s.windows[i].context = .None }
         if !(s.windows[i].conn is .Connected) || s.windows[i].meta_down { continue }
         // What points at a table is asked when a menu that lists it opens.
         let about: u64 = if s.windows[i].context is .Some(c) { match c.target { .Row { tab, .. } => tab, .Back { tab, .. } => tab, _ => 0 } } else { 0 }
@@ -201,7 +212,7 @@ priv fn part_title(mut v: ui.View<app.Act>, key: str, text: str, add: Option<(st
 }
 
 /// A line: a name, what it is, and the rest.
-priv fn part_row(mut v: ui.View<app.Act>, p: app.PartLine, lit: bool, change: bool, l: app.Look) {
+priv fn part_row(mut v: ui.View<app.Act>, p: app.PartLine, tab: u64, read: u64, lit: bool, change: bool, l: app.Look) {
     v.row(p.key, ui.Box { h: .Fixed(app.LINE_H), gap: 10.0, align: .Center, style: if lit { l.on } else { l.item }, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         if p.icon is .Some(which) { theme.icon(mut v, "icon", which, if p.keyed { l.c.warning } else { l.c.muted }, 13.0) } else { v.spacer("icon", .Fixed(13.0), .Fixed(13.0)) }
         v.text_box("name", p.name, .Fixed(220.0), .Hug, l.text)
@@ -215,7 +226,7 @@ priv fn part_row(mut v: ui.View<app.Act>, p: app.PartLine, lit: bool, change: bo
         if p.open is .Some(rel) { app.icon_button(mut v, "open", .Table2, "Open ${rel.name}", l.c.muted, l.reveal, .OpenRelation { rel: rel.clone() }, 21.0, 13.0) }
         if change {
             // The row's menu, for whoever does not look for one under the right button.
-            let target: app.Target = .Part { name: p.name.clone(), text: p.copy.clone(), open: p.open.clone(), is: p.is.clone() }
+            let target: app.Target = .Part { tab, read, name: p.name.clone(), text: p.copy.clone(), open: p.open.clone(), is: p.is.clone() }
             app.icon_button(mut v, "change", .Pencil, "Change ${p.name}", l.c.muted, l.reveal, .ContextClose, 21.0, 13.0)
             v.on_input_masked(ui.InputMask.of(.Down), { move e =>
                 if e.kind is .Down { button: .Left, .. } { .Send(.OpenContext { target: target.clone(), x: e.rect.x, y: e.rect.y + e.rect.h }) } else { .Pass }
@@ -227,6 +238,7 @@ priv fn part_row(mut v: ui.View<app.Act>, p: app.PartLine, lit: bool, change: bo
 
 pub fn structure(w: app.Win, t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     let tab: u64 = if w.active < w.tabs.len() { w.tabs[w.active].id } else { 0 }
+    let read = t.structure_no
     v.scroll("structure", ui.Box { h: .Fill }) { mut v =>
         let title = ""
         for p in app.structure_lines(t) {
@@ -250,9 +262,9 @@ pub fn structure(w: app.Win, t: app.TableTab, l: app.Look, mut v: ui.View<app.Ac
                 }
             } else {
                 let lit = w.context is .Some(c) && c.target is .Part { text: open, name: of, .. } && open == copy && of == name
-                part_row(mut v, p, lit, w.may_alter(t, p.is is .Column { .. }) && !(p.is is .Other), l)
+                part_row(mut v, p, tab, read, lit, w.may_alter(t, p.is is .Column { .. }) && !(p.is is .Other), l)
             }
-            if !copy.is_empty() { app.on_context(mut v, { => .Part { name: name.clone(), text: copy.clone(), open: rel.clone(), is: is.clone() } }) }
+            if !copy.is_empty() { app.on_context(mut v, { => .Part { tab, read, name: name.clone(), text: copy.clone(), open: rel.clone(), is: is.clone() } }) }
         }
         v.spacer("end", .Fill, .Fixed(16.0))
     }

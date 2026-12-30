@@ -450,6 +450,14 @@ priv fn put_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
     }
 }
 
+/// The type of a column, by name and number, as the catalog had it when it was read on the
+/// connection the rows are from.
+pub fn TableTab.type_id_of(t: app.TableTab, name: str, attnum: str) -> str {
+    if t.meta_in != t.loaded_in { return "" }
+    if t.meta is .Some(m) { for info in m.columns { if info.name == name && info.attnum == attnum { return info.type_id.clone() } } }
+    ""
+}
+
 /// The type of a column as the catalog writes it; empty before it is known.
 pub fn TableTab.type_name_of(t: app.TableTab, column: str) -> str {
     if t.meta is .Some(m) { for info in m.columns { if info.name == column { return info.type_name.clone() } } }
@@ -805,7 +813,7 @@ pub fn TableTab.json_columns(t: app.TableTab) -> Vec<str> {
 /// copied as text, dates and enums too. An extension's type has only its name to go by.
 pub fn holds_text(type_oid: u32, type_name: str) -> bool {
     // text, varchar, char(n), name, "char"
-    type_oid == 25 || type_oid == 1043 || type_oid == 1042 || type_oid == 19 || type_oid == 18 || type_name == "citext"
+    type_oid == 25 || type_oid == 1043 || type_oid == 1042 || type_oid == 19 || type_oid == 18 || type_name == "citext" || type_name.ends_with(".citext")
 }
 
 pub fn column_kind(type_oid: u32) -> sqltext.ColumnKind { sqltext.kind_of_oid(type_oid) }

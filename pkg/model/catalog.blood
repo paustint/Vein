@@ -72,9 +72,11 @@ pub const BLOCKERS_SQL: str = "select a.pid::text, a.usename::text, a.applicatio
 
 /// COLUMNS_SQL as it is sent. A default is written out by a function that waits for whoever
 /// holds the table, and everything else that is asked of the catalog's connection with it:
-/// it gives up soon, and says first who that is. The columns are the last result.
+/// it gives up soon, and says first who that is. Types and defaults come with their schemas,
+/// since they may be edited and run on a connection with another search path. The columns
+/// are the last result.
 pub fn columns_sql(oid: str) -> str {
-    let quick = "select pg_catalog.set_config('lock_timeout', '500', true)"
+    let quick = "select pg_catalog.set_config('search_path', '', true), pg_catalog.set_config('lock_timeout', '500', true)"
     "$quick; ${model.with_oid(HOLDER_SQL, oid)}; ${model.with_oid(COLUMNS_SQL, oid)}"
 }
 

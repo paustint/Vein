@@ -176,6 +176,7 @@ priv fn discard(mut t: app.TableTab) {
 }
 
 pub fn close_tab(mut w: app.Win, i: u64) {
+    app.close_row_menu(mut w, w.tabs[i].id)
     let _ = try w.tabs.remove(i)
     // The same tab stays in front when one before it goes.
     if (i < w.active || w.active >= w.tabs.len()) && w.active > 0 { w.active -= 1 }
@@ -814,6 +815,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 }
             }
             w.tabs[i].table.meta = .Some(meta)
+            w.tabs[i].table.structure_no += 1
             w.tabs[i].table.meta_in = w.session_no
             if w.tabs[i].table.columns_result is .None { w.tabs[i].table.refresh() }
             app.load_page(mut x, mut w, i)
@@ -913,8 +915,8 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 w.dialog = .Value { title: name.clone(), text: model.cell(results[1].rows[0], 0), sql: true }
             }
         }
-        .Ddl { op, schema, table, name, kind, oid } => {
-            let done = app.Ddl { op, schema: schema.clone(), table: table.clone(), name: name.clone(), kind: kind.clone(), oid: oid.clone() }
+        .Ddl { op, schema, table, name, kind, oid, below } => {
+            let done = app.Ddl { op, schema: schema.clone(), table: table.clone(), name: name.clone(), kind: kind.clone(), oid: oid.clone(), below: below.clone() }
             app.ddl_done(mut x, mut w, done, job, message, unknown, notices)
         }
         .CopyIn { tab, sent } => app.copy_done(mut x, mut w, tab, job, results, !unknown.is_empty(), sent)
@@ -1228,7 +1230,12 @@ pub fn template(kind: app.NewKind, schema: str) -> str {
     match kind {
         .Table => "create table ${app.full_name(schema, "new_table")} (\n    id bigint generated always as identity primary key,\n    name text not null,\n    created_at timestamptz not null default now()\n);\n"
         .View => "create view ${app.full_name(schema, "new_view")} as\nselect 1 as id;\n"
-        .MatView => "create materialized view ${app.full_name(schema, "new_matview")} as\nselect 1 as id\nwith data;\n\n-- REFRESH ... CONCURRENTLY needs a unique index:\n-- create unique index on ${app.full_name(schema, "new_matview")} (id);\n"
+        .MatView => {
+            let name = app.full_name(schema, "new_matview")
+            // A name may hold a line break, which would end the comment.
+            let hint = if name.contains("\n") || name.contains("\r") { "" } else { "\n-- REFRESH ... CONCURRENTLY needs a unique index:\n-- create unique index on $name (id);\n" }
+            "create materialized view $name as\nselect 1 as id\nwith data;\n$hint"
+        }
         .Function => "create function ${app.full_name(schema, "new_function")}(amount integer)\nreturns integer\nlanguage plpgsql\nas $$body$$\nbegin\n    return amount + 1;\nend;\n$$body$$;\n"
         .Procedure => "create procedure ${app.full_name(schema, "new_procedure")}(amount integer)\nlanguage plpgsql\nas $$body$$\nbegin\n    raise notice 'amount is %', amount;\nend;\n$$body$$;\n"
     }
@@ -2553,7 +2560,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             cmds.focus(app.dialog_id().child(if op is .RenameSchema | .RenameTable | .RenameRoutine { "value" } else { "actions" }))
         }
         .AlterPart { tab, op, id } => {
-            if app.alter_part(mut s.windows[i], tab, op, id) {
+            if app.alter_part(mut s.ctx, mut s.windows[i], tab, op, id) {
                 cmds.focus(app.dialog_id().child(if op is .AddColumn | .CreateIndex { "name" } else if op is .RenameColumn | .ColumnType | .ColumnDefault { "value" } else { "actions" }))
             }
         }
@@ -3571,9 +3578,12 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .DdlSchema { text } => edit_ddl(mut s.windows[i], { mut d => { d.schema = text.clone(); by_name(mut d) } })
         .DdlTable { text } => edit_ddl(mut s.windows[i], { mut d => { d.table = text.clone(); by_name(mut d) } })
-        .DdlName { text } => edit_ddl(mut s.windows[i], { mut d => { d.name = text.clone(); if !d.op.on_column() && !d.fixed { by_name(mut d) } } })
+        .DdlName { text } => edit_ddl(mut s.windows[i], { mut d => { d.name = text.clone(); if !d.op.on_column() && !d.fixed && !(d.op is .CreateIndex) { by_name(mut d) } } })
         .DdlValue { text } => edit_ddl(mut s.windows[i], { mut d => d.value = text.clone() })
-        .DdlFlag => edit_ddl(mut s.windows[i], { mut d => d.flag = !d.flag })
+        .DdlFlag => {
+            edit_ddl(mut s.windows[i], { mut d => d.flag = !d.flag })
+            app.ask_tree_again(mut s.ctx, mut s.windows[i])
+        }
         .DdlTree => edit_ddl(mut s.windows[i], { mut d => d.all = !d.all })
         .DdlRun => app.run_ddl(mut s.ctx, mut s.windows[i])
         .ToggleObjects { schema, kind } => toggle_objects(mut s.ctx, mut s.windows[i], schema, kind)
@@ -3884,6 +3894,12 @@ priv fn by_name(mut d: app.Ddl) {
     d.kind = ""
     d.unknown = false
     d.home_of = ""
+    d.columns = []
+    d.session = 0
+    d.server = ""
+    d.met = ""
+    d.met_kind = ""
+    d.met_attnum = ""
     d.tree = .None
     d.tree_job = 0
 }
