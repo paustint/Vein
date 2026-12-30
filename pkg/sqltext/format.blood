@@ -102,8 +102,9 @@ priv fn kind_of(kinds: Vec<ColumnKind>, i: u64) -> ColumnKind {
 
 /// Array of objects, one per line. Missing kinds mean `Text`. Repeated column names get
 /// `_2`, `_3` so no value is lost. A value that is not valid for its kind (`NaN`, say)
-/// is written as a string.
-pub fn copy_json(columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>) -> str {
+/// is written as a string. With `exact`, a value of a JSON column is always a string that
+/// holds it, so that `null` is never anything but SQL NULL.
+pub fn copy_json(columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>, exact: bool = false) -> str {
     if rows.is_empty() { return "[]" }
     let keys = unique_keys(columns)
     let out = std.bytes.Bytes.new()
@@ -116,7 +117,8 @@ pub fn copy_json(columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option
             push_json_string(mut out, keys[i])
             out.push_str(": ")
             if i < rows[r].len() {
-                push_json_value(mut out, rows[r][i], kind_of(kinds, i))
+                let kind = kind_of(kinds, i)
+                push_json_value(mut out, rows[r][i], if exact && kind is .Json { ColumnKind.Text } else { kind })
             } else {
                 out.push_str("null")
             }
@@ -248,18 +250,20 @@ priv fn quoted_names(columns: Vec<str>) -> Vec<str> fails { NulByte } {
     out
 }
 
-/// One multi-row INSERT; empty for no rows.
-pub fn copy_insert(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>) -> str fails { NulByte, CopyError } {
+/// One multi-row INSERT; empty for no rows. `overriding` lets it give values to a
+/// GENERATED ALWAYS identity. A cell marked in `defaults` is left to the column's default.
+pub fn copy_insert(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>, overriding: bool = false, defaults: Vec<Vec<bool>> = []) -> str fails { NulByte, CopyError } {
     check_shape(columns, rows)?
     if rows.is_empty() { return "" }
     let target = quote_qualified(table.schema, table.name)?
     let names = std.text.join(quoted_names(columns)?, ", ")
-    let out = "INSERT INTO $target ($names) VALUES"
+    let out = "INSERT INTO $target ($names)${if overriding { " OVERRIDING SYSTEM VALUE" } else { "" }} VALUES"
     for r in 0..rows.len() {
         out.push(if r == 0 { "\n  (" } else { ",\n  (" })
         for i in 0..columns.len() {
             if i > 0 { out.push(", ") }
-            out.push(sql_value(rows[r][i], kind_of(kinds, i))?)
+            if r < defaults.len() && i < defaults[r].len() && defaults[r][i] { out.push("DEFAULT") }
+            else { out.push(sql_value(rows[r][i], kind_of(kinds, i))?) }
         }
         out.push(")")
     }
@@ -270,21 +274,16 @@ pub fn copy_insert(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, r
 /// One UPDATE per row: non-key columns are set, key columns form the WHERE.
 /// `stored` are the same cells as the server has them, where `rows` holds edits:
 /// they name the row, and a key that was edited is set. `tables` are the oids of the
-/// tables holding the rows, for one whose children may repeat its keys.
-pub fn copy_update(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>, keys: Vec<str>, stored: Vec<Vec<Option<str>>> = [], tables: Vec<str> = []) -> str fails { NulByte, CopyError } {
+/// tables holding the rows, for one whose children may repeat its keys. Only columns in
+/// `chosen` are set, when it is given; the others are there to name the row.
+pub fn copy_update(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>, keys: Vec<str>, stored: Vec<Vec<Option<str>>> = [], tables: Vec<str> = [], chosen: Vec<str> = []) -> str fails { NulByte, CopyError } {
     check_shape(columns, rows)?
     if keys.is_empty() { fail CopyError.NoKeyColumns }
     for k in keys {
         if !columns.contains(k) { fail CopyError.UnknownKeyColumn { name: k.clone() } }
     }
     let is_key: Vec<bool> = []
-    let settable = false
-    for c in columns {
-        let key = keys.contains(c)
-        if !key { settable = true }
-        is_key.push(key)
-    }
-    if !settable { fail CopyError.NothingToSet }
+    for c in columns { is_key.push(keys.contains(c)) }
     let target = quote_qualified(table.schema, table.name)?
     let names = quoted_names(columns)?
     let lines: Vec<str> = []
@@ -295,16 +294,19 @@ pub fn copy_update(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, r
             let kind = kind_of(kinds, i)
             let moved = r < stored.len() && stored[r][i] != rows[r][i]
             if is_key[i] { wheres.push(predicate(names[i], if moved { stored[r][i] } else { rows[r][i] }, kind)?) }
-            if !is_key[i] || moved {
+            if (!is_key[i] || moved) && (chosen.is_empty() || chosen.contains(columns[i])) {
                 let value = sql_value(rows[r][i], kind)?
                 sets.push("${names[i]} = $value")
             }
         }
         if r < tables.len() && !tables[r].is_empty() { wheres.push("tableoid = ${tables[r]}") }
+        // Only a key was asked for, and it is what it was.
+        if sets.is_empty() { continue }
         let set_list = std.text.join(sets, ", ")
         let condition = std.text.join(wheres, " AND ")
         lines.push("UPDATE $target SET $set_list WHERE $condition;")
     }
+    if lines.is_empty() { fail CopyError.NothingToSet }
     std.text.join(lines, "\n")
 }
 

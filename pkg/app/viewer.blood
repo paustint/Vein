@@ -375,8 +375,9 @@ priv fn viewer_input(e: ui.InputEvent, scroll: app.DialogScroll, width: u64, acr
             .PageDown => y += page.to_f32()
             .Left => x -= 1.0
             .Right => x += 1.0
-            .Home => x = 0.0
-            .End => x = right
+            // Along the lines where they go on past the edge, else through the text.
+            .Home => if right > 0.0 && !e.mods.cmd { x = 0.0 } else { y = 0.0 }
+            .End => if right > 0.0 && !e.mods.cmd { x = right } else { y = bottom }
             .Char { ch: 'c' } if e.mods.cmd => return .Send(.CopyDialog)
             _ => return .Pass
         }

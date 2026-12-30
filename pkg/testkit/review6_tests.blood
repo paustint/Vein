@@ -422,7 +422,8 @@ test "[DATA-04] U18 excluding NULL and a value together is refused, not half don
         u_click(mut t, 2, 1)
         t.key(.Down, ui.Mods { shift: true })
         t.chord('k')
-        assert r5_table(t).base.len() == 1
+        // The row without a value is neither of them, so it stays.
+        assert r5_table(t).base.len() == 2 && t.shows("red")
         r4_drop("dbx_r5_u18")
     }
 }

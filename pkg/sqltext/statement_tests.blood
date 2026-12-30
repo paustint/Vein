@@ -28,6 +28,7 @@ fn hazard_names(sql: str) -> str {
             .Drop => "drop",
             .Truncate => "truncate",
             .AlterDrop => "alter-drop",
+            .MergeDelete => "merge-delete",
         })
     }
     std.text.join(out, ",")
@@ -158,5 +159,32 @@ test "[SAFE-02] what may save something is told from a plain read" {
     }
     for sql in ["insert into t values (1)", "with x as (delete from t returning *) select * from x", "create table t(id int)", "drop table t", "select f()", "select s.count(*) from t", "select \"count\"(1)", "select * into u from t", "select nextval('s')", "explain analyze insert into t values (1)", "do $$$$ begin end $$$$", "call p()", "execute q", "copy t from '/x'", "vacuum t", "refresh materialized view v"] {
         assert tx_controls(sql)[0].may_write
+    }
+}
+
+test "[SQL-05] only BEGIN ATOMIC opens a routine's body" {
+    for head in ["create function begin() returns int language sql as 'select 1'", "create function s.begin(n int) returns int language sql as 'select 1'", "create procedure p(begin int) language sql as 'select 1'", "create function f() returns begin language sql as 'select 1'", "create or replace function atomic() returns int language sql return 1"] {
+        assert parts("$head; select 2;") == "[$head;][select 2;]"
+        assert at_cursor("$head; select 2;", 3) == "$head;"
+        assert at_cursor("$head; select 2;", head.len() + 5) == "select 2;"
+    }
+    let body = "create procedure p() begin atomic insert into t select case when a then case b when 1 then 2 end else 3 end; delete from t; end"
+    assert parts("$body; select 2") == "[$body;][select 2]"
+}
+
+test "[SAFE-03] a MERGE that deletes is a hazard, and one that does not is not" {
+    assert hazard_names("merge into t using s on t.id = s.id when matched and s.gone then delete when not matched then insert values (1)") == "merge-delete"
+    assert hazard_names("with x as (select 1) merge into t using x on true when not matched by source then /* all */ delete") == "merge-delete"
+    assert hazard_names("merge into t using s on t.id = s.id when matched then update set gone = s.delete") == ""
+}
+
+test "[SAFE-01] what would let a read-only session write is known" {
+    for sql in ["begin read write", "start transaction isolation level serializable, read write", "set transaction read write", "set default_transaction_read_only = off", "set session default_transaction_read_only to false", "set local transaction_read_only = 0", "select set_config('transaction_read_only', 'off', true)", "set session characteristics as transaction read write"] {
+        if !lifts_read_only(sql) { let _ = dbg(sql.clone()) }
+        assert lifts_read_only(sql)
+    }
+    for sql in ["begin", "begin read only", "set default_transaction_read_only = on", "set search_path = write", "show transaction_read_only", "select 'read write'"] {
+        if lifts_read_only(sql) { let _ = dbg(sql.clone()) }
+        assert !lifts_read_only(sql)
     }
 }

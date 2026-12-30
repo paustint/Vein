@@ -163,6 +163,25 @@ pub fn profile_from_url(url: str) -> Option<(model.Profile, str)> {
     .Some((profile, password))
 }
 
+/// Why the URL cannot be used, or empty. It never quotes the URL, which may hold a password.
+pub fn url_refusal(url: str) -> str {
+    try {
+        let _ = sqltext.parse_postgres_url(url.trim().clone())?
+        ""
+    } catch {
+        sqltext.UrlError { fault } => if fault is .TlsConflict { "Not used: the URL gives SSL settings that contradict each other (sslmode, ssl, sslrootcert). Take one of them out" } else { "Not a postgres:// URL" }
+    }
+}
+
+/// Whether the URL says itself how the connection is to be protected.
+pub fn url_names_sslmode(url: str) -> bool {
+    let parsed: Option<sqltext.ConnParams> = try sqltext.parse_postgres_url(url.trim().clone())
+    match parsed { .Some(c) => c.params.any({ k => k.key == "sslmode" }), .None => false }
+}
+
+/// All there is to know of a saved connection, to tell whether it was changed since.
+pub fn Profile.mark(p: model.Profile) -> str { std.json.encode(p.duplicate()) }
+
 /// The names of the URL's settings that are not used.
 pub fn ignored_url_params(url: str) -> Vec<str> {
     let parsed: Option<sqltext.ConnParams> = try sqltext.parse_postgres_url(url.trim().clone())

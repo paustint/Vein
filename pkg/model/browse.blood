@@ -4,7 +4,12 @@ namespace model
 pub const PAGE_SIZE: u64 = 300
 
 @derive(Copy, Eq, Show)
-pub enum FilterOp { Eq, Ne, Lt, Le, Gt, Ge, Contains, StartsWith, IsNull, NotNull, In, NotIn }
+pub enum FilterOp {
+    Eq, Ne, Lt, Le, Gt, Ge, Contains, StartsWith, IsNull, NotNull, In, NotIn
+    /// What excluding a cell's value means: rows holding NULL stay, as `!=` and `not in`
+    /// would not have it.
+    Distinct, NoneOf
+}
 
 pub fn FilterOp.label(op: model.FilterOp) -> str {
     match op {
@@ -20,6 +25,8 @@ pub fn FilterOp.label(op: model.FilterOp) -> str {
         .NotNull => "is not null"
         .In => "in"
         .NotIn => "not in"
+        .Distinct => "is distinct from"
+        .NoneOf => "is NULL or not in"
     }
 }
 
@@ -29,7 +36,7 @@ pub fn FilterOp.takes_value(op: model.FilterOp) -> bool { !(op is .IsNull | .Not
 pub struct Filter {
     pub column: str
     pub op: model.FilterOp
-    /// Ignored for IsNull and NotNull; comma separated for In and NotIn.
+    /// Ignored for IsNull and NotNull; comma separated for In, NotIn and NoneOf.
     pub value: str = ""
 }
 
@@ -53,6 +60,19 @@ pub struct Query {
 pub struct Sql {
     pub text: str
     pub params: Vec<Option<str>> = []
+}
+
+pub fn copy_filter(f: model.Filter) -> model.Filter { model.Filter { column: f.column.clone(), op: f.op, value: f.value.clone() } }
+
+pub fn copy_query(q: model.Query) -> model.Query {
+    model.Query {
+        filters: [model.copy_filter(f) for f in q.filters]
+        raw_where: q.raw_where.clone()
+        sort: [model.Sort { column: s.column.clone(), descending: s.descending } for s in q.sort]
+        page_size: q.page_size
+        page: q.page
+        after: [k.clone() for k in q.after]
+    }
 }
 
 priv fn ident(name: str) -> str { sqltext.quote_ident(name) ?? "\"\"" }
@@ -82,7 +102,7 @@ priv fn conditions(q: model.Query, mut params: Vec<Option<str>>) -> Vec<str> {
                 let pattern = model.like_contains(f.value)
                 params.push(.Some(pattern[1..pattern.len()].clone()))
             }
-            .In | .NotIn => {
+            .In | .NotIn | .NoneOf => {
                 let places: Vec<str> = []
                 for part in f.value.split(",") {
                     let m = params.len() + 1
@@ -90,8 +110,8 @@ priv fn conditions(q: model.Query, mut params: Vec<Option<str>>) -> Vec<str> {
                     params.push(.Some(part.trim().clone()))
                 }
                 let list = std.text.join(places, ", ")
-                let not = if f.op is .NotIn { "not " } else { "" }
-                out.push("$col ${not}in ($list)")
+                let not = if f.op is .In { "" } else { "not " }
+                out.push(if f.op is .NoneOf { "($col is null or $col not in ($list))" } else { "$col ${not}in ($list)" })
             }
             _ => {
                 let op = if f.op is .Ne { "<>" } else { f.op.label() }

@@ -12,6 +12,7 @@ fn url_fault(url: str) -> str {
             .BadPort => "port",
             .BadParameter => "parameter",
             .MultipleHosts => "hosts",
+            .TlsConflict => "tls",
         },
     }
 }
@@ -54,6 +55,14 @@ test "[CONN-02] parses partial, IPv6, socket and overriding forms" {
     assert password_of(at) == "a@b" && at.host == "h"
     let no_db = parse_postgres_url("postgres://h?application_name=x")?
     assert no_db.host == "h" && no_db.dbname == "" && params_text(no_db) == "application_name=x"
+}
+
+test "[CONN-04] ssl=true never weakens the mode a URL names, and settings that disagree are refused" {
+    for url in ["postgres://h/d?sslmode=verify-full&ssl=true", "postgres://h/d?ssl=true&sslmode=verify-full", "postgres://h/d?sslmode=verify-full&ssl=true&sslmode=verify-full"] {
+        assert params_text(parse_postgres_url(url)?) == "sslmode=verify-full"
+    }
+    assert params_text(parse_postgres_url("postgres://h/d?ssl=true&sslmode=verify-ca&sslrootcert=/a&sslrootcert=/a")?) == "sslmode=verify-ca&sslrootcert=/a"
+    for query in ["ssl=true&sslmode=disable", "sslmode=prefer&ssl=true", "sslmode=&ssl=true", "sslmode=verify-full&sslmode=require", "sslrootcert=/a&sslrootcert=/b"] { assert url_fault("postgres://h/d?$query") == "tls" }
 }
 
 test "[CONN-02] rejects bad URLs" {

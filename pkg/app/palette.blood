@@ -91,6 +91,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "WHERE history…", "", .HistoryDialog)
         item(mut out, "Add a column filter…", "", .FocusFilter)
         item(mut out, "Change filter operator", "", .CycleFilterOp)
+        if w.tabs[w.active].table.failed.is_some() { item(mut out, "Try the failed read again", "", .RetryPage) }
         item(mut out, "Sort by this column", "", .SortCurrent { additive: false })
         item(mut out, "Add this column to the sort", "", .SortCurrent { additive: true })
         item(mut out, "Clear sort", "", .ClearSort)

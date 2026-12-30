@@ -57,10 +57,18 @@ pub fn open(config_dir: str, scratch_dir: str) -> host.Host needs { std.sys.Fs, 
     let _: Option<std.sys.Output> = try std.sys.Process.run(chmod)
     // Answers that a run which quit before them never collected.
     let find = std.sys.command("/usr/bin/find")
-    find.args = [config_dir.clone(), "-maxdepth", "1", "-type", "f", "(", "-name", "tool-*", "-o", "-name", "find-*", ")", "-mtime", "+2", "-delete"]
+    find.args = [config_dir.clone(), "-maxdepth", "1", "-type", "f", "(", "-name", "tool-*", "-o", "-name", "ssh-*", "-o", "-name", "find-*", ")", "-mtime", "+2", "-delete"]
     find.timeout_ns = 10000000000
     let _: Option<std.sys.Output> = try std.sys.Process.run(find)
+    let fresh = !exists(scratch_dir)
     make_dirs(scratch_dir)
+    // One that is there already is as open as the user left it.
+    if fresh {
+        let close = std.sys.command("/bin/chmod")
+        close.args = ["go-rwx", scratch_dir.clone()]
+        close.timeout_ns = 10000000000
+        let _: Option<std.sys.Output> = try std.sys.Process.run(close)
+    }
     let tool_dirs: Vec<str> = ["/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin", "/opt/homebrew/bin", "/usr/local/bin", "/Applications/Postgres.app/Contents/Versions/latest/bin"]
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     host.Host { driver: runtime.new_driver("$config_dir/log.jsonl"), config_dir: config_dir.clone(), scratch_dir: scratch_dir.clone(), tool_dirs: move tool_dirs, home: move home }
@@ -314,7 +322,7 @@ priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str,
     // A scratch file's folder may have been removed meanwhile.
     let folder = app.folder_of(name)
     if !app.is_path(name) && !folder.is_empty() { make_dirs("${h.scratch_dir}/${folder[0..folder.len() - 1]}") }
-    if write(follow(path), text) {
+    if write(follow(path), text, host.PRIVATE) {
         out.push(app.Msg { win, act: .ScratchSaved { tab } })
     } else {
         out.push(app.Msg { win, act: .ScratchConflict { tab, reason: "Could not save $name", lost: true } })
@@ -509,10 +517,10 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
         .StopTool { run } => {
             for j in h.jobs { if j.run == run { let _ = write("${j.prefix}.stop", "") } }
         }
-        .ReadImport { win, tab, path } => {
+        .ReadImport { win, tab, path, run } => {
             match read(expand(h, path)) {
-                .Some(text) => out.push(app.Msg { win, act: .ImportLoaded { tab, text: text.clone() } })
-                .None => out.push(app.Msg { win, act: .ImportFailed { reason: "Could not read $path as UTF-8 text" } })
+                .Some(text) => out.push(app.Msg { win, act: .ImportLoaded { tab, run, text: text.clone() } })
+                .None => out.push(app.Msg { win, act: .ImportFailed { run, reason: "Could not read $path as UTF-8 text" } })
             }
         }
         .WriteExport { win, tab, path, text, replace, note } => {
@@ -574,7 +582,7 @@ priv fn expand_export(h: host.Host, move command: dbcore.Command) -> dbcore.Comm
         .Run { key, job, origin, statement } => {
             let s = move statement
             if s.export is .Some(to) {
-                let next = dbcore.ExportTo { path: follow(expand(h, to.path)), format: to.format, replace: to.replace, schema: to.schema.clone(), table: to.table.clone(), skip: [c.clone() for c in to.skip] }
+                let next = dbcore.ExportTo { path: follow(expand(h, to.path)), format: to.format, replace: to.replace, schema: to.schema.clone(), table: to.table.clone(), skip: [c.clone() for c in to.skip], always: [c.clone() for c in to.always] }
                 s.export = .Some(move next)
             }
             .Run { key, job, origin, statement: move s }
@@ -651,7 +659,7 @@ wait $p
 priv fn start_script(prefix: str, script: str, words: Vec<str>, move env: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process } {
     let _ = try std.sys.Fs.remove("$prefix.status")
     let cmd = std.sys.command("/bin/sh")
-    let wrapped = "(${host.RUN}\n$script >\"$$0.out\" 2>&1; echo $$? >\"$$0.tmp\"; mv \"$$0.tmp\" \"$$0.status\") </dev/null >/dev/null 2>&1 &"
+    let wrapped = "(umask 077\n${host.RUN}\n$script >\"$$0.out\" 2>&1; echo $$? >\"$$0.tmp\"; mv \"$$0.tmp\" \"$$0.status\") </dev/null >/dev/null 2>&1 &"
     let all: Vec<str> = ["-c", move wrapped, prefix.clone()]
     for w in words { all.push(w.clone()) }
     cmd.args = move all
@@ -783,6 +791,9 @@ pub fn Host.busy(h: host.Host) -> bool {
     !h.jobs.is_empty() || !h.finds.is_empty() || h.tunnels.any({ t => !t.ready })
 }
 
+/// True while a tunnel is up: it can end at any time, which only `tick` finds out.
+pub fn Host.tunnelled(h: host.Host) -> bool { !h.tunnels.is_empty() }
+
 priv fn open_tunnel(mut h: host.Host, win: u64, id: u64, dest: str, target: str, port: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let refusal = host.tunnel_refusal(dest, target)
     if !refusal.is_empty() { return move refusal }
@@ -802,7 +813,7 @@ pub fn pick_port(tries: u64) -> u64 needs { std.sys.Clock } {
 
 priv fn spawn_tunnel(h: host.Host, prefix: str, dest: str, target: str, port: u64, local: u64) -> bool needs { std.sys.Env, std.sys.Process } {
     let cmd = std.sys.command("/bin/sh")
-    let wrapped = "(${host.TUNNEL_SCRIPT}) </dev/null >/dev/null 2>&1 &"
+    let wrapped = "(umask 077; ${host.TUNNEL_SCRIPT}) </dev/null >/dev/null 2>&1 &"
     let words: Vec<str> = ["-c", move wrapped, prefix.clone(), "${std.sys.Process.pid()}"]
     if h.ssh.is_empty() { words.push("ssh") }
     for w in h.ssh { words.push(w.clone()) }
@@ -820,8 +831,11 @@ priv fn close_tunnel(mut h: host.Host, id: u64) needs { std.sys.Fs } {
     let i: u64 = 0
     while i < h.tunnels.len() {
         if h.tunnels[i].id == id {
-            let _ = write("${h.tunnels[i].prefix}.stop", "")
-            let _ = try std.sys.Fs.remove("${h.tunnels[i].prefix}.status")
+            let prefix = h.tunnels[i].prefix.clone()
+            // One that has ended reads no more notes, and takes nothing away itself.
+            if exists("$prefix.status") {
+                for end in ["status", "out", "stop"] { let _ = try std.sys.Fs.remove("$prefix.$end") }
+            } else { let _ = write_private("$prefix.stop", "") }
             let _ = try h.tunnels.remove(i)
         } else {
             i += 1
@@ -834,11 +848,14 @@ priv fn watch_tunnels(mut h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.F
     while i < h.tunnels.len() {
         let id = h.tunnels[i].id
         let win = h.tunnels[i].win
+        let prefix = h.tunnels[i].prefix.clone()
         if h.tunnels[i].ready {
-            i += 1
+            if exists("$prefix.status") {
+                out.push(app.Msg { win, act: .TunnelLost { tunnel: id, message: host.tunnel_failure(read("$prefix.out") ?? "") } })
+                close_tunnel(mut h, id)
+            } else { i += 1 }
             continue
         }
-        let prefix = h.tunnels[i].prefix.clone()
         let said = read("$prefix.out") ?? ""
         let gone = exists("$prefix.status")
         let late = (std.perf.now_ns() - h.tunnels[i].since_ns) / 1000000 > host.TUNNEL_WAIT_MS
@@ -866,7 +883,6 @@ priv fn watch_tunnels(mut h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.F
         } else if gone || late {
             let message = if gone { host.tunnel_failure(said) } else { "ssh did not connect in time" }
             out.push(app.Msg { win, act: .TunnelFailed { tunnel: id, message: move message } })
-            let _ = try std.sys.Fs.remove("$prefix.out")
             close_tunnel(mut h, id)
         } else {
             i += 1

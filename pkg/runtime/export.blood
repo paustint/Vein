@@ -51,6 +51,13 @@ priv fn kept(columns: Vec<dbcore.Column>, skip: Vec<str>) -> Vec<u64> {
     out
 }
 
+/// A name that cannot end the comment it is written in.
+priv fn one_line(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0..name.len() { out.push_byte(if name.byte(i) < 32 { ' ' } else { name.byte(i) }) }
+    out.to_str() ?? "?"
+}
+
 priv fn format_rows(to: dbcore.ExportTo, mut w: Writer, set: dbcore.ResultSet) -> str {
     let out = ""
     let cols: Vec<u64> = if to.format is .Sql { kept(set.columns, to.skip) } else { [c for c in 0..set.columns.len()] }
@@ -63,10 +70,10 @@ priv fn format_rows(to: dbcore.ExportTo, mut w: Writer, set: dbcore.ResultSet) -
             let text = sqltext.copy_csv(names, rows, !w.begun)
             out.push(text)
         }
-        .Json => {
+        .Json | .ExactJson => {
             if !rows.is_empty() {
                 // `[\n` and `\n]` frame each batch; the file has one pair.
-                let batch = sqltext.copy_json(names, kinds, rows)
+                let batch = sqltext.copy_json(names, kinds, rows, to.format is .ExactJson)
                 out.push(if w.rows == 0 { "[\n" } else { ",\n" })
                 let inner = batch[2..batch.len() - 2].clone()
                 out.push(inner)
@@ -75,7 +82,9 @@ priv fn format_rows(to: dbcore.ExportTo, mut w: Writer, set: dbcore.ResultSet) -
         .Sql => {
             if !rows.is_empty() {
                 let table = sqltext.TableRef { schema: to.schema.clone(), name: to.table.clone() }
-                let text = sqltext.copy_insert(table, names, kinds, rows) catch { _ => "" }
+                let over = to.always.any({ name => names.contains(name) })
+                let text = sqltext.copy_insert(table, names, kinds, rows, over) catch { _ => "" }
+                if over && w.rows == 0 { out.push("-- ${std.text.join([one_line(name) for name in to.always], ", ")}: the values below do not move the sequence of a GENERATED ALWAYS identity. Set it after them.\n") }
                 if text.is_empty() { w.failed = "Could not write these rows as INSERT statements" }
                 out.push(text)
                 out.push("\n")
@@ -122,7 +131,7 @@ priv fn finish_writer(to: dbcore.ExportTo, mut w: Writer, mut results: Vec<dbcor
     let failed = dbcore.first_error(results).is_some()
     if !failed && w.failed.is_empty() {
         let tail = match to.format {
-            .Json => if w.rows == 0 { "[]\n" } else { "\n]\n" }
+            .Json | .ExactJson => if w.rows == 0 { "[]\n" } else { "\n]\n" }
             _ => ""
         }
         let closed = try append(w.tmp, tail)

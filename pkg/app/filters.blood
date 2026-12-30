@@ -127,12 +127,12 @@ pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
     }
     let filter = if listable && values.len() > 1 {
         let list = std.text.join(values, ",")
-        let op: model.FilterOp = if exclude { .NotIn } else { .In }
+        let op: model.FilterOp = if exclude { .NoneOf } else { .In }
         model.Filter { column, op, value: move list }
     } else {
         match cell.2 {
             .Some(v) => {
-                let op: model.FilterOp = if exclude { .Ne } else { .Eq }
+                let op: model.FilterOp = if exclude { .Distinct } else { .Eq }
                 model.Filter { column, op, value: v.clone() }
             }
             .None => {
@@ -155,10 +155,18 @@ pub fn clear_filters(mut x: app.Ctx, mut w: app.Win, i: u64) {
 }
 
 /// Runs what is in the WHERE box and remembers it (DATA-05).
+///
+/// One taken from the history as it is runs read-only the first time, as a restored one
+/// does: it may call something that writes, and was picked from a list rather than typed.
 pub fn apply_where(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let text = w.tabs[i].table.where_draft.clone()
+    let past = false
+    if w.tabs[i].table.history_at is .Some(n) {
+        let history = x.prefs.history(w.profile.account(), w.tabs[i].title)
+        past = n < history.len() && history[n] == text
+    }
     w.tabs[i].table.query.raw_where = text.clone()
-    w.tabs[i].table.restored_where = ""
+    w.tabs[i].table.restored_where = if past { text.clone() } else { "" }
     w.tabs[i].table.history_at = .None
     if !text.trim().is_empty() && !model.secretive(text) {
         x.prefs.remember_where(w.profile.account(), w.tabs[i].title, text)
@@ -183,6 +191,7 @@ pub fn use_history(mut x: app.Ctx, mut w: app.Win, i: u64, index: u64) {
     let history = x.prefs.history(w.profile.account(), w.tabs[i].title)
     if index >= history.len() { return }
     w.tabs[i].table.where_draft = history[index].clone()
+    w.tabs[i].table.history_at = .Some(index)
     app.apply_where(mut x, mut w, i)
 }
 

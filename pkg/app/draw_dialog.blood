@@ -9,7 +9,7 @@ pub fn dialog_width(d: app.Dialog) -> f32 {
         .Confirm { .. } => 620.0
         .DiscardTab { .. } | .Leave { .. } | .GiveUp | .DeleteFile { .. } | .ForgetConnection { .. } | .FileName { .. } | .FolderName { .. } | .CopyAs { .. } => 460.0
         .Columns { .. } => 280.0
-        .Export { .. } => 540.0
+        .Export { .. } => 660.0
         _ => 720.0
     }
 }
@@ -77,9 +77,11 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         .Import { path, error, .. } => app.import_dialog(w, path, error, l, mut v)
         .Export { tab, path, replace } => {
             let title = "Export every matching row to a file"
+            let json = false
             if w.find_tab(tab) is .Some(t) && w.tabs[t].kind is .Query {
                 let q = w.tabs[t].query
                 if q.shown < q.results.len() {
+                    json = q.results[q.shown].columns.any({ c => app.column_kind(c.type_oid) is .Json })
                     let n = q.results[q.shown].rows.len()
                     title = if !q.results[q.shown].truncated {
                         "Export the $n rows of this result"
@@ -90,14 +92,17 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     }
                 }
             }
+            if w.find_tab(tab) is .Some(t) && w.tabs[t].kind is .Table { json = !w.tabs[t].table.json_columns().is_empty() }
             dialog_head(mut v, "Export", title, l)
             if replace { app.text_line(mut v, "exists", "The file exists. Export again to replace it.", l.caution) }
             v.field("path", "File path", path, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.DialogPath { text: x } })
             v.on_key(.Enter, ui.Mods {}, app.Act.Export { format: if path.ends_with(".json") { .Json } else if path.ends_with(".sql") { .Sql } else { .Csv } })
+            if json { app.text_line(mut v, "nulls", "JSON writes a JSON null and an SQL NULL alike. Exact JSON keeps them apart: JSON columns become strings.", l.note) }
             app.dialog_actions(mut v) { mut v =>
                 app.browse_button(mut v, l)
                 app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
                 app.button(mut v, "json", "Export JSON", l.outline, .Export { format: .Json })
+                if json { app.button(mut v, "exact", "Exact JSON", l.outline, .Export { format: .ExactJson }) }
                 app.button(mut v, "sql", "Export SQL", l.outline, .Export { format: .Sql })
                 app.button(mut v, "csv", "Export CSV", l.primary, .Export { format: .Csv })
             }
@@ -221,15 +226,14 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
         }
         .DeleteFile { file } => {
-            dialog_head(mut v, "Delete $file?", "This cannot be undone.", l)
+            dialog_head(mut v, "Delete $file?", if app.holds_unsaved(s, file) { "This cannot be undone. A tab holds text that is not in the file: it stays open, without a file." } else { "This cannot be undone." }, l)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
                 app.button(mut v, "confirm", "Delete the file", l.danger, .ConfirmDelete)
             }
         }
-        .ForgetConnection { index } => {
-            if index >= s.profiles.len() { return }
-            dialog_head(mut v, "Delete ${s.profiles[index].name}?", "The saved connection and its password are removed. The database is not touched.", l)
+        .ForgetConnection { name, .. } => {
+            dialog_head(mut v, "Delete $name?", "The saved connection and its password are removed. The database is not touched.", l)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
                 app.button(mut v, "confirm", "Delete connection", l.danger, .ConfirmDelete)

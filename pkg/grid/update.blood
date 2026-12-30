@@ -606,30 +606,33 @@ priv fn refusal(d: grid.Data, row: u64, col: u64) -> Option<str> {
     .None
 }
 
+/// Characters of a value that can still be read in a cell of the usual width.
+priv const READ_IN_CELL: u64 = 60
+
 priv fn begin_edit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
     if s.cleared { return }
     let row = s.cursor.row
     let col = s.cursor.col
     if row >= d.rows.len() || col >= d.columns.len() { return }
-    if refusal(d, row, col) is .Some(reason) {
-        out.push(.EditRefused { reason: reason.clone() })
-        return
+    let original = d.value(row, col)
+    let refused = refusal(d, row, col)
+    // The one-line field rewrites tabs and line separators and drops control
+    // characters: a value it would change is shown instead, and so is one that
+    // cannot be edited but is too long to read in its cell.
+    let shown = match original {
+        .Some(t) => d.is_long(col) || t.len() > MAX_INLINE_BYTES || ui.field_single_line(t) != t || (refused.is_some() && std.text.str_width(t) > READ_IN_CELL)
+        .None => d.is_long(col) && refused is .None
     }
-    if d.is_long(col) {
+    if shown {
         out.push(.ViewRequested { row, col })
         return
     }
-    let original = d.value(row, col)
-    let draft = ""
-    if original is .Some(t) {
-        // The one-line field rewrites tabs and line separators and drops control
-        // characters: a value it would change is shown instead.
-        if t.len() > MAX_INLINE_BYTES || ui.field_single_line(t) != t {
-            out.push(.ViewRequested { row, col })
-            return
-        }
-        draft = t.clone()
+    if refused is .Some(reason) {
+        out.push(.EditRefused { reason: reason.clone() })
+        return
     }
+    let draft = ""
+    if original is .Some(t) { draft = t.clone() }
     ensure_row(mut s, d)
     ensure_col(mut s, d)
     s.anchor = s.cursor

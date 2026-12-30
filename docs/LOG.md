@@ -84,3 +84,11 @@ column of a text with comments, a dollar-quoted body and several statements on a
 Found on the way: the editor could push its results out of sight when the log took the room below; it now gives way. Statement places and
 colours come from one pass over the text; moving the caret in a 1.4 MB file takes 0.5 ms to a built frame (release).
 `VEIN_SELECT=5-20` selects a range for screenshots. Tests in `testkit/target_tests.blood` and `perf/budget_tests.blood`.
+
+## 2026-12-30 the bug hunt
+All 14 findings of `reviews/2026-12-30-codex-bug-hunt.md` were real and are fixed, with most of its security recheck; its Outcome section lists each.
+The worst: a dump could replace another file unasked, Run at the caret could run what follows a function named `begin`, deleting a file lost another
+window's only copy, a failed page was skipped, and Copy as UPDATE set a key nobody chose. Enter and a double click now open long and JSON values that
+cannot be edited, and the text of a review, a warning or a value has the keyboard when it opens. Found on the way: after Copy special the keyboard was
+nowhere; an export lost its settings between the app and the driver. Tests in `testkit/review10_tests.blood`; all but the two white-box ones at its end were run against the code
+before the fixes, and failed there.

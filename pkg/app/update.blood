@@ -104,7 +104,9 @@ pub fn reload_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
     w.tabs[i].table.meta = .None
     w.tabs[i].table.fks = []
     w.tabs[i].table.query = model.Query {}
-    w.tabs[i].table.count = ""
+    w.tabs[i].table.shown = .None
+    w.tabs[i].table.failed = .None
+    w.tabs[i].table.forget_count()
     w.tabs[i].grid.reset()
     load_table(mut x, mut w, i)
 }
@@ -131,7 +133,7 @@ priv fn page_belongs(mut x: app.Ctx, mut w: app.Win, i: u64, page: dbcore.Result
     let .Some(meta) = w.tabs[i].table.meta else { return true }
     if !w.tabs[i].table.staged.is_empty() {
         if w.tabs[i].table.staged.drifted(meta, page.columns) is .Some(why) {
-            w.tabs[i].table.loading = false
+            w.tabs[i].table.fall_back()
             w.tabs[i].table.drifted = true
             // An apply that was refused for this has said so.
             if !w.tabs[i].table.notice.ends_with(app.DRIFTED) { w.tabs[i].table.notice = "Not reloaded: $why${app.DRIFTED}" }
@@ -428,6 +430,7 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
     for t in 0..w.tabs.len() {
         // Undo must not bring back rows staged on the connection now left.
         w.tabs[t].table.staged.forget()
+        if w.tabs[t].table.loading && w.tabs[t].table.shown.is_some() { w.tabs[t].table.fall_back() }
         w.tabs[t].table.loading = false
         w.tabs[t].table.rereading = false
         // A tab that never loaded must not go on saying it is loading.
@@ -459,18 +462,33 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
 
 priv fn apply_url(mut w: app.Win) {
     let .Some(pair) = model.profile_from_url(w.form.url) else {
-        w.form.error = "Not a postgres:// URL"
+        w.form.error = model.url_refusal(w.form.url)
         return
     }
     let password = pair.1.clone()
     let form = app.form_of(pair.0)
     form.editing = w.form.editing.clone()
+    form.editing_mark = w.form.editing_mark.clone()
+    form.kept_for = w.form.kept_for.clone()
     form.password = move password
+    let notes: Vec<str> = []
     let ignored = model.ignored_url_params(w.form.url)
     if !ignored.is_empty() {
         let names = std.text.join(ignored, ", ")
-        form.error = "Ignored from the URL: $names"
+        notes.push("Ignored from the URL: $names")
     }
+    // What the form asked of the connection is not given up without a word.
+    let was = w.form.sslmode.trim().clone()
+    if app.sslmode_strength(was) > app.sslmode_strength(form.sslmode) {
+        if model.url_names_sslmode(w.form.url) {
+            notes.push("SSL mode was $was and is ${form.sslmode} now, as the URL says")
+        } else {
+            form.sslmode = was.clone()
+            if form.sslrootcert.is_empty() { form.sslrootcert = w.form.sslrootcert.clone() }
+            notes.push("SSL mode stays $was: the URL names none")
+        }
+    }
+    form.error = std.text.join(notes, ". ")
     w.show_form(move form)
 }
 
@@ -571,13 +589,13 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             let .Some(c) = columns else { return }
             if c.error is .Some(e) {
                 w.tabs[i].table.error = e.message.clone()
-                w.tabs[i].table.loading = false
+                w.tabs[i].table.fall_back()
                 w.tabs[i].table.rereading = false
                 return
             }
             if !message.is_empty() || results.is_empty() {
                 w.tabs[i].table.error = move message
-                w.tabs[i].table.loading = false
+                w.tabs[i].table.fall_back()
                 w.tabs[i].table.rereading = false
                 return
             }
@@ -591,7 +609,8 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 let rekeyed = !w.tabs[i].table.staged.rows.is_empty() && std.text.join([k.clone() for k in old.key], "\n") != std.text.join([k.clone() for k in meta.key], "\n")
                 if gone || rekeyed {
                     w.tabs[i].table.error = "This table was dropped or its key changed: close the tab and open it again"
-                    w.tabs[i].table.loading = false
+                    w.tabs[i].table.fall_back()
+                    w.tabs[i].table.failed = .None
                     return
                 }
             }
@@ -618,9 +637,10 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             } else if !page_belongs(mut x, mut w, i, results[0]) { return }
             app.page_arrived(mut w.tabs[i].table, results[0])
             if dbcore.first_error(results).is_none() { w.tabs[i].table.loaded_on = w.server.clone() }
-            w.tabs[i].table.loaded = job
             // An open editor or copy dialog points at rows that were replaced.
             w.tabs[i].grid.editing = .None
+            if !w.tabs[i].table.error.is_empty() { return }
+            w.tabs[i].table.loaded = job
             close_copy(mut w, tab)
         }
         .Count { tab } => {
@@ -743,7 +763,7 @@ priv const IDENTITY_SQL: str = "select s.system_identifier::text || '/' || d.oid
 priv fn reload_tables(mut x: app.Ctx, mut w: app.Win) {
     for t in 0..w.tabs.len() {
         if !(w.tabs[t].kind is .Table) || w.tabs[t].table.meta is .None { continue }
-        w.tabs[t].table.count = ""
+        w.tabs[t].table.forget_count()
         app.load_page(mut x, mut w, t)
     }
 }
@@ -843,6 +863,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
                 for t in 0..s.windows[i].tabs.len() {
                     if s.windows[i].tabs[t].kind is .Table {
                         s.windows[i].tabs[t].table.parts = .None
+                        s.windows[i].tabs[t].table.forget_count()
                         load_table(mut s.ctx, mut s.windows[i], t)
                     }
                 }
@@ -874,6 +895,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             }
             disconnect(mut s.ctx, mut s.windows[i])
             s.windows[i].conn_error = "Connection lost: $message"
+            if !s.windows[i].profile.ssh.is_empty() { s.windows[i].conn_error.push(" (it went through SSH to ${s.windows[i].profile.ssh})") }
         }
         .Unstopped { why, .. } => {
             if key.meta || !(s.windows[i].conn is .Connected) || !s.ctx.session_busy(key.window) { return }
@@ -1044,7 +1066,7 @@ priv fn grouped_text(n: str) -> str {
 
 /// Acts that load rows, or change which rows would be loaded.
 priv fn reads_rows(act: app.Act) -> bool {
-    act is .NextPage | .PrevPage | .Reload | .CountRows | .ClearWhere | .AddFilter | .RemoveFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey
+    act is .NextPage | .PrevPage | .Reload | .RetryPage | .CountRows | .ClearWhere | .AddFilter | .RemoveFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey
 }
 
 priv fn add_and_show(mut t: app.Tab, from: Option<u64>) {
@@ -1069,7 +1091,11 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
     match move act {
         .NextPage => app.next_page(mut x, mut w, i)
         .PrevPage => app.prev_page(mut x, mut w, i)
-        .Reload => app.load_page(mut x, mut w, i)
+        .Reload => {
+            w.tabs[i].table.forget_count()
+            app.load_page(mut x, mut w, i)
+        }
+        .RetryPage => app.retry_page(mut x, mut w, i)
         .CountRows => {
             if w.tabs[i].table.count_job != 0 { return }
             let sql = model.count_sql(w.tabs[i].table.rel, w.tabs[i].table.query)
@@ -1143,7 +1169,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
             .IsNull => .NotNull
             .NotNull => .In
             .In => .NotIn
-            .NotIn => .Eq
+            _ => .Eq
         }
         .FilterValue { text } => w.tabs[i].table.filter_value = move text
         .AddFilter => {
@@ -1215,6 +1241,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
                 return
             }
             w.import_plan = .None
+            w.import_run += 1
             w.dialog = .Import { tab: w.tabs[i].id, path: "", error: "" }
         }
         _ => {}
@@ -1258,6 +1285,7 @@ priv fn export(mut x: app.Ctx, mut w: app.Win, format: dbcore.ExportFormat) {
         let to = dbcore.ExportTo { path: path.clone(), format, replace, schema: w.tabs[i].table.rel.schema.clone(), table: w.tabs[i].table.rel.name.clone() }
         if w.tabs[i].table.meta is .Some(m) {
             for c in m.columns { if c.generated { to.skip.push(c.name.clone()) } }
+            to.always = m.always()
         }
         match app.export_sql(w.tabs[i].table) {
             model.Sql { text, params } => {
@@ -1350,8 +1378,8 @@ priv fn copy_as(mut s: app.App, i: u64, format: app.CopyFormat) {
                 text = app.copy_query(s.windows[i].tabs[t].query, format, selection)
             }
             if format is .Tsv { warn_blank_copy(mut s.windows[i].tabs[t], selection, text) }
-            if text == app.NO_UPDATE {
-                s.windows[i].status = "Not copied: UPDATE needs a primary key"
+            if text == app.NO_UPDATE || text == app.NOTHING_TO_SET {
+                s.windows[i].status = "Not copied: ${text[3..text.len()]}"
                 s.windows[i].dialog = .Closed
                 return
             }
@@ -1399,7 +1427,11 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
             // These belong to no window, and may arrive before one exists.
             if act is .Db { .. } || act is .ScratchListed { .. } || act is .ScratchFolders { .. } {
                 match move act {
-                    .Db { event } => database(mut s, move event)
+                    .Db { event } => {
+                        let before = match s.find_window(win) { .Some(w) => viewing(s.windows[w]), .None => 0 }
+                        database(mut s, move event)
+                        if s.find_window(win) is .Some(w) { focus_viewer(s.windows[w], before, mut cmds) }
+                    }
                     .ScratchListed { files } => s.ctx.scratch_files = move files
                     .ScratchFolders { folders } => s.ctx.scratch_folders = move folders
                     _ => {}
@@ -1416,7 +1448,9 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                 s.windows[i].menu = .Closed
                 s.windows[i].form_menu = .Closed
             }
+            let before = viewing(s.windows[i])
             act_on(mut s, i, move act, mut cmds)
+            if s.find_window(win) is .Some(w) { focus_viewer(s.windows[w], before, mut cmds) }
             settle_grids(mut s)
             stamp_staged(mut s)
             app.save_session(mut s)
@@ -1424,9 +1458,19 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
     }
 }
 
+/// Which kind of text to read is on the window's sheet, or 0.
+priv fn viewing(w: app.Win) -> u64 { match w.dialog { .Review { .. } => 1, .Confirm { .. } => 2, .Value { .. } => 3, _ => 0 } }
+
+/// Text that has just been put up takes the keyboard, so that the arrows and the page
+/// keys move it and not the grid under it.
+priv fn focus_viewer(w: app.Win, before: u64, mut cmds: ui.Cmds<app.Msg>) {
+    let now = viewing(w)
+    if now != 0 && now != before { cmds.focus(app.dialog_id().child("text")) }
+}
+
 /// Anything the user does puts an open menu away; what arrives by itself does not.
 priv fn closes_menus(act: app.Act) -> bool {
-    !(act is .Menu { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ToolFound { .. } | .ToolDone { .. })
+    !(act is .Menu { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ToolFound { .. } | .ToolDone { .. })
 }
 
 /// The active tab, when there is one.
@@ -1455,6 +1499,10 @@ priv fn current_selection(w: app.Win) -> Option<(u64, grid.Selection)> {
 priv fn refuse_copy(mut t: app.Tab, format: app.CopyFormat, selection: grid.Selection) -> bool {
     let reason = "Not copied: the selection holds values that are ${app.NOT_TEXT}"
     if t.kind is .Table {
+        if format is .Tsv && t.table.mixed_defaults(selection) is .Some(why) {
+            t.table.notice = why.clone()
+            return true
+        }
         let keys: Vec<u64> = if format is .Update { t.table.key_columns() } else { [] }
         if !app.bad_within(t.table.bad, selection, keys) { return false }
         t.table.notice = move reason
@@ -1638,7 +1686,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
     let looking = act is .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
-    let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
+    let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
 }
@@ -1703,6 +1751,15 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             s.windows[i].conn = .Failed
             s.windows[i].conn_error = "SSH tunnel: $message"
         }
+        .TunnelLost { tunnel, message } => {
+            if s.windows[i].trial.running && tunnel == s.windows[i].trial.tunnel {
+                app.trial_done(mut s.ctx, mut s.windows[i], false, "SSH tunnel: $message")
+                return
+            }
+            if tunnel != s.windows[i].tunnel { return }
+            disconnect(mut s.ctx, mut s.windows[i])
+            s.windows[i].conn_error = "The SSH tunnel closed: $message"
+        }
         .FormUrl { text } => s.windows[i].form.url = move text
         .ApplyUrl => {
             apply_url(mut s.windows[i])
@@ -1753,7 +1810,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .NewConnection => s.windows[i].show_form(app.ConnForm {})
         .ConnSearch { text } => s.windows[i].conn_search = move text
         .AskForgetProfile { index } => {
-            if index < s.profiles.len() { s.windows[i].dialog = .ForgetConnection { index } }
+            if index < s.profiles.len() { s.windows[i].dialog = .ForgetConnection { name: s.profiles[index].name.clone(), mark: s.profiles[index].mark() } }
         }
         .CopyProfileUrl { index } => {
             if index < s.profiles.len() {
@@ -1767,7 +1824,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .PasswordLoaded { account, password } => {
             // The form may be about another server by now, or have one typed in.
-            if app.form_account(s.windows[i].form) == account && s.windows[i].form.password.is_empty() { s.windows[i].form.password = move password }
+            if app.form_account(s.windows[i].form) == account {
+                s.windows[i].form.kept_for = account.clone()
+                if s.windows[i].form.password.is_empty() { s.windows[i].form.password = move password }
+            }
         }
         .Disconnect => {
             if s.windows[i].unstopped.is_some() {
@@ -1866,11 +1926,20 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .PinMatching => app.mark_matching(mut s, i, false)
         .HideMatching => app.mark_matching(mut s, i, true)
         .UnhideAll => app.unhide_all(mut s, i)
-        .ToggleShowHidden => s.windows[i].sidebar.show_hidden = !s.windows[i].sidebar.show_hidden
-        .TogglePinnedOnly => s.windows[i].sidebar.pinned_only = !s.windows[i].sidebar.pinned_only
+        .ToggleShowHidden => {
+            s.windows[i].sidebar.revealed = ""
+            s.windows[i].sidebar.show_hidden = !s.windows[i].sidebar.show_hidden
+        }
+        .TogglePinnedOnly => {
+            s.windows[i].sidebar.revealed = ""
+            s.windows[i].sidebar.pinned_only = !s.windows[i].sidebar.pinned_only
+        }
         .ToggleSchema { oid } => toggle_schema(mut s.ctx, mut s.windows[i], oid)
         .OpenRelation { rel } => open_relation(mut s.ctx, mut s.windows[i], move rel)
-        .ToggleSystem => s.windows[i].sidebar.show_system = !s.windows[i].sidebar.show_system
+        .ToggleSystem => {
+            s.windows[i].sidebar.revealed = ""
+            s.windows[i].sidebar.show_system = !s.windows[i].sidebar.show_system
+        }
         .ScrollSidebar { dy, view_h } => app.scroll_sidebar(mut s, i, dy, view_h)
         .SidebarBar { phase, y, view_h } => app.drag_sidebar(mut s, i, phase, y, view_h)
         .Refresh => {
@@ -1887,6 +1956,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
             // Its columns and keys may have changed too, which staged changes hold on to.
             if active_tab(s.windows[i]) is .Some(t) && s.windows[i].conn is .Connected && s.windows[i].apply.is_none() && s.windows[i].tabs[t].kind is .Table && !s.windows[i].tabs[t].table.loading && s.windows[i].tabs[t].table.meta.is_some() && s.windows[i].tabs[t].table.staged.is_empty() {
+                s.windows[i].tabs[t].table.forget_count()
                 load_table(mut s.ctx, mut s.windows[i], t)
             } else {
                 table_act(mut s.ctx, mut s.windows[i], .Reload)
@@ -1919,7 +1989,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 s.windows[i].dialog = .CopyAs { tab: found.0, selection: copy_of(found.1) }
             }
         }
-        .CopyAs { format } => copy_as(mut s, i, format)
+        .CopyAs { format } => {
+            copy_as(mut s, i, format)
+            focus_active(s.windows[i], mut cmds)
+        }
         .ExportDialog => {
             if s.windows[i].active < s.windows[i].tabs.len() {
                 if no_export(s.windows[i].tabs[s.windows[i].active]) is .Some(why) {
@@ -2044,6 +2117,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .FilePicked { path } => {
             // Only what the open dialog asks for; it may be another one by now.
             if s.windows[i].dialog is .Import { .. } {
+                // The same file may have been changed: it is read again, and shown before
+                // anything is staged.
                 act_on(mut s, i, .DialogPath { text: path.clone() }, mut cmds)
                 act_on(mut s, i, .Import, mut cmds)
             } else if s.windows[i].dialog is .Export { .. } {
@@ -2063,6 +2138,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .DialogPath { text } => {
             if dialog_path(s.windows[i]) is .Some(pair) {
                 let importing = s.windows[i].dialog is .Import { .. }
+                s.windows[i].import_plan = .None
+                s.windows[i].import_run += 1
                 s.windows[i].dialog = if importing { .Import { tab: pair.0, path: move text, error: "" } } else { .Export { tab: pair.0, path: move text } }
             }
         }
@@ -2070,13 +2147,14 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if s.windows[i].current_plan() {
                 stage_plan(mut s.windows[i])
             } else if dialog_path(s.windows[i]) is .Some(pair) && !pair.1.trim().is_empty() {
-                s.ctx.outbox.push(app.Effect.ReadImport { win: s.windows[i].id, tab: pair.0, path: pair.1.trim().clone() })
+                s.ctx.outbox.push(app.Effect.ReadImport { win: s.windows[i].id, tab: pair.0, path: pair.1.trim().clone(), run: s.windows[i].import_run })
             }
         }
         .ImportHeader => app.edit_import(mut s.windows[i], { mut p => p.header = !p.header })
         .ImportNullRule => app.edit_import(mut s.windows[i], { mut p => p.null_rule = match p.null_rule { .Unquoted => .Quoted, .Quoted => .Never, .Never => .Unquoted } })
         .ImportNullText { text } => app.edit_import(mut s.windows[i], { mut p => p.null_text = text.clone() })
         .ImportEmptyIsNull => app.edit_import(mut s.windows[i], { mut p => p.empty_is_null = !p.empty_is_null })
+        .ImportJsonText => app.edit_import(mut s.windows[i], { mut p => p.json_text = !p.json_text })
         .ImportMap { col } => {
             let .Some(plan) = std.mem.replace(mut s.windows[i].import_plan, .None) else { return }
             let p = move plan
@@ -2084,7 +2162,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             s.windows[i].import_plan = .Some(move p)
         }
         .Export { format } => export(mut s.ctx, mut s.windows[i], format)
-        .ImportLoaded { tab, text } => {
+        .ImportLoaded { tab, run, text } => {
+            if run != s.windows[i].import_run || !(s.windows[i].dialog is .Import { .. }) { return }
             let .Some(pair) = dialog_path(s.windows[i]) else { return }
             let .Some(t) = s.windows[i].find_tab(tab) else { return }
             if pair.0 != tab { return }
@@ -2092,7 +2171,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             s.windows[i].dialog = .Import { tab, path: pair.1.clone(), error: plan.error.clone() }
             s.windows[i].import_plan = .Some(move plan)
         }
-        .ImportFailed { reason } => {
+        .ImportFailed { run, reason } => {
+            if run != s.windows[i].import_run || !(s.windows[i].dialog is .Import { .. }) { return }
             if dialog_path(s.windows[i]) is .Some(pair) { s.windows[i].dialog = .Import { tab: pair.0, path: pair.1.clone(), error: move reason } }
         }
         .Editor { tab: 0, msg } => app.cell_message(mut s.ctx, mut s.windows[i], move msg)
@@ -2176,6 +2256,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if move dialog is .Confirm { tab, sql, at, .. } {
                 if s.windows[i].find_tab(tab) is .Some(t) { app.run_sql(mut s.ctx, mut s.windows[i], t, sql, at) }
             }
+            focus_active(s.windows[i], mut cmds)
         }
         .Cancel => {
             // The program in front is what is meant, not a statement behind it.
@@ -2327,7 +2408,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let dialog = std.mem.replace(mut s.windows[i].dialog, .Closed)
             match move dialog {
                 .DeleteFile { file } => s.ctx.outbox.push(app.Effect.DeleteScratch { win: s.windows[i].id, file: file.clone() })
-                .ForgetConnection { index } => app.forget_profile(mut s, index)
+                .ForgetConnection { name, mark } => app.forget_profile(mut s, i, name, mark)
                 other => s.windows[i].dialog = move other
             }
         }
@@ -2364,14 +2445,15 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .DumpPath { text } => app.edit_dump(mut s.ctx, mut s.windows[i], { mut d => {
             d.path = text.clone()
-            d.confirmed = false
-            d.replace = false
+            app.ask_again(mut d)
         } })
         .DumpCycleFormat => app.edit_dump(mut s.ctx, mut s.windows[i], { mut d => {
             d.custom = !d.custom
             let ext = if d.custom { ".sql" } else { ".dump" }
             let want = if d.custom { ".dump" } else { ".sql" }
             if d.path.ends_with(ext) { d.path = "${d.path[0..d.path.len() - ext.len()]}$want" }
+            // What was agreed to was the other file.
+            app.ask_again(mut d)
         } })
         .DumpCycleContent => app.edit_dump(mut s.ctx, mut s.windows[i], { mut d => {
             d.content = match d.content { .Everything => .SchemaOnly, .SchemaOnly => .DataOnly, .DataOnly => .Everything }
@@ -2538,6 +2620,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .PasswordRestored { account, password, connect: now, denied } => {
             if app.form_account(s.windows[i].form) != account { return }
+            if !password.is_empty() { s.windows[i].form.kept_for = account.clone() }
             s.windows[i].form.password = move password
             // Without it the server would only be sent an empty one.
             if denied { s.windows[i].status = "The keychain did not give the saved password: enter it, or allow access and press Reconnect" }

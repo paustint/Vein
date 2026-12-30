@@ -20,13 +20,15 @@ pub fn listed_schemas(s: app.App, i: u64) -> Vec<app.SchemaRow> {
     let rest: Vec<app.SchemaRow> = []
     for n in 0..side.schemas.len() {
         let schema = side.schemas[n]
-        if schema.system && !side.show_system { continue }
+        // The one asked for by name is there whatever the settings leave out.
+        let asked = schema.name == side.revealed
+        if schema.system && !side.show_system && !asked { continue }
         if !model.schema_matches(schema.name, side.filter) { continue }
         if !term.is_empty() && !std.text.ascii_lower_str(schema.name).contains(term) { continue }
         let hidden = s.ctx.prefs.is_hidden(key, schema.name)
-        if hidden && !side.show_hidden { continue }
+        if hidden && !side.show_hidden && !asked { continue }
         let pin = s.ctx.prefs.is_pinned(key, schema.name)
-        if side.pinned_only && !pin { continue }
+        if side.pinned_only && !pin && !asked { continue }
         let row = app.SchemaRow { at: n, pinned: pin, hidden }
         if pin { pinned.push(move row) } else { rest.push(move row) }
     }
@@ -39,6 +41,7 @@ pub fn save_prefs(mut x: app.Ctx) {
 }
 
 pub fn set_filter(mut w: app.Win, text: str) {
+    w.sidebar.revealed = ""
     w.sidebar.filter = text.clone()
     w.sidebar.offset = 0.0
     w.sidebar.cursor = if text.trim().is_empty() { .None } else { .Some(0) }
@@ -84,6 +87,7 @@ pub fn hide(mut s: app.App, i: u64, name: str) {
     let key = s.windows[i].profile.account()
     let on = !s.ctx.prefs.is_hidden(key, name)
     s.ctx.prefs.set_hidden(key, name, on)
+    if on { s.windows[i].sidebar.revealed = "" }
     app.save_prefs(mut s.ctx)
 }
 
@@ -105,6 +109,7 @@ pub fn mark_matching(mut s: app.App, i: u64, hide_them: bool) {
     }
     if names.len() > 0 {
         s.windows[i].sidebar.filter = ""
+        s.windows[i].sidebar.revealed = ""
         s.windows[i].sidebar.cursor = .None
         s.windows[i].sidebar.offset = 0.0
         app.save_prefs(mut s.ctx)
@@ -116,11 +121,15 @@ pub fn unhide_all(mut s: app.App, i: u64) {
     app.save_prefs(mut s.ctx)
 }
 
-/// Expands a schema and moves the list to it.
+/// Expands a schema and moves the list to it, out of the library and past what the
+/// sidebar leaves out. None of its settings change.
 pub fn reveal(mut s: app.App, i: u64, name: str) {
+    app.show_library(mut s.windows[i], false)
     s.windows[i].sidebar.filter = ""
     s.windows[i].sidebar.search = ""
     s.windows[i].sidebar.matches = []
+    s.windows[i].sidebar.search_job = 0
+    s.windows[i].sidebar.revealed = name.clone()
     let rows = app.listed_schemas(s, i)
     for n in 0..rows.len() {
         if s.windows[i].sidebar.schemas[rows[n].at].name == name {

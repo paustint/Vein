@@ -164,9 +164,11 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
     t.data.cell_marks = move cell_marks
     t.data.row_marks = move row_marks
     t.data.unset = move unset
-    t.data.row_offset = t.query.page * t.query.page_size
+    // Another page may be on its way: the marks are about the rows that are here.
+    let here = model.copy_query(match t.shown { .Some(a) => a.query, .None => t.query })
+    t.data.row_offset = here.page * here.page_size
     t.data.sort = []
-    for s in t.query.sort {
+    for s in here.sort {
         if column_index(t.data.columns, s.column) is .Some(c) { t.data.sort.push(grid.SortKey { col: c, desc: s.descending }) }
     }
     t.data.read_only = if t.applying {
@@ -188,6 +190,41 @@ pub fn TableTab.guarded(t: app.TableTab) -> bool {
     !t.restored_where.is_empty() && t.query.raw_where == t.restored_where
 }
 
+/// The page asked for is not coming: goes back to what the rows on screen are. What was
+/// asked is kept for `RetryPage`, and a filter just added as a draft.
+pub fn TableTab.fall_back(mut t: app.TableTab) {
+    t.loading = false
+    t.failed = .Some(app.Asked { query: model.copy_query(t.query), guard: t.restored_where.clone() })
+    let .Some(was) = t.shown else { return }
+    let n = t.query.filters.len()
+    if n > was.query.filters.len() && !(t.query.filters[n - 1].op is .Distinct | .NoneOf) {
+        t.filter_column = t.query.filters[n - 1].column.clone()
+        t.filter_op = t.query.filters[n - 1].op
+        t.filter_value = t.query.filters[n - 1].value.clone()
+    }
+    let query = model.copy_query(was.query)
+    let guard = was.guard.clone()
+    t.query = move query
+    t.restored_where = move guard
+}
+
+/// Asks again for what failed.
+pub fn retry_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    if w.tabs[i].table.loading { return }
+    if std.mem.replace(mut w.tabs[i].table.failed, .None) is .Some(asked) {
+        w.tabs[i].table.query = model.copy_query(asked.query)
+        w.tabs[i].table.restored_where = asked.guard.clone()
+    }
+    w.tabs[i].table.forget_count()
+    app.load_page(mut x, mut w, i)
+}
+
+/// The rows may be others by now, so their number is not known, whoever is counting them.
+pub fn TableTab.forget_count(mut t: app.TableTab) {
+    t.count = ""
+    t.count_job = 0
+}
+
 /// Fetches the current page on the session connection, so it sees the open transaction.
 pub fn load_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let .Some(meta) = w.tabs[i].table.meta else { return }
@@ -206,8 +243,7 @@ pub fn load_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
 pub fn restart(mut x: app.Ctx, mut w: app.Win, i: u64) {
     w.tabs[i].table.query.page = 0
     w.tabs[i].table.query.after = []
-    w.tabs[i].table.count = ""
-    w.tabs[i].table.count_job = 0
+    w.tabs[i].table.forget_count()
     w.tabs[i].grid.rewind()
     app.load_page(mut x, mut w, i)
 }
@@ -234,9 +270,13 @@ pub fn page_arrived(mut t: app.TableTab, result: dbcore.ResultSet) {
     t.loading = false
     if result.error is .Some(e) {
         t.error = e.message.clone()
+        if e.sqlstate == "25006" && t.guarded() { t.error.push(". This WHERE was not typed now, so it ran read-only: press Filter to run it as it is") }
+        t.fall_back()
         return
     }
     t.error = ""
+    t.failed = .None
+    t.shown = .Some(app.Asked { query: model.copy_query(t.query), guard: t.restored_where.clone() })
     if t.notice == app.ROLLED_BACK { t.notice = "" }
     // The statement fetched `xmin` whenever the table itself allows editing.
     let hidden: u64 = match t.meta { .Some(m) => if model.editable(t.rel, m) { 2 } else { 0 }, .None => 0 }
@@ -423,12 +463,34 @@ pub fn TableTab.cells_of_row(t: app.TableTab, row: u64) -> Vec<model.CellEdit> {
     out
 }
 
+/// Whether the database fills the column of every new row, whatever a copy holds.
+priv fn left_to_server(meta: model.TableMeta, c: model.ColumnInfo) -> bool {
+    c.generated || c.identity || c.default.starts_with("nextval(") || (c.has_default && meta.key.contains(c.name))
+}
+
+/// Why the rows, copied as plain text, would paste as something else, or `.None`: an empty
+/// field cannot say that one row leaves the column to its default while another does not.
+pub fn TableTab.mixed_defaults(t: app.TableTab, selection: grid.Selection) -> Option<str> {
+    let .Some(meta) = t.meta else { return .None }
+    if !selection.whole_rows || t.data.unset.len() == 0 { return .None }
+    let rows = selection.rows()
+    for c in selection.cols {
+        if c >= t.data.columns.len() || t.data.is_required(c) { continue }
+        let left = [r for r in rows if t.data.by_default(r, c)].len()
+        if left == 0 || left == rows.len() { continue }
+        let name = t.data.columns[c].clone()
+        if meta.columns.any({ info => info.name == name && left_to_server(meta, info) }) { continue }
+        return .Some("Not copied: some of the rows leave $name to its default, which plain text cannot say: pasted, it would be NULL. Copy those rows on their own, or as INSERT")
+    }
+    .None
+}
+
 /// The cells of a copy that may be written into a new row: generated, identity and
 /// serial columns, and keys with a default, are left for the database.
 priv fn new_cells(t: app.TableTab, meta: model.TableMeta, source: Vec<model.CellEdit>) -> Vec<model.CellEdit> {
     let out: Vec<model.CellEdit> = []
     for c in meta.columns {
-        if c.generated || c.identity || c.default.starts_with("nextval(") || (c.has_default && meta.key.contains(c.name)) { continue }
+        if left_to_server(meta, c) { continue }
         if column_index(t.data.columns, c.name).is_none() { continue }
         for s in source {
             if s.column == c.name { out.push(model.CellEdit { column: s.column.clone(), value: s.value.clone() }) }
@@ -543,7 +605,7 @@ pub fn TableTab.json_columns(t: app.TableTab) -> Vec<str> {
 pub fn column_kind(type_oid: u32) -> sqltext.ColumnKind { sqltext.kind_of_oid(type_oid) }
 
 /// The selected cells in the asked format (IO-01, IO-02).
-pub fn copy_text(format: app.CopyFormat, rel: model.Relation, meta: Option<model.TableMeta>, columns: Vec<str>, types: Vec<dbcore.Column>, rows: Vec<Vec<Option<str>>>, selection: grid.Selection, stored: Vec<Vec<Option<str>>> = [], tables: Vec<str> = []) -> str {
+pub fn copy_text(format: app.CopyFormat, rel: model.Relation, meta: Option<model.TableMeta>, columns: Vec<str>, types: Vec<dbcore.Column>, rows: Vec<Vec<Option<str>>>, selection: grid.Selection, stored: Vec<Vec<Option<str>>> = [], tables: Vec<str> = [], unset: Map<grid.CellRef, bool> = []) -> str {
     let names: Vec<str> = []
     let kinds: Vec<sqltext.ColumnKind> = []
     // The selection may be older than the data: keep only what still exists.
@@ -570,7 +632,12 @@ pub fn copy_text(format: app.CopyFormat, rel: model.Relation, meta: Option<model
         .Csv => sqltext.copy_csv(names, picked, true)
         .Json => sqltext.copy_json(names, kinds, picked)
         .Markdown => sqltext.copy_markdown(names, kinds, picked)
-        .Insert => sqltext.copy_insert(table, names, kinds, picked) catch { _ => "" }
+        .Insert => {
+            let defaults: Vec<Vec<bool>> = []
+            if unset.len() > 0 { for r in selection.rows() { if r < rows.len() { defaults.push([unset.lookup(grid.CellRef { row: r, col: c }) == .Some(true) for c in selected]) } } }
+            let always = if meta is .Some(m) { m.always() } else { [] }
+            sqltext.copy_insert(table, names, kinds, picked, names.any({ n => always.contains(n) }), defaults) catch { _ => "" }
+        }
         .Update => {
             let keys: Vec<str> = []
             if meta is .Some(m) { for k in m.key { keys.push(k.clone()) } }
@@ -595,7 +662,11 @@ pub fn copy_text(format: app.CopyFormat, rel: model.Relation, meta: Option<model
                 was.push([(if r < stored.len() { stored[r][c] } else { rows[r][c] }).clone() for c in cols])
                 held.push(if inherited && r < tables.len() { tables[r].clone() } else { "" })
             }
-            sqltext.copy_update(table, all_names, all_kinds, full, keys, was, held) catch { _ => app.NO_UPDATE }
+            // What is added for the WHERE is not what was asked to be set.
+            sqltext.copy_update(table, all_names, all_kinds, full, keys, was, held, names) catch {
+                sqltext.CopyError.NothingToSet => app.NOTHING_TO_SET
+                _ => app.NO_UPDATE
+            }
         }
         .InList => sqltext.copy_in_list(kinds, picked, 0) catch { _ => "" }
         .Where => sqltext.copy_where(names, kinds, picked) catch { _ => "" }
@@ -604,6 +675,7 @@ pub fn copy_text(format: app.CopyFormat, rel: model.Relation, meta: Option<model
 
 /// In place of an UPDATE that cannot say which row it is for.
 pub const NO_UPDATE: str = "-- UPDATE needs a primary key"
+pub const NOTHING_TO_SET: str = "-- UPDATE has nothing to set: only key columns are selected, and they were not changed"
 
 pub fn TableTab.copy_selection(t: app.TableTab, format: app.CopyFormat, selection: grid.Selection) -> str {
     let types: Vec<dbcore.Column> = []
@@ -617,17 +689,21 @@ pub fn TableTab.copy_selection(t: app.TableTab, format: app.CopyFormat, selectio
         let rows = selection.rows()
         cols = [c for c in cols if rows.any({ r => !t.data.by_default(r, c) })]
     }
+    // No INSERT may give a generated column a value.
+    if format is .Insert && selection.whole_rows && t.meta is .Some(m) {
+        cols = [c for c in cols if c < t.data.columns.len() && !m.columns.any({ info => info.generated && info.name == t.data.columns[c] })]
+    }
     // A row of one column needs its name to be pasted as a row.
     if format is .Tsv && selection.whole_rows && cols.len() == 1 && selection.rows().len() == 1 && t.data.value(selection.first_row, cols[0]) is .Some(v) {
         return sqltext.copy_tsv([t.data.columns[cols[0]].clone()], [[.Some(v.clone())]], true)
     }
     let sel = grid.Selection { first_row: selection.first_row, last_row: selection.last_row, cols: move cols, whole_rows: selection.whole_rows, picked: selection.picked.clone() }
-    app.copy_text(format, t.rel, t.meta_keys(), t.data.columns, types, t.data.rows, sel, t.base, t.tables)
+    app.copy_text(format, t.rel, t.meta_keys(), t.data.columns, types, t.data.rows, sel, t.base, t.tables, t.data.unset)
 }
 
 priv fn TableTab.meta_keys(t: app.TableTab) -> Option<model.TableMeta> {
     match t.meta {
-        .Some(m) => .Some(model.TableMeta { key: [k.clone() for k in m.key], inherited: m.inherited })
+        .Some(m) => .Some(model.TableMeta { key: [k.clone() for k in m.key], inherited: m.inherited, columns: [model.ColumnInfo { name: c.name.clone(), type_name: "", always: true } for c in m.columns if c.always] })
         .None => .None
     }
 }
@@ -649,7 +725,7 @@ pub fn export_text(result: dbcore.ResultSet, format: dbcore.ExportFormat) -> str
     let names = [c.name.clone() for c in result.columns]
     let kinds = [app.column_kind(c.type_oid) for c in result.columns]
     match format {
-        .Json => sqltext.copy_json(names, kinds, result.rows)
+        .Json | .ExactJson => sqltext.copy_json(names, kinds, result.rows, format is .ExactJson)
         .Csv => sqltext.copy_csv(names, result.rows, true)
         .Sql => sqltext.copy_insert(sqltext.TableRef { schema: "", name: "export" }, names, kinds, result.rows) catch { _ => "" }
     }

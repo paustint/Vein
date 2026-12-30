@@ -101,3 +101,5 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `/bin/sh` gives a program started with `&` an empty stdin and an ignored SIGINT. Pass stdin on as `{ cmd <&3 3<&- & } 3<&0`; psql, pg_dump and pg_restore set their own SIGINT handler.
 - Tests run in parallel against one server: never connect to `template1`, and never run two suites at once (database names are fixed).
 - A faint alpha paints stronger than its number (probably blended in linear light): white at 4 % on near-black shows as a clear grey. Use opaque theme colours for faint grounds, and look at a screenshot.
+- In a headless scene two clicks at one place are a double click, however much happened between them: after `edit_cell`, click another cell first.
+- `kill`-style timing tests: set `t.hold = true`, or `pump` settles and never calls `Host.tick`, which is what notices ended programs and tunnels.

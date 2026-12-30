@@ -24,10 +24,14 @@ priv fn name_taken(s: app.App, name: str) -> bool {
     false
 }
 
-priv fn account_used(s: app.App, account: str) -> bool {
-    for p in s.profiles { if p.account() == account { return true } }
-    false
+/// How many saved connections use that account's password.
+priv fn account_uses(s: app.App, account: str) -> u64 {
+    let n: u64 = 0
+    for p in s.profiles { if p.account() == account { n += 1 } }
+    n
 }
+
+priv fn account_used(s: app.App, account: str) -> bool { account_uses(s, account) > 0 }
 
 /// The connection the form describes, as passwords are kept.
 pub fn form_account(form: app.ConnForm) -> str {
@@ -41,8 +45,15 @@ pub const SSL_MODES: str = "disable allow prefer require verify-ca verify-full"
 
 /// Why `mode` cannot be used, or empty.
 pub fn sslmode_refusal(mode: str) -> str {
-    if mode.is_empty() || std.text.split(app.SSL_MODES, " ").contains(mode) { return "" }
+    if std.text.split(app.SSL_MODES, " ").contains(mode) { return "" }
     "invalid sslmode value: use one of ${app.SSL_MODES}"
+}
+
+/// How much `mode` asks for, more for more; 0 for one that is none.
+pub fn sslmode_strength(mode: str) -> u64 {
+    let modes = std.text.split(app.SSL_MODES, " ")
+    for i in 0..modes.len() { if modes[i] == mode { return i + 1 } }
+    0
 }
 
 /// Removes a saved password unless another saved connection still uses it.
@@ -77,6 +88,7 @@ pub fn save_profile(mut s: app.App, i: u64) {
     }
     let p = app.form_profile(s.windows[i].form, port)
     let refusal = app.sslmode_refusal(p.sslmode)
+    if refusal.is_empty() { refusal = changed_since(s, mut s.windows[i].form) }
     if refusal.is_empty() { refusal = clash(s, s.windows[i].form.editing, p) }
     if !refusal.is_empty() {
         s.windows[i].form.error = refusal.clone()
@@ -97,20 +109,51 @@ pub fn save_profile(mut s: app.App, i: u64) {
     }
     if !found { s.profiles.push(p.duplicate()) }
     if old == p.account() || account_used(s, old) { old = "" }
+    let said = "Saved"
     if !s.windows[i].form.password.is_empty() {
         s.ctx.outbox.push(app.Effect.SavePassword { win: s.windows[i].id, account: p.account(), password: s.windows[i].form.password.clone(), replaces: move old })
-    } else if !old.is_empty() {
-        drop_password(mut s, old)
+        s.windows[i].form.kept_for = p.account()
+    } else {
+        if !old.is_empty() { drop_password(mut s, old) }
+        // The password was there and has been taken out: so it is in the keychain.
+        if s.windows[i].form.kept_for == p.account() {
+            if account_uses(s, p.account()) > 1 { said = "Saved. The password stays in the keychain: another saved connection uses it" }
+            else {
+                s.ctx.outbox.push(app.Effect.DeletePassword { account: p.account() })
+                s.windows[i].form.kept_for = ""
+            }
+        }
     }
     s.windows[i].form.editing = p.name.clone()
+    s.windows[i].form.editing_mark = p.mark()
     store(mut s)
-    s.windows[i].status = "Saved"
+    s.windows[i].status = move said
+}
+
+/// Why what the form was opened from is not what would be replaced, or empty. Said once:
+/// saving again is an answer to it.
+priv fn changed_since(s: app.App, mut form: app.ConnForm) -> str {
+    if form.editing.is_empty() { return "" }
+    let name = form.editing.clone()
+    for p in s.profiles {
+        if p.name != name { continue }
+        let now = p.mark()
+        if now == form.editing_mark { return "" }
+        form.editing_mark = move now
+        return "Not saved: $name was changed in another window since it was opened here. Open it again to see what it is now, or save again to replace it with this"
+    }
+    form.editing = ""
+    form.editing_mark = ""
+    "Not saved: $name was renamed or deleted in another window since it was opened here. Save again to add this as a new connection"
 }
 
 pub fn load_profile(mut s: app.App, i: u64, index: u64, editing: bool) {
     if index >= s.profiles.len() { return }
     let form = app.form_of(s.profiles[index])
-    if editing { form.editing = s.profiles[index].name.clone() }
+    if editing {
+        form.editing = s.profiles[index].name.clone()
+        form.editing_mark = s.profiles[index].mark()
+    }
     s.windows[i].show_form(move form)
     s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: s.profiles[index].account() })
 }
@@ -129,12 +172,20 @@ pub fn duplicate_profile(mut s: app.App, i: u64, index: u64) {
     store(mut s)
     let form = app.form_of(p)
     form.editing = name.clone()
+    form.editing_mark = p.mark()
     s.windows[i].show_form(move form)
     s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: p.account() })
 }
 
-pub fn forget_profile(mut s: app.App, index: u64) {
-    if index >= s.profiles.len() { return }
+/// Deletes the saved connection the user was asked about, if it still is that one.
+pub fn forget_profile(mut s: app.App, i: u64, name: str, mark: str) {
+    let index = s.profiles.len()
+    for k in 0..s.profiles.len() { if s.profiles[k].name == name && s.profiles[k].mark() == mark { index = k } }
+    if index == s.profiles.len() {
+        s.windows[i].form.error = "Not deleted: $name was changed in another window meanwhile"
+        s.windows[i].status = s.windows[i].form.error.clone()
+        return
+    }
     let account = s.profiles[index].account()
     let _ = try s.profiles.remove(index)
     drop_password(mut s, account)
@@ -169,6 +220,11 @@ pub fn test_connection(mut x: app.Ctx, mut w: app.Win) {
     let port = std.num.parse_u64(w.form.port.trim()) catch { _ => 0 }
     if port == 0 || port > 65535 || w.form.host.trim().is_empty() {
         w.form.error = if w.form.host.trim().is_empty() { "Enter a host" } else { "Port must be a number from 1 to 65535" }
+        return
+    }
+    let refusal = app.sslmode_refusal(w.form.sslmode.trim())
+    if !refusal.is_empty() {
+        w.form.error = move refusal
         return
     }
     let p = app.form_profile(w.form, port)

@@ -47,6 +47,7 @@ pub fn hazard_reason(sql: str, production: bool) -> str {
             .Drop => "This drops a database object."
             .Truncate => "TRUNCATE removes every row."
             .AlterDrop => "This drops part of a table."
+            .MergeDelete => "This MERGE deletes the rows it matches."
         }
     }
     if production && sqltext.writes(sql) { return "This writes to a PRODUCTION database." }
@@ -60,9 +61,28 @@ priv fn outside_transaction(sql: str) -> bool {
     let controls = sqltext.tx_controls(sql)
     if !controls.is_empty() && (controls[0].kind == .Begin || controls[0].kind == .Commit || controls[0].kind == .Rollback || controls[0].kind == .RollbackTo) { return true }
     if w[0] == "vacuum" { return true }
-    if w.len() > 1 && (w[0] == "create" || w[0] == "drop") && w[1] == "database" { return true }
-    if w.len() > 1 && w[0] == "alter" && w[1] == "system" { return true }
-    w.contains("concurrently")
+    if w.len() < 2 { return false }
+    if w[0] == "create" || w[0] == "drop" {
+        if w[1] == "database" || w[1] == "tablespace" { return true }
+        let at: u64 = if w[1] == "unique" { 2 } else { 1 }
+        return w.len() > at + 1 && w[at] == "index" && w[at + 1] == "concurrently"
+    }
+    if w[0] == "alter" {
+        if w[1] == "system" { return true }
+        if w[1] != "table" || w[w.len() - 1] != "concurrently" { return false }
+        for n in 2..w.len() - 1 { if w[n] == "detach" && w[n + 1] == "partition" { return true } }
+        return false
+    }
+    if w[0] == "reindex" {
+        for n in 1..w.len() {
+            // Among the options in brackets, or right after what is reindexed.
+            if w[n] == "concurrently" { return n + 1 == w.len() || (w[n + 1] != "off" && w[n + 1] != "false") }
+            if w[n] == "schema" || w[n] == "database" || w[n] == "system" { return true }
+            if w[n] == "index" || w[n] == "table" { return n + 1 < w.len() && w[n + 1] == "concurrently" }
+        }
+    }
+    // Any other use of the word is a name: the statement runs in the transaction.
+    false
 }
 
 /// Whether a transaction is open after these, when they say so themselves. A
@@ -144,6 +164,10 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
     }
     if w.profile.read_only && sqltext.writes(sql) {
         w.tabs[i].query.message = "Not run: this writes, and the connection is read-only"
+        return
+    }
+    if w.profile.read_only && sqltext.lifts_read_only(sql) {
+        w.tabs[i].query.message = "Not run: this would let the session write, and the connection is read-only"
         return
     }
     if w.tabs[i].query.running { return }
@@ -253,6 +277,7 @@ pub fn show_result(mut q: app.QueryTab, index: u64) {
     q.data.columns = [c.name.clone() for c in r.columns]
     q.data.rows = [row.clone() for row in r.rows]
     q.data.numeric = [app.is_number(c.type_oid) for c in r.columns]
+    q.data.long = [app.column_kind(c.type_oid) is .Json for c in r.columns]
     q.data.read_only = .Some("Query results are read-only. Open the table to edit.")
 }
 

@@ -80,7 +80,7 @@ priv fn launch(url: Option<str>) -> Launch {
     let .Some(text) = url else { return .Restore }
     match model.profile_from_url(text) {
         .Some(pair) => .Demo { profile: pair.0.duplicate(), password: pair.1.clone() }
-        .None => .Refuse { message: "VEIN_URL is not a postgres:// URL: nothing was opened" }
+        .None => .Refuse { message: if model.url_refusal(text).starts_with("Not used") { "VEIN_URL gives SSL settings that contradict each other: nothing was opened" } else { "VEIN_URL is not a postgres:// URL: nothing was opened" } }
     }
 }
 
@@ -164,6 +164,7 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
                 let first = s.windows[0].id
                 sh.on_quit(app.Msg { win: front(s), act: .Quit })
                 if timed { sh.every("connect", std.time.millis(4), app.Msg { win: first, act: .Tick }) }
+                if h.tunnelled() { sh.every("tunnel", std.time.millis(1000), app.Msg { win: first, act: .Tick }) }
                 if aging { sh.every("age", std.time.millis(1000), app.Msg { win: first, act: .Tick }) }
                 for fd in watched { sh.fd(fd, app.Msg { win: first, act: .Tick }) }
             }

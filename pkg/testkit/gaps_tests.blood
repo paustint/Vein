@@ -299,7 +299,7 @@ FormName=field;FormHost=field;FormPort=field;FormUser=field;FormPassword=field;F
 FormFolder=field;FormRootCert=field;FormStartup=field;FormSsh=field;ConnSearch=field
 TestConnection=tab;CancelConnect=tab;ToggleAdvanced=tab;FormMenu=tab;PickSslmode=tab;PickEnv=Change environment;PickColour=Change connection colour;ConnectProfile=Connect to
 Menu=tab;Explain=Explain;FormatSql=Format;ClearFilters=Clear filters;CopyConnectionUrl=Copy this connection;PinMatching=Schemas: pin all;UnhideAll=Schemas: unhide all;ToggleSystem=Schemas: system;ShowStructure=Show structure;ToggleFilterRow=Add a column filter;FilterMode=Edit WHERE;ClearWhere=tab
-ApplyUrl=Fill form from URL;DropUrlSettings=tab;CycleEnv=Change environment;ToggleReadOnly=Toggle read-only;CycleColour=Change connection colour
+RetryPage=tab;ImportJsonText=tab;ApplyUrl=Fill form from URL;DropUrlSettings=tab;CycleEnv=Change environment;ToggleReadOnly=Toggle read-only;CycleColour=Change connection colour
 NewConnection=New connection form;SaveProfile=Save connection;Connect=Connect;UseProfile=Use connection
 EditProfile=Edit connection ;DuplicateProfile=Duplicate connection;CopyProfileUrl=Copy URL of connection;AskForgetProfile=Delete connection
 EditConnection=Edit connection;Disconnect=Disconnect;NewWindow=New window;NewQueryTab=New query tab

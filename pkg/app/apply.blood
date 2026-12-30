@@ -198,7 +198,10 @@ priv fn settle_apply(mut x: app.Ctx, mut w: app.Win, tab: u64, move notice: str,
         }
         let again = (applied && reload) || w.tabs[t].table.deferred
         w.tabs[t].table.deferred = false
-        if again && reload { app.load_page(mut x, mut w, t) }
+        if again && reload {
+            w.tabs[t].table.forget_count()
+            app.load_page(mut x, mut w, t)
+        }
     }
 }
 
@@ -211,9 +214,11 @@ priv fn finish_apply(mut x: app.Ctx, mut w: app.Win, tab: u64, failure: str) {
     let notice = "Not saved: $failure"
     if failure.is_empty() {
         let n = w.tabs[i].table.staged.count()
+        let given = if w.tabs[i].table.meta is .Some(m) { w.tabs[i].table.staged.past_sequence(m) } else { [] }
         w.tabs[i].table.staged.clear()
         let suffix = if w.tx is .InTransaction { " (in the open transaction)" } else { "" }
         notice = "Applied $n changes$suffix"
+        if !given.is_empty() { notice.push(". New rows were given values of ${std.text.join(given, ", ")}: the sequence behind it was not moved past them") }
     }
     settle_apply(mut x, mut w, tab, move notice, true)
     if !failure.is_empty() { app.read_theirs(mut x, mut w, i) }

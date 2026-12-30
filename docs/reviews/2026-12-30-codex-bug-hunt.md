@@ -162,3 +162,38 @@ Seven items remain open and four have partial fixes. Status describes the code p
 **13 — Open.** `host/host.blood:51-57,651-658` and `host/tunnel.blood:56` still create the config directory before attempting permission changes, discard chmod results and inherit the process umask for redirected files. On a first launch with permissive defaults or failed chmod, privacy is unconfirmed. Create the directory privately, check its permissions and set umask 077 before shell redirections.
 
 **16 — Open as hardening.** `pq/shim.c:107` still uses ordinary memset immediately before free. Use a guaranteed wipe. `pq/pq.blood:201-207,254-256` narrows lengths and counts, and `pq/shim.c:165-182` checks header availability without validating each payload against remaining bytes. Reject oversized values before packing, allow only the designated NULL sentinel, and require complete records before sending. These are missing guarantees. Static review does not establish an optimized-away wipe or a malformed buffer from normal UI use.
+
+## Outcome (2026-12-30)
+
+Each was checked against the code first. None of the 14 was unreal. Tests are in `testkit/review10_tests.blood` unless another file is named.
+
+| # | | What was done |
+|---|---|---|
+| 1 | fixed | A new path or format takes back the permission to replace and its warning |
+| 2 | fixed | Only `begin atomic` opens a body. Unit tests in `sqltext/statement_tests.blood` |
+| 3 | fixed | Text that is only in a tab stays, without a file; the question says so. A save on its way is waited for |
+| 4 | fixed | Only selected columns are set. A key alone that did not change is "nothing to set" |
+| 5 | fixed | The query on screen is the one its rows answer; Try again asks for the failed one. A failed filter stays as a draft |
+| 6 | fixed | By name and content rather than IDs (DECISIONS 57) |
+| 7 | fixed | Choosing or changing the path drops the preview; an answer to an older question is ignored |
+| 8 | fixed | Plain text refuses such a mix and says why; INSERT writes DEFAULT |
+| 9 | fixed | Exact JSON for export, and the matching choice on import. The plain form warns |
+| 10 | fixed | DDL, SQL export, INSERT copy, import and apply know the identity's mode. The sequence is not moved, which is said |
+| 11 | fixed | DECISIONS 56. Also in `browse_tests` and `review6_tests` |
+| 12 | fixed | Apply, reload, refresh and reconnect forget the count |
+| 13 | fixed | The schema is listed until the list is filtered or its settings change; pins and hidden ones stay as saved |
+| 14 | fixed | A tunnel that ends is noticed within a second, disconnects with ssh's words, and leaves no files |
+
+Security recheck:
+
+- **14 fixed.** `concurrently` counts only in the statements that need it; schema changes refuse a second one in their fields and are checked whole; MERGE … DELETE asks;
+  a read-only connection refuses `set … read write` and its like; WHERE history keeps the read-only guard. A name put together at run time, or a function that writes, is still not seen by the text checks.
+- **5 partly.** Explicit modes win, contradictions are refused, nothing is lowered without a word. Left open by request: the default for new connections stays `prefer`. Left open: showing what was negotiated.
+- **17 fixed** for the empty mode, in save, test, connect and dump. Left open: two accounts can share a catalog cache file; the wrong one is never shown, it is only read again.
+- **6 fixed** for file names. Left open: DDL shown with its origin before it is copied; it is only put on the clipboard, never run.
+- **12 partly.** New query files are 0600 and a new scratch folder is private; a password taken out leaves the Keychain. Left open: secrets inside startup SQL and `options`, and literals in the log beyond the word list.
+- **13 partly.** Programs and tunnels run under umask 077, and the config folder is closed at every start. Left open: refusing to go on when that fails.
+- **15 left open.** A spreadsheet-safe mode has to change text and be marked as such in copy, export and import; that is a feature, not a small fix.
+- **7, 10, 11, 16 left open.** Outside what was asked: memory limits while receiving, the old cancel path of an old libpq, a passfile instead of PGPASSWORD for child programs, a guaranteed wipe.
+
+From `2026-12-30-antigravity-gaps.md`: Enter and a double click on a long, multi-line or JSON value open the viewer where the cell cannot be edited, and Review, Confirm and value viewers take the keyboard. **Fixed.**

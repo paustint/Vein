@@ -69,6 +69,8 @@ pub fn tunnel_listening(output: str, port: u64) -> bool {
 pub fn tunnel_failure(output: str) -> str {
     let kept: Vec<str> = []
     for line in output.lines() {
+        // What -v says of every session, however it ends.
+        if line.starts_with("Transferred:") || line.starts_with("Bytes per second:") || line.starts_with("Authenticated to ") { continue }
         if !line.starts_with("debug") && !line.starts_with("OpenSSH") && !line.trim().is_empty() { kept.push(line.trim().clone()) }
     }
     if kept.is_empty() { return "ssh ended without saying why" }

@@ -1017,7 +1017,7 @@ test "[DDL-01] schemas, tables, columns and indexes are changed through a previe
         t.fill(testkit.sheet().child("value"), "id int); drop schema shop cascade; create table shop.z(y int")
         t.click(sp_button("run"))
         // Only one statement can be sent, whatever is typed.
-        assert t.shows("cannot insert multiple commands") && sp_one("dbx_sp_ddl", "select count(*) from shop.item") == "2"
+        assert t.shows("The brackets do not match") && sp_one("dbx_sp_ddl", "select count(*) from shop.item") == "2"
         t.fill(testkit.sheet().child("value"), "id int primary key, body text")
         t.click(sp_button("run"))
         assert t.shows("Done: Create table")

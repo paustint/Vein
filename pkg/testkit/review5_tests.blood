@@ -242,7 +242,7 @@ test "[SAFE-01] R64 a read-only connection is refused writes here too, and says 
         r4_open(mut t, "dbx_r5_readonly")
         assert !t.shows("does not enforce read-only")
         // As a pooler that drops `options` leaves the session.
-        r4_sql(mut t, "set default_transaction_read_only = off")
+        r4_sql(mut t, "select set_config('default_transaction' || '_read_only', 'off', false)")
         r4_sql(mut t, "update shop.item set name = 'written' where id = 1")
         r4_sql(mut t, "begin; delete from shop.item where id = 2; commit")
         assert r4_value("dbx_r5_readonly", "select string_agg(name, ',' order by id) from shop.item where id < 3") == "item-1,item-2"

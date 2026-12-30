@@ -311,10 +311,18 @@ pub fn apply_sql(rel: model.Relation, meta: model.TableMeta, staged: model.Stage
             places.push("$$$n")
         }
         let col_list = std.text.join(cols, ", ")
+        let given = meta.always().any({ name => cells.any({ c => c.column == name }) })
+        let over = if given { " overriding system value" } else { "" }
         let value_list = std.text.join(places, ", ")
-        out.push(model.Sql { text: "insert into $name ($col_list) values ($value_list) returning tableoid", params })
+        out.push(model.Sql { text: "insert into $name ($col_list)$over values ($value_list) returning tableoid", params })
     }
     out
+}
+
+/// Columns fed by a sequence that new rows give values of their own, which the sequence
+/// does not learn of.
+pub fn Staged.past_sequence(s: model.Staged, meta: model.TableMeta) -> Vec<str> {
+    [c.name.clone() for c in meta.columns if (c.identity || c.default.starts_with("nextval(")) && s.inserts.any({ cells => cells.any({ e => e.column == c.name && e.value.is_some() }) })]
 }
 
 /// The same statements with values written in, for the preview (EDIT-03). Never executed.

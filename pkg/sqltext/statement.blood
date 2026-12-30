@@ -15,6 +15,7 @@ pub enum Hazard {
     Drop
     Truncate
     AlterDrop
+    MergeDelete
 }
 
 @derive(Copy, Eq)
@@ -172,6 +173,7 @@ pub fn find_hazards(sql: str) -> Vec<HazardFinding> {
             out.push(HazardFinding { hazard: .AlterDrop, statement })
         }
         for i in 0..words.len() {
+            if words[i].text == "delete" && i > 0 && words[i - 1].text == "then" { out.push(HazardFinding { hazard: .MergeDelete, statement }) }
             if words[i].text == "delete" && word_is(words, i + 1, "from") && !has_at_depth(words, i, "where") {
                 out.push(HazardFinding { hazard: .DeleteWithoutWhere, statement })
             }
@@ -187,6 +189,31 @@ pub fn find_hazards(sql: str) -> Vec<HazardFinding> {
 /// comments and quoted names are not considered, and nor is what a function does.
 pub fn writes(sql: str) -> bool {
     for words in statement_words(sql) { if words_write(words, sql) { return true } }
+    false
+}
+
+/// Whether any statement would let the session or its transaction write again after it was
+/// made read-only. Not for what a function or a computed name hides.
+pub fn lifts_read_only(sql: str) -> bool {
+    for words in statement_words(sql) {
+        let first: view str = words[0].text
+        if first == "begin" || first == "start" || first == "set" {
+            for i in 1..words.len() { if words[i].text == "write" && words[i - 1].text == "read" { return true } }
+        }
+        let text = std.text.ascii_lower_str(sql[words[0].start..words[words.len() - 1].end].clone())
+        if !text.contains("transaction_read_only") { continue }
+        for w in words { if w.text == "set_config" { return true } }
+        if first != "set" { continue }
+        let parts = std.text.split(text, "transaction_read_only")
+        let value = ""
+        let last: view str = parts[parts.len() - 1]
+        for i in 0..last.len() {
+            let c = last.byte(i)
+            if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { value.push(last[i..i + 1]) }
+        }
+        let stays: Vec<str> = ["on", "toon", "true", "totrue", "yes", "toyes", "1", "to1"]
+        if !stays.contains(value) { return true }
+    }
     false
 }
 
@@ -272,10 +299,11 @@ priv fn words_of(sql: str, tokens: Vec<Token>) -> Vec<Vec<Word>> {
         if t.kind is .Comment { continue }
         let text = word_text(sql, t)
         if text == ")" && parens > 0 { parens -= 1 }
-        if (t.kind is .Keyword) && defines_routine(current) {
-            // A parameter may be named `begin`; a body never opens inside parentheses.
-            if (text == "begin" && parens == 0) || (text == "case" && blocks > 0) { blocks += 1 }
-            if text == "end" && blocks > 0 { blocks -= 1 }
+        if blocks > 0 {
+            if (t.kind is .Keyword) && text == "case" { blocks += 1 }
+            if (t.kind is .Keyword) && text == "end" { blocks -= 1 }
+        } else if text == "atomic" && parens == 0 && defines_routine(current) && opens_body(current) {
+            blocks = 1
         }
         let ends = text == ";" && parens == 0 && blocks == 0
         let opens = text == "("
@@ -300,6 +328,14 @@ priv fn word_text(sql: str, t: Token) -> str {
     } else {
         ""
     }
+}
+
+/// Whether the last of `words` is the BEGIN that ATOMIC makes a body of, and not a name.
+priv fn opens_body(words: Vec<Word>) -> bool {
+    let n = words.len()
+    if n < 2 || words[n - 1].text != "begin" { return false }
+    let before: view str = words[n - 2].text
+    before != "." && before != "function" && before != "procedure"
 }
 
 priv fn defines_routine(words: Vec<Word>) -> bool {

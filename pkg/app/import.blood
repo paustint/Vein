@@ -18,6 +18,8 @@ pub struct ImportPlan {
     pub null_text: str = ""
     /// JSON: `""` is read as NULL.
     pub empty_is_null: bool = false
+    /// JSON: a string for a JSON column holds JSON, instead of being a JSON string.
+    pub json_text: bool = false
     /// Column names in the file.
     pub columns: Vec<str> = []
     /// The first rows, as they would be staged.
@@ -35,6 +37,9 @@ pub struct ImportPlan {
 }
 
 pub fn ImportPlan.is_json(p: app.ImportPlan) -> bool { std.text.ascii_lower_str(p.path.clone()).ends_with(".json") }
+
+/// Whether a file column goes to a table column that holds JSON.
+priv fn ImportPlan.fills_json(p: app.ImportPlan) -> bool { p.mapping.any({ m => p.json.contains(m) }) }
 
 /// What stands between the fields of a file that is not JSON.
 pub fn ImportPlan.separator(p: app.ImportPlan) -> u8 {
@@ -61,7 +66,7 @@ priv fn parsed(p: app.ImportPlan) -> Result<sqltext.ImportTable, str> {
     if p.is_json() {
         let raw: Vec<str> = []
         for c in 0..p.mapping.len() { if p.json.contains(p.mapping[c]) { raw.push(p.columns[c].clone()) } }
-        let table = sqltext.parse_json_rows(p.text, raw) catch { sqltext.JsonImportError { line, .. } => return .Err("Invalid JSON near line $line") }
+        let table = sqltext.parse_json_rows(p.text, if p.json_text { [] } else { [c.clone() for c in raw] }) catch { sqltext.JsonImportError { line, .. } => return .Err("Invalid JSON near line $line") }
         if p.empty_is_null {
             for r in 0..table.rows.len() {
                 for c in 0..table.rows[r].len() {
@@ -207,6 +212,7 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
             if p.is_json() {
                 app.bar(mut v, "options", l.raised) { mut v =>
                     app.button(mut v, "empty", if p.empty_is_null { "Empty strings: NULL" } else { "Empty strings: kept empty" }, l.item, .ImportEmptyIsNull)
+                    if p.fills_json() { app.button(mut v, "jsontext", if p.json_text { "Strings for JSON columns: hold JSON" } else { "Strings for JSON columns: are JSON strings" }, l.item, .ImportJsonText) }
                     v.label("JSON null and missing keys are NULL")
                 }
             } else {

@@ -162,16 +162,37 @@ pub fn renamed(mut s: app.App, from: str, to: str) {
     s.ctx.outbox.push(app.Effect.ListScratch)
 }
 
+/// Whether a tab of any window holds text of `file` that is not in it.
+pub fn holds_unsaved(s: app.App, file: str) -> bool {
+    for w in s.windows { for t in w.tabs { if t.kind is .Query && t.query.file == file && t.query.only_here() { return true } } }
+    false
+}
+
+priv fn QueryTab.only_here(q: app.QueryTab) -> bool { q.unsaved || q.conflicted }
+
+/// Closes what showed the file. Text that never reached it stays, in a tab of no file.
 pub fn deleted(mut s: app.App, file: str) {
     for k in 0..s.windows.len() {
         let t: u64 = 0
         while t < s.windows[k].tabs.len() {
-            if s.windows[k].tabs[t].kind is .Query && s.windows[k].tabs[t].query.file == file {
+            if !(s.windows[k].tabs[t].kind is .Query) || s.windows[k].tabs[t].query.file != file {
+                t += 1
+            } else if s.windows[k].tabs[t].query.saving > 0 {
+                // Typed after the delete was sent: that save makes the file again, or says why not.
+                t += 1
+            } else if s.windows[k].tabs[t].query.only_here() {
+                s.windows[k].tabs[t].query.file = ""
+                s.windows[k].tabs[t].query.folder = ""
+                s.windows[k].tabs[t].title = "New query"
+                s.windows[k].tabs[t].query.unsaved = true
+                s.windows[k].tabs[t].query.conflicted = false
+                s.windows[k].tabs[t].query.overwriting = false
+                s.windows[k].tabs[t].query.message = "$file was deleted. This text was not saved in it and is only here: type to save it to a new file"
+                t += 1
+            } else {
                 let _ = try s.windows[k].tabs.remove(t)
                 // The same tab stays in front when one before it goes.
                 if (t < s.windows[k].active || s.windows[k].active >= s.windows[k].tabs.len()) && s.windows[k].active > 0 { s.windows[k].active -= 1 }
-            } else {
-                t += 1
             }
         }
     }

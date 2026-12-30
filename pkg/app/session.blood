@@ -53,7 +53,7 @@ pub struct SessionFile {
     pub windows: Vec<app.SessionWindow> = []
 }
 
-priv const OPS: [model.FilterOp; 12] = [.Eq, .Ne, .Lt, .Le, .Gt, .Ge, .Contains, .StartsWith, .IsNull, .NotNull, .In, .NotIn]
+priv const OPS: [model.FilterOp; 14] = [.Eq, .Ne, .Lt, .Le, .Gt, .Ge, .Contains, .StartsWith, .IsNull, .NotNull, .In, .NotIn, .Distinct, .NoneOf]
 
 /// A filter this version does not know is left out rather than taken for another.
 priv fn query_of(t: app.SessionTab) -> model.Query {

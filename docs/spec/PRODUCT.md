@@ -19,7 +19,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CONN-01 | P0 | Create, edit, duplicate, delete saved connections; folders, search, colour, environment tag (dev/staging/prod) |
 | CONN-02 | P0 | Paste a `postgres://` URL to fill the form; copy a connection as URL (password omitted) |
 | CONN-03 | P0 | Password in macOS Keychain, never in the config file or logs |
-| CONN-04 | P0 | SSL modes and root cert as libpq supports them; connection errors shown verbatim with SQLSTATE |
+| CONN-04 | P0 | SSL modes and root cert as libpq supports them, never weakened without a word, contradictions refused; connection errors shown verbatim with SQLSTATE |
 | CONN-05 | P1 | SSH tunnel using system `ssh` (respects ~/.ssh/config, agent, jump hosts) |
 | CONN-06 | P1 | Startup SQL per connection |
 | CONN-07 | P0 | Connect and disconnect never freeze the UI; lost connection is shown and can be reconnected |
@@ -52,10 +52,10 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | DATA-01 | P0 | Virtualized grid with row and column scrolling |
 | DATA-02 | P0 | Paging (default 300 rows): keyset on a unique key, OFFSET otherwise; never an automatic count(*) |
 | DATA-03 | P0 | Sort by column(s), server side |
-| DATA-04 | P0 | Quick filter per column (equals, contains, null, in list) and filter from a cell's value |
+| DATA-04 | P0 | Quick filter per column (equals, contains, null, in list) and filter from a cell's value; excluding a value keeps NULLs |
 | DATA-05 | P0 | Free-form WHERE box with history |
 | DATA-06 | P0 | Show/hide and find columns |
-| DATA-07 | P0 | NULL visibly distinct from empty string; large/JSON values open in a viewer |
+| DATA-07 | P0 | NULL visibly distinct from empty string; large/JSON values open in a viewer, editable or not |
 | DATA-08 | P1 | Record sidebar (one row as a form) |
 | DATA-09 | P1 | Follow a foreign key |
 | DATA-10 | P1 | Resize and reorder columns, remembered per table |

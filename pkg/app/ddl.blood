@@ -76,6 +76,26 @@ pub fn Ddl.labels(d: app.Ddl) -> (str, str, str, str, str) {
 
 priv fn q(name: str) -> str { sqltext.quote_ident(name) ?? "" }
 
+/// Why SQL typed into a field would be more than the one thing asked for, or empty. The
+/// drop warning goes by the operation picked, so the text must not hold another.
+priv fn stray(op: app.DdlOp, text: str) -> str {
+    let list = op is .CreateTable || op is .CreateIndex
+    let open: Vec<str> = []
+    for t in sqltext.tokenize(text) {
+        let word = text[t.start..t.end].clone()
+        if t.kind is .Comment { return "Take the comment out: it could hide the rest of the statement" }
+        if !(t.kind is .Punct) { continue }
+        if word == ";" { return "One statement at a time: take the ; out" }
+        if word == "(" || word == "[" { open.push(move word) }
+        else if word == ")" || word == "]" {
+            let wants = if word == ")" { "(" } else { "[" }
+            if open.is_empty() || open[open.len() - 1] != wants { return "The brackets do not match: a $word closes nothing" }
+            let _ = try open.pop()
+        } else if word == "," && open.is_empty() && !list { return "One change at a time: take the comma out" }
+    }
+    if open.is_empty() { "" } else { "The brackets do not match: a ${open[open.len() - 1]} is not closed" }
+}
+
 /// The one statement this is, or why there is none yet. Types, defaults and
 /// column lists are SQL the user writes; names are quoted.
 pub fn Ddl.sql(d: app.Ddl) -> (str, str) {
@@ -85,6 +105,10 @@ pub fn Ddl.sql(d: app.Ddl) -> (str, str) {
     if d.name.is_empty() && !(d.op is .CreateIndex) { return ("", "Fill in the name") }
     if value.is_empty() && !labels.3.is_empty() && !(d.op is .ColumnDefault) { return ("", "Fill in: ${labels.3}") }
     if d.schema.contains("\0") || d.table.contains("\0") || d.name.contains("\0") || value.contains("\0") { return ("", "A NUL byte cannot be stored") }
+    if d.op is .CreateTable || d.op is .CreateIndex || d.op is .AddColumn || d.op is .ColumnType || d.op is .ColumnDefault {
+        let why = stray(d.op, value)
+        if !why.is_empty() { return ("", move why) }
+    }
     let schema = q(d.schema)
     let table = "$schema.${q(d.table)}"
     let named = "$schema.${q(d.name)}"
@@ -149,6 +173,7 @@ pub fn run_ddl(mut x: app.Ctx, mut w: app.Win) {
     let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
     let d = move ddl
     let made = d.sql()
+    let drops = d.drops() || !sqltext.find_hazards(made.0).is_empty()
     let refusal = if !made.1.is_empty() {
         made.1.clone()
     } else if !(w.conn is .Connected) {
@@ -165,10 +190,10 @@ pub fn run_ddl(mut x: app.Ctx, mut w: app.Win) {
     if d.running {}
     else if !refusal.is_empty() {
         d.message = move refusal
-    } else if (d.drops() || w.profile.production()) && !d.confirmed {
+    } else if (drops || w.profile.production()) && !d.confirmed {
         d.confirmed = true
         let where_ = if w.profile.production() { " on the PRODUCTION database ${w.profile.dbname}" } else { "" }
-        d.message = if d.drops() { "This removes it and what it holds$where_. Press Run again to do it." } else { "This changes the schema$where_. Press Run again to do it." }
+        d.message = if drops { "This removes it and what it holds$where_. Press Run again to do it." } else { "This changes the schema$where_. Press Run again to do it." }
     } else {
         app.begin_if_manual(mut x, mut w, made.0)
         // Parameters or not, this protocol takes one statement and no more.

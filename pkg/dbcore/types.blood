@@ -39,7 +39,13 @@ pub struct CellPos {
 }
 
 @derive(Copy, Eq)
-pub enum ExportFormat { Csv, Json, Sql }
+pub enum ExportFormat {
+    Csv
+    Json
+    Sql
+    /// JSON whose JSON columns are strings, so that `null` only ever is SQL NULL.
+    ExactJson
+}
 
 /// Where a statement's rows go instead of into memory.
 pub struct ExportTo {
@@ -51,6 +57,8 @@ pub struct ExportTo {
     pub table: str = "export"
     /// Columns left out of SQL output, which the database fills itself.
     pub skip: Vec<str> = []
+    /// GENERATED ALWAYS identities, which SQL output has to override to keep their values.
+    pub always: Vec<str> = []
 }
 
 @derive(Copy, Eq, Show)

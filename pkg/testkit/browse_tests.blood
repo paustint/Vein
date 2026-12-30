@@ -193,7 +193,7 @@ test "[DATA-04] filter by a cell's value, exclude it, filter by several, and by 
         assert br_rows(t) == 300
         t.click_at(x, y)
         t.chord('k')
-        assert t.shows("price != 2")
+        assert t.shows("price is distinct from 2")
         t.run_command("clear filters")
         let (sx, sy) = t.cell(5, 2)
         t.click_at(sx, sy)

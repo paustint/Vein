@@ -25,13 +25,16 @@ pub enum UrlFault {
     BadPort
     BadParameter
     MultipleHosts
+    /// Two settings of how the connection is protected that do not say the same.
+    TlsConflict
 }
 
 @derive(Copy, Eq)
 pub struct UrlError { pub fault: UrlFault }
 
 /// `postgres://` or `postgresql://` as libpq reads it. Query `host`, `port`, `user`,
-/// `password` and `dbname` override the authority, and `ssl=true` is `sslmode=require`.
+/// `password` and `dbname` override the authority. `ssl=true` is `sslmode=require` where no
+/// `sslmode` says something stronger, wherever in the URL each stands.
 /// Surrounding whitespace from a paste is ignored.
 pub fn parse_postgres_url(url: str) -> ConnParams fails { UrlError } {
     let u = url.trim()
@@ -85,6 +88,7 @@ pub fn parse_postgres_url(url: str) -> ConnParams fails { UrlError } {
     if authority_end < query_at {
         p.dbname = percent_decode(rest[authority_end + 1..query_at])?
     }
+    let ssl = false
     if query_at < rest.len() {
         let query = rest[query_at + 1..].clone()
         for pair in std.text.split(query, "&") {
@@ -105,13 +109,28 @@ pub fn parse_postgres_url(url: str) -> ConnParams fails { UrlError } {
             } else if key == "dbname" {
                 p.dbname = value
             } else if key == "ssl" && value == "true" {
-                p.params.push(ConnParam { key: "sslmode", value: "require" })
+                ssl = true
+            } else if key == "sslmode" || key == "sslrootcert" {
+                if param_value(p.params, key) is .Some(before) {
+                    if before != value { fail UrlError { fault: .TlsConflict } }
+                } else { p.params.push(ConnParam { key, value }) }
             } else {
                 p.params.push(ConnParam { key, value })
             }
         }
     }
+    if ssl {
+        match param_value(p.params, "sslmode") {
+            .None => p.params.push(ConnParam { key: "sslmode", value: "require" }),
+            .Some(mode) => if mode != "require" && mode != "verify-ca" && mode != "verify-full" { fail UrlError { fault: .TlsConflict } },
+        }
+    }
     p
+}
+
+priv fn param_value(params: Vec<ConnParam>, key: str) -> Option<str> {
+    for k in params { if k.key == key { return .Some(k.value.clone()) } }
+    .None
 }
 
 priv fn first_of(s: str, from: u64, a: u8, b: u8) -> u64 {
