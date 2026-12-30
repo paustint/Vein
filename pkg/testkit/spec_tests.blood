@@ -1155,6 +1155,15 @@ test "[CONN-05] a tunnel is ready only once ssh has its listener, not when it sa
     assert !host.tunnel_listening("${early}debug1: channel 0: new [port listener]\n", 5001)
 }
 
+test "[CONN-05] tunnel ports stay below those the system hands out by itself" {
+    provide { std.sys.Host } {
+        for n in 0..500 {
+            let port = host.pick_port(n)
+            assert port >= 20000 && port < 32768
+        }
+    }
+}
+
 test "[CONN-05] a tunnel whose port is taken is opened again on another" {
     provide { pq.Libpq, std.sys.Host } {
         sp_seed("dbx_sp_crowded")
@@ -1167,7 +1176,8 @@ test "[CONN-05] a tunnel whose port is taken is opened again on another" {
         t.host.ssh = ["python3", "-I", "$root/fake_ssh.py"]
         sp_tunnel_form(mut t, "dbx_sp_crowded", "crowded")
         assert t.s.app.windows[0].conn is .Connected
-        assert std.text.split(sp_read("$root/ssh.log"), "\"pid\"").len() == 3
+        // The first port is refused by the script; another program may hold the next.
+        assert std.text.split(sp_read("$root/ssh.log"), "\"pid\"").len() >= 3
         t.connection_menu("disconnect")
         sp_drop("dbx_sp_crowded")
     }

@@ -43,7 +43,7 @@ case "${1:-start}" in
     fi
     "$PG_BIN/pg_ctl" -D "$DATA" status >/dev/null 2>&1 || \
       "$PG_BIN/pg_ctl" -D "$DATA" -l "$LOCAL/pg.log" -w \
-        -o "-p $PORT -k /tmp -c listen_addresses=127.0.0.1 -c max_locks_per_transaction=512 -c max_connections=300" start >/dev/null
+        -o "-p $PORT -k /tmp -c listen_addresses=127.0.0.1 -c max_locks_per_transaction=512 -c max_connections=300 -c fsync=off" start >/dev/null
     echo "postgres ready: postgres://postgres:testpw@127.0.0.1:$PORT/postgres" ;;
   start-tls)
     certs

@@ -43,3 +43,13 @@ Fixed all five. A conflict shows the whole row at the key and changes it only by
 undoing over NULL is no change; the read-only wrapper for manual commit is gone, with `sqltext/plain_read.blood`; Replace all is one editor
 act that keeps every other line ending and has no limit. Found on the way: undo in a text with mixed line endings gave the lines
 it brought back the wrong ones, and loading a text kept the old text's endings. Tests in `testkit/review8_tests.blood`.
+
+## 2026-12-29 flaky tests, and what was left of the usability audit
+The flakes had four causes. A real race: PostgreSQL ignores a cancel that arrives before it has begun the statement, so a quick Stop
+could be lost and the query run on; the driver repeats it until the statement ends, and twice on disconnect (test holds a backend still
+with SIGSTOP to force it). Tunnel ports were picked from the range the system hands out itself; now below it. A test connected to
+`template1`, which makes every `create database` beside it fail. Speed tests judged a busy machine; they take the best run now, and hold the
+release budget only in release. `check.sh` allows 90 s a test and lets one suite run at a time; `pg-test.sh` starts the server with
+`fsync=off` (from its next start). Proof: 4 suite runs beside 24 busy loops and 4 on a quiet machine, 421 of 421 each time.
+New: Stop and Hide for dump and restore, progress and Stop in the pending bar, names offered under the word, sidebar resizes and
+remembers, Copy plan, screenshots in the README (`scripts/shots.sh`).

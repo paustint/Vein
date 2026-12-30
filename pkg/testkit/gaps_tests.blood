@@ -67,7 +67,7 @@ priv fn gp_text(t: testkit.Harness) -> str {
     w.tabs[w.active].query.editor.text_lf().to_owned()
 }
 
-priv fn gp_suggest(n: u64) -> ui.Id { testkit.in_body("suggest").child("s$n") }
+priv fn gp_suggest(n: u64) -> ui.Id { ui.key("win").child("all").child("suggest").child("list").child("s$n") }
 
 priv fn gp_dialog(name: str) -> ui.Id { testkit.sheet().child("actions").child(name) }
 
@@ -154,6 +154,143 @@ test "[SQL-09] names are offered while typing: Tab takes the first, and Enter st
     }
 }
 
+priv fn gp_rect(t: testkit.Harness, id: ui.Id) -> ui.Rect {
+    let .Some(r) = t.w.rect_of(id) else { assert false; return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    r
+}
+
+test "[SQL-09] the names hang from the word being typed, and stand on it near the bottom" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_caret")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_gp_caret")
+        t.cmd('t')
+        let area = app.editor_focus_id(t.active_tab())
+        let list = ui.key("win").child("all").child("suggest").child("list")
+        gp_type(mut t, "sel")
+        let first = gp_rect(t, list)
+        let page = gp_rect(t, area)
+        assert first.y >= page.y + editor.LINE_H && first.y < page.y + editor.LINE_H + 6.0
+        assert first.x > page.x && first.x < page.x + 80.0
+        // Further along the line and further down, it follows; the find bar moves it with the text.
+        gp_clear(mut t)
+        gp_type(mut t, "select 1, 2, 3\n  from sel")
+        let second = gp_rect(t, list)
+        assert second.y == first.y + editor.LINE_H && second.x > first.x
+        t.key(.Escape)
+        t.cmd('f')
+        t.click(area)
+        t.key(.End, ui.Mods { cmd: true })
+        t.key(.Backspace)
+        let third = gp_rect(t, list)
+        assert third.y - gp_rect(t, area).y == second.y - page.y
+        // The page beside it still takes the pointer.
+        t.click_at(page.x + 60.0, gp_rect(t, area).y + 5.0)
+        assert t.w.rect_of(list).is_none() && t.s.app.windows[0].tabs[0].query.editor.caret() < 5
+        gp_clear(mut t)
+        for _ in 0..80 { t.key(.Enter) }
+        gp_type(mut t, "co")
+        let last = gp_rect(t, list)
+        assert last.y + last.h <= 820.0 && last.y > 300.0
+        let top = t.s.app.windows[0].tabs[0].query.editor.top
+        let line = gp_rect(t, area).y + (80 - top).to_f32() * editor.LINE_H
+        assert last.y + last.h <= line && last.y + last.h > line - 6.0
+        // Scrolled out of sight it is not offered, so Tab does not take it.
+        t.send(.Wheel { x: page.x + 60.0, y: page.y + 60.0, dy: -4000.0, dx: 0.0, precise: true })
+        if t.s.app.windows[0].tabs[0].query.editor.top == top { t.send(.Wheel { x: page.x + 60.0, y: page.y + 60.0, dy: 4000.0, dx: 0.0, precise: true }) }
+        assert t.w.rect_of(list).is_none()
+        gp_drop("dbx_gp_caret")
+    }
+}
+
+test "[SQL-10] a plan is copied as text, from its button and the palette" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_plan")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_gp_plan")
+        t.cmd('t')
+        let copy = testkit.in_body("head").child("copy_plan")
+        t.type_text("select * from generate_series(1, 5) n order by n")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.w.rect_of(copy).is_none()
+        t.click(testkit.in_body("actions").child("explain"))
+        assert t.shows("Sort Key")
+        t.click(copy)
+        let lines = t.clipboard.lines()
+        assert lines.len() >= 3 && lines[0].starts_with("Sort  (cost=") && lines[1].starts_with("  Sort Key: ") && !t.clipboard.contains("QUERY PLAN")
+        assert t.shows("Copied the plan")
+        t.clipboard = ""
+        t.run_command("copy the plan")
+        assert t.clipboard.starts_with("Sort  (cost=")
+        gp_drop("dbx_gp_plan")
+    }
+}
+
+test "[WIN-05] the sidebar is as wide as it was dragged, here, in new windows and after a restart" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_side")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let side = testkit.root().child("cols").child("side")
+        let page = testkit.root().child("cols").child("main")
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            t.connect("dbx_gp_side")
+            t.click_schema("shop")
+            let edge = gp_rect(t, side).x + gp_rect(t, side).w
+            assert gp_rect(t, side).w == theme.SIDE_W
+            t.send(.Move { x: edge + 1.0, y: 400.0 })
+            assert t.s.app.windows[0].pointer == ui.PointerCursor.ResizeEW
+            t.send(.Down { x: edge + 1.0, y: 400.0 })
+            t.send(.Move { x: edge + 101.0, y: 410.0 })
+            assert gp_rect(t, side).w == theme.SIDE_W + 100.0
+            // Nothing is written until it is let go.
+            assert !gp_read("$root/config/prefs.json").contains("352")
+            t.send(.Up { x: edge + 101.0, y: 410.0 })
+            assert gp_read("$root/config/prefs.json").contains("352")
+            assert gp_rect(t, page).x == gp_rect(t, side).x + theme.SIDE_W + 101.0
+            t.send(.Move { x: 700.0, y: 410.0 })
+            assert gp_rect(t, side).w == theme.SIDE_W + 100.0 && t.s.app.windows[0].pointer != ui.PointerCursor.ResizeEW
+            // Neither side of it can be squeezed away.
+            t.send(.Down { x: edge + 101.0, y: 400.0 })
+            t.send(.Move { x: 5.0, y: 400.0 })
+            assert gp_rect(t, side).w >= 180.0
+            t.send(.Move { x: 1275.0, y: 400.0 })
+            assert gp_rect(t, page).w >= 400.0
+            t.send(.Move { x: edge + 101.0, y: 400.0 })
+            t.send(.Up { x: edge + 101.0, y: 400.0 })
+            assert gp_rect(t, side).w == theme.SIDE_W + 100.0
+            t.cmd('n')
+            assert t.s.app.windows[1].side_w == theme.SIDE_W + 100.0
+        }
+        let keys: Map<str, str> = []
+        let t = testkit.restart(root, move keys)
+        defer t.close()
+        t.connect("dbx_gp_side")
+        assert t.s.app.windows[0].side_w == theme.SIDE_W + 100.0 && gp_rect(t, side).w == theme.SIDE_W + 100.0
+        t.run_command("sidebar: narrower")
+        assert gp_rect(t, side).w == theme.SIDE_W + 60.0
+        let edge = gp_rect(t, side).x + gp_rect(t, side).w
+        for _ in 0..2 {
+            t.send(.Down { x: edge + 1.0, y: 400.0 })
+            t.send(.Up { x: edge + 1.0, y: 400.0 })
+        }
+        assert gp_rect(t, side).w == theme.SIDE_W
+        // Preferences written before there was a width are still read.
+        let .Some(old) = model.decode_prefs("{\"version\":1,\"connections\":[]}") else { assert false; return }
+        assert old.side_width == 0
+        gp_drop("dbx_gp_side")
+    }
+}
+
 /// Where each act that a control sends can be had without the pointer. "key" is a
 /// binding on the field or window, "tab" a control that Tab reaches and Enter
 /// presses, "field" a field that Tab reaches, anything else a palette command.
@@ -180,7 +317,7 @@ Grid=Focus results grid;NextPage=Next page;PrevPage=Previous page;CountRows=Coun
 InsertRow=Insert row;DuplicateRow=Duplicate row;DeleteRows=Delete rows;SetNull=Set cell to NULL;ColumnsDialog=Columns:;ShowAllColumns=Show all columns
 ImportDialog=Import CSV;ExportDialog=Export to file;Review=Apply staged;Discard=Discard staged
 FilterColumn=field;FilterValue=field;WhereText=field;CycleFilterOp=Change filter operator;AddFilter=key;ApplyWhere=key
-HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;CopyDdl=Copy table DDL;RecordField=Edit the row in the record;RecordNull=tab;RecordRow=Record: next;SplitDrag=Split: more;SplitBy=Split: put
+HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;CopyDdl=Copy table DDL;RecordField=Edit the row in the record;RecordNull=tab;RecordRow=Record: next;SplitDrag=Split: more;SplitBy=Split: put;SideDrag=Sidebar: wider;SideBy=Sidebar: put;CopyPlan=tab
 Editor=Focus editor;RunStatement=Run statement;RunAll=Run all;Cancel=Cancel running;ReloadScratch=Reload file;ShowResult=Show result
 SuggestPick=key;SuggestClose=key;Complete=Complete name;QueryHistory=Query history;FocusWhere=Edit WHERE
 FilterByCell=Filter by this cell;FilterFromMenu=Filter by this cell;FollowKey=Follow foreign;ToggleRecord=Record sidebar;ToggleSide=Sidebar: show;OverwriteScratch=tab;DumpCopy=tab
@@ -190,7 +327,7 @@ HistoryMove=key;HistoryAccept=key;UseHistory=key;ColumnsText=field;ColumnsMove=k
 ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab;ConfirmDelete=tab
 OpenCell=View cell value;SwapValue=tab;CellSave=key;CellNull=tab;CellEmpty=tab;CellFormat=tab;CellEscape=key;Find=Find and replace;FindText=field;FindStep=key;FindExact=tab;FindClose=key;ReplaceText=field;ReplaceOne=key;ReplaceAll=tab;ReadTheirs=tab;KeepTheirs=tab;KeepMine=tab
 NameText=field;NameAccept=key;FolderText=field;FolderAccept=key
-DumpPath=field;DumpCycleFormat=tab;DumpCycleContent=tab;DumpRun=tab
+DumpPath=field;DumpCycleFormat=tab;DumpCycleContent=tab;DumpRun=tab;DumpStop=tab
 Browse=tab;ImportDelimiter=tab;ImportTarget=tab;DialogPath=field;Import=key;Export=tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab
 DdlSchema=field;DdlTable=field;DdlName=field;DdlValue=field;DdlFlag=tab;DdlRun=tab
 QueryLogText=field;QueryLogMove=key;QueryLogAccept=key;UseQuery=key

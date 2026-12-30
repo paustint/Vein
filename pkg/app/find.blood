@@ -13,6 +13,9 @@ pub struct Find {
     pub from: u64 = 0
 }
 
+/// The bar and the line under it.
+pub const FIND_BAR_H: f32 = theme.TOOLBAR_H + 1.0
+
 pub fn find_bar_id() -> ui.Id { app.body_id().child("find") }
 /// Each tab has a field of its own, so that undo stays in the tab.
 pub fn find_field_id(tab: u64) -> ui.Id { find_bar_id().child("text$tab") }

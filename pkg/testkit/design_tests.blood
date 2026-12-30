@@ -61,12 +61,15 @@ test "[CONN-08] Test connection tries the form's settings without connecting the
 
 test "[CONN-01] a click picks a saved connection and Save keeps it, a double click connects" {
     provide { pq.Libpq, std.sys.Host } {
+        // Not template1: a connection there makes every other test's `create database` fail.
+        testkit.exec("postgres", "drop database if exists dbx_ds_second with (force)")
+        testkit.exec("postgres", "create database dbx_ds_second")
         let dir = std.r#test.TempDir.with_prefix("vein")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
         ds_save(mut t, "first", "postgres", testkit.PASSWORD)
-        ds_save(mut t, "second", "template1", testkit.PASSWORD)
+        ds_save(mut t, "second", "dbx_ds_second", testkit.PASSWORD)
         assert t.s.app.profiles.len() == 2
         t.click(app.saved_id(0))
         assert t.s.app.windows[0].form.editing == "first" && t.s.app.windows[0].form.password == testkit.PASSWORD
@@ -79,8 +82,9 @@ test "[CONN-01] a click picks a saved connection and Save keeps it, a double cli
         assert !(t.s.app.windows[0].conn is .Connected)
         t.send(.Down { x: r.x + 60.0, y: r.y + 12.0 })
         t.send(.Up { x: r.x + 60.0, y: r.y + 12.0 })
-        assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[0].profile.dbname == "template1"
-        assert app.window_title(t.s.app.windows[0]) == "second · template1"
+        assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[0].profile.dbname == "dbx_ds_second"
+        assert app.window_title(t.s.app.windows[0]) == "second · dbx_ds_second"
+        testkit.exec("postgres", "drop database if exists dbx_ds_second with (force)")
     }
 }
 

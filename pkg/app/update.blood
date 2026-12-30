@@ -1588,7 +1588,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 /// looking around: an act that is not known here must not cost what was typed.
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
-    let looking = act is .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
+    let looking = act is .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
     let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
@@ -1952,6 +1952,19 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let h = s.windows[i].tabs[t].grid.view_h
             app.grid_apply(mut s.windows[i].tabs[t], .Key { key: if delta < 0 { .Up } else { .Down }, shift: false, cmd: false, w, h })
         }
+        .SideDrag { phase, x } => app.drag_side(mut s.ctx, mut s.windows[i], phase, x)
+        .SideBy { delta } => {
+            s.windows[i].side_hidden = false
+            s.windows[i].side_grab = .None
+            s.windows[i].side_w = if delta == 0.0 { theme.SIDE_W } else { app.fit_side(s.windows[i], app.side_width(s.windows[i]) + delta) }
+            app.keep_side(mut s.ctx, s.windows[i])
+        }
+        .CopyPlan => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            if !app.is_plan(s.windows[i].tabs[t].query) { return }
+            app.copy_out(mut s.ctx, app.plan_text(s.windows[i].tabs[t].query))
+            s.windows[i].status = "Copied the plan"
+        }
         .SplitDrag { phase, y, h } => {
             if active_tab(s.windows[i]) is .Some(t) { app.drag_split(mut s.windows[i].tabs[t].query, phase, y, h) }
         }
@@ -2099,7 +2112,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 if s.windows[i].find_tab(tab) is .Some(t) { app.run_sql(mut s.ctx, mut s.windows[i], t, sql, at) }
             }
         }
-        .Cancel => cancel(mut s.ctx, mut s.windows[i])
+        .Cancel => {
+            // The program in front is what is meant, not a statement behind it.
+            if s.windows[i].dialog is .Dump { dump } && dump.running { app.stop_dump(mut s.ctx, mut s.windows[i]) } else { cancel(mut s.ctx, mut s.windows[i]) }
+        }
         .ShowResult { index } => {
             let t = s.windows[i].active
             if t < s.windows[i].tabs.len() {
@@ -2159,13 +2175,17 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 s.windows[i].status = "Not exported: $path exists"
             }
         }
-        .DumpExists { run } => app.edit_dump(mut s.ctx, mut s.windows[i], { mut d => {
+        .DumpExists { run } => {
+            // Hidden before it could answer: it has a question now.
+            if s.windows[i].dialog is .Closed && std.mem.replace(mut s.windows[i].tool, .None) is .Some(hidden) { s.windows[i].dialog = .Dump { dump: move hidden } }
+            app.edit_dump(mut s.ctx, mut s.windows[i], { mut d => {
             if d.run == run {
                 d.running = false
                 d.replace = true
                 d.output = "${d.path} exists. Press Run again to replace it."
             }
-        } }, true)
+            } }, true)
+        }
         .ScratchReloaded { tab, text, seen } => {
             if s.windows[i].find_tab(tab) is .Some(t) {
                 if s.windows[i].tabs[t].query.overwriting {
@@ -2295,6 +2315,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let password = s.windows[i].password.clone()
             app.run_dump(mut s.ctx, mut s.windows[i], password)
         }
+        .DumpStop => app.stop_dump(mut s.ctx, mut s.windows[i])
         .DumpCopy => {
             let command = match s.windows[i].dialog { .Dump { dump, .. } => app.dump_command(dump, s.windows[i].tool_profile()), _ => "" }
             if !command.is_empty() {
@@ -2311,20 +2332,34 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         } })
         .ToolDone { run, ok, output } => {
             let note = if ok { "Finished" } else { "Failed" }
-            s.windows[i].status = "Dump tool: $note"
+            if s.windows[i].tool is .Some(d) && d.run == run {
+                let program = d.program()
+                s.windows[i].tool = .None
+                let why = ""
+                for line in output.lines() { if why.is_empty() && !line.trim().is_empty() { why = ": ${line.trim()}" } }
+                s.windows[i].status = if ok { "$program finished" } else { "$program failed$why" }
+                return
+            }
             let dialog = std.mem.replace(mut s.windows[i].dialog, .Closed)
             match move dialog {
                 .Dump { dump } => {
                     let d = move dump
                     if d.run == run {
+                        if d.stopping && !ok {
+                            note = "Stopped"
+                            d.output = "${app.stopped_note(d)}\n$output"
+                        } else {
+                            d.output = "$note\n$output"
+                        }
                         d.running = false
-                        d.output = "$note\n$output"
+                        d.stopping = false
                         if !ok { d.output.push(app.restrict_note(output)) }
                     }
                     s.windows[i].dialog = .Dump { dump: move d }
                 }
                 other => s.windows[i].dialog = move other
             }
+            s.windows[i].status = "Dump tool: $note"
         }
         .CatalogLoaded { cache } => {
             // Only for the database being connected to, and never over fresh data.
@@ -2503,7 +2538,11 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .ScrollDialog { scroll } => app.scroll_dialog(mut s.windows[i].dialog, scroll)
         .CopyDialog => app.copy_dialog(mut s.ctx, s.windows[i].dialog)
         .CloseDialog => {
-            s.windows[i].dialog = .Closed
+            let closed = std.mem.replace(mut s.windows[i].dialog, .Closed)
+            if move closed is .Dump { dump } && dump.running {
+                s.windows[i].status = "${dump.program()} goes on: open Dump or Restore again to see it or stop it"
+                s.windows[i].tool = .Some(move dump)
+            }
             focus_active(s.windows[i], mut cmds)
         }
         .DiscardAndClose => {

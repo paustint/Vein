@@ -255,8 +255,12 @@ priv fn dump_dialog(w: app.Win, d: app.Dump, scroll: app.DialogScroll, l: app.Lo
     app.dialog_actions(mut v) { mut v =>
         if !d.running { app.browse_button(mut v, l) }
         app.button(mut v, "copy", "Copy command", l.outline, .DumpCopy)
-        app.button(mut v, "close", "Close", l.outline, .CloseDialog)
-        app.button(mut v, "run", if d.restore { "Restore" } else { "Run" }, if d.restore { l.danger } else { l.primary }, .DumpRun)
+        app.button(mut v, "close", if d.running { "Hide" } else { "Close" }, l.outline, .CloseDialog)
+        if d.running {
+            app.button(mut v, "stop", if d.stopping { "Stopping…" } else { "Stop  ⌘." }, l.danger, .DumpStop)
+        } else {
+            app.button(mut v, "run", if d.restore { "Restore" } else { "Run" }, if d.restore { l.danger } else { l.primary }, .DumpRun)
+        }
     }
     // What a tool said went wrong goes first: it can be far down a long output.
     let e: u64 = 0

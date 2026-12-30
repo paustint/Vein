@@ -123,7 +123,7 @@ test "[SQL-11] Replace all takes every match, past those that are marked" {
         t.connect("postgres")
         t.cmd('t')
         let input = ""
-        for _ in 0..10001 { input.push("a") }
+        for n in 0..10001 { input.push(if n % 80 == 79 { "a\n" } else { "a" }) }
         t.type_text(input)
         t.cmd('f')
         t.type_text("a")
@@ -132,7 +132,7 @@ test "[SQL-11] Replace all takes every match, past those that are marked" {
         t.fill(app.find_bar_id().child("with$tab"), "b")
         t.click(app.find_bar_id().child("all"))
         let result = t.s.app.windows[0].tabs[0].query.editor.text()
-        assert result.len() == 10001 && !result.contains("a")
+        assert result.len() == input.len() && !result.contains("a")
         assert t.shows("10,001 replaced")
         t.key(.Escape)
         t.cmd('z')

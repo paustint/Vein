@@ -225,6 +225,36 @@ test "[EDIT-04] R4 R16 nothing can be staged, discarded or closed while an apply
     }
 }
 
+test "[EDIT-04] an apply of many changes says how far it is, and can be stopped there" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_progress")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_progress")
+        for row in 0..5 { t.edit_cell(row, 1, "new$row") }
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rv_progress"))
+        defer other.close()
+        let _ = other.run("begin; select * from shop.item where id = 4 for update")
+        t.hold = true
+        t.cmd('s')
+        t.cmd('s')
+        rv_until(mut t, "dbx_rv_progress", rv_blocked("dbx_rv_progress"))
+        t.pump()
+        assert t.shows("Applying 4 of 5…") && t.w.rect_of(testkit.pending("review")).is_none()
+        t.hold = false
+        t.click(testkit.pending("stop"))
+        assert !t.shows("Applying") && rv_staged(t) == 5 && t.shows("5 changes")
+        let _ = other.run("rollback")
+        assert rv_value("dbx_rv_progress", "select count(*) from shop.item where name like 'new%'") == "0"
+        t.cmd('s')
+        t.cmd('s')
+        assert rv_staged(t) == 0 && rv_value("dbx_rv_progress", "select count(*) from shop.item where name like 'new%'") == "5"
+        rv_drop("dbx_rv_progress")
+    }
+}
+
 test "[EDIT-04] an apply stuck on another session's lock can be cancelled" {
     provide { pq.Libpq, std.sys.Host } {
         rv_seed("dbx_rv_stuck")
@@ -717,7 +747,7 @@ test "[IO-05] R23 looking for pg_dump does not wait for a slow program" {
         let platform: Vec<app.Effect> = []
         let started = std.perf.now_ns()
         h.perform(.FindTool { win: 1, name: "dbx-slow-tool" }, mut msgs, mut platform)
-        assert std.perf.now_ns() - started < 1000000000 && msgs.is_empty()
+        assert std.perf.now_ns() - started < 1900000000 && msgs.is_empty()
         for _ in 0..600 {
             h.tick(mut msgs)
             if !msgs.is_empty() { break }

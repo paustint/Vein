@@ -99,12 +99,16 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     }
     if table || query { item(mut out, "Record sidebar", "cmd-I", .ToggleRecord) }
     item(mut out, "Sidebar: show or hide", "cmd-\\", .ToggleSide)
+    item(mut out, "Sidebar: wider", "", .SideBy { delta: 40.0 })
+    item(mut out, "Sidebar: narrower", "", .SideBy { delta: -40.0 })
+    item(mut out, "Sidebar: put its width back", "", .SideBy { delta: 0.0 })
     if w.show_record && (table || query) {
         item(mut out, "Record: next row", "", .RecordRow { delta: 1 })
         item(mut out, "Record: previous row", "", .RecordRow { delta: -1 })
     }
     if query {
         item(mut out, "Focus editor", "", .FocusEditor)
+        if app.is_plan(w.tabs[w.active].query) { item(mut out, "Copy the plan", "", .CopyPlan) }
         if !w.tabs[w.active].query.data.columns.is_empty() {
             item(mut out, "Split: more room for the editor", "", .SplitBy { delta: 0.1 })
             item(mut out, "Split: more room for the results", "", .SplitBy { delta: -0.1 })

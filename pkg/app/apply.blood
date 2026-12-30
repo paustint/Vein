@@ -51,6 +51,15 @@ pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let _ = app.command(mut x, w, .Edit, if nested { "savepoint dbx_apply" } else { "begin" }, .Apply)
 }
 
+/// How far an apply has come. The commit is one step, however many changes there are.
+pub fn apply_progress(w: app.Win, changes: str) -> str {
+    let .Some(a) = w.apply else { return "Applying $changes…" }
+    if a.stage is .Rollback { return "Taking it back…" }
+    if a.stage is .Commit { return "Committing $changes…" }
+    if a.cancelled { return "Stopping…" }
+    if a.stage is .Statement && a.steps.len() > 1 { "Applying ${std.num.min(a.next + 1, a.steps.len())} of ${a.steps.len()}…" } else { "Applying $changes…" }
+}
+
 /// The statement just sent finished; send the next one, or finish.
 pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>) {
     let .Some(a) = std.mem.replace(mut w.apply, .None) else { return }

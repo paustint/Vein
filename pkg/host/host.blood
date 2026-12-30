@@ -506,6 +506,9 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
                 out.push(app.Msg { win, act: .ToolDone { run, ok: false, output: "Could not start $program" } })
             }
         }
+        .StopTool { run } => {
+            for j in h.jobs { if j.run == run { let _ = write("${j.prefix}.stop", "") } }
+        }
         .ReadImport { win, tab, path } => {
             match read(expand(h, path)) {
                 .Some(text) => out.push(app.Msg { win, act: .ImportLoaded { tab, text: text.clone() } })
@@ -629,12 +632,26 @@ priv fn script_prefix(h: host.Host, what: str) -> str needs { std.sys.Process } 
     "${h.config_dir}/$what-${std.sys.Process.pid()}-${std.perf.now_ns()}-${h.last_tool}"
 }
 
+/// A shell function that runs a program so that a `.stop` file beside the script's own
+/// ends it. An interrupt comes first: psql, pg_dump and pg_restore answer it by
+/// cancelling what the server is doing. One that takes no notice is ended.
+const RUN: str = r#"run() {
+{ "$@" <&3 3<&- & } 3<&0
+p=$!
+( while [ ! -e "$0.stop" ]; do kill -0 $p 2>/dev/null || exit; sleep 0.1; done
+for how in INT TERM KILL; do
+kill -$how $p 2>/dev/null || exit
+n=0; while [ $n -lt 40 ]; do kill -0 $p 2>/dev/null || exit; sleep 0.1; n=$((n + 1)); done
+done ) </dev/null >/dev/null 2>&1 &
+wait $p
+}"#
+
 /// Starts a shell script in the background; `$$1` onwards are `words`. Its output
 /// and exit status land in files next to `prefix`, which `tick` collects.
 priv fn start_script(prefix: str, script: str, words: Vec<str>, move env: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process } {
     let _ = try std.sys.Fs.remove("$prefix.status")
     let cmd = std.sys.command("/bin/sh")
-    let wrapped = "($script >\"$$0.out\" 2>&1; echo $$? >\"$$0.tmp\"; mv \"$$0.tmp\" \"$$0.status\") </dev/null >/dev/null 2>&1 &"
+    let wrapped = "(${host.RUN}\n$script >\"$$0.out\" 2>&1; echo $$? >\"$$0.tmp\"; mv \"$$0.tmp\" \"$$0.status\") </dev/null >/dev/null 2>&1 &"
     let all: Vec<str> = ["-c", move wrapped, prefix.clone()]
     for w in words { all.push(w.clone()) }
     cmd.args = move all
@@ -708,7 +725,7 @@ feed() {
   if [ -e "$0.cut" ]; then rm -f "$0.cut"; return 1; fi
   tail -c "$c" "$f" | tail -c +$((d + 1))
 }
-{ if feed; then printf '\n%s\n%s;\n' "$semi" "$e"; else printf '\n\\.\nselect 1/0;\n'; fi; } | "$@" "--command=\\restrict $k" --file=- --command=commit
+{ if feed; then printf '\n%s\n%s;\n' "$semi" "$e"; else printf '\n\\.\nselect 1/0;\n'; fi; } | run "$@" "--command=\\restrict $k" --file=- --command=commit
 s=$?
 # With autocommit off, nothing else can have been saved.
 if [ $s != 0 ] && grep -qx COMMIT "$0.out"; then echo "the file committed a transaction of its own"; fi
@@ -727,7 +744,7 @@ priv fn start_tool(mut h: host.Host, win: u64, run: u64, program: str, args: Vec
         if e.starts_with("PGSSL") && eq is .Some(at) { env.push("${e[0..at]}=${expand(h, e[at + 1..e.len()].clone())}") } else { env.push(e.clone()) }
     }
     if !password.is_empty() { env.push("PGPASSWORD=$password") }
-    let script = "\"$$@\""
+    let script = "run \"$$@\""
     let words: Vec<str> = [program.clone()]
     if target.is_empty() {
         let file = ""
@@ -751,7 +768,7 @@ priv fn start_tool(mut h: host.Host, win: u64, run: u64, program: str, args: Vec
             if a.starts_with("--file=") { words.push("--file=$partial") } else { words.push(a.clone()) }
         }
         // The shell does the rename, so that quitting the app does not lose it.
-        script = " (t=$$1; f=$$2; r=$$3; shift 3; \"$$@\"; s=$$?; if [ $$s = 0 ] && [ $$r = 0 ] && [ -e \"$$f\" ]; then echo \"$$f appeared while dumping: not replaced\"; s=1; fi; if [ $$s = 0 ] && [ -e \"$$f\" ] && ! [ -f \"$$f\" ]; then echo \"$$f is not a file: not replaced\"; s=1; fi; if [ $$s = 0 ]; then mv -f \"$$t\" \"$$f\" || s=1; fi; rm -f \"$$t\"; exit $$s)"
+        script = " (t=$$1; f=$$2; r=$$3; shift 3; run \"$$@\"; s=$$?; if [ $$s = 0 ] && [ $$r = 0 ] && [ -e \"$$f\" ]; then echo \"$$f appeared while dumping: not replaced\"; s=1; fi; if [ $$s = 0 ] && [ -e \"$$f\" ] && ! [ -f \"$$f\" ]; then echo \"$$f is not a file: not replaced\"; s=1; fi; if [ $$s = 0 ]; then mv -f \"$$t\" \"$$f\" || s=1; fi; rm -f \"$$t\"; exit $$s)"
         let lead: Vec<str> = [move partial, target.clone(), if replace { "1" } else { "0" }]
         for w in words { lead.push(w.clone()) }
         words = move lead
@@ -776,9 +793,11 @@ priv fn open_tunnel(mut h: host.Host, win: u64, id: u64, dest: str, target: str,
     ""
 }
 
-/// A port picked at random; ssh refuses to start when it is taken.
-priv fn pick_port(tries: u64) -> u64 needs { std.sys.Clock } {
-    20000 + (std.perf.now_ns() / 1000 + tries * 7919) % 40000
+/// A port picked at random; ssh refuses to start when it is taken. Below the ports
+/// systems hand out by themselves (32768 and up on Linux, 49152 on macOS), which any
+/// other program's connection may be holding.
+pub fn pick_port(tries: u64) -> u64 needs { std.sys.Clock } {
+    20000 + (std.perf.now_ns() / 1000 + tries * 7919) % 12000
 }
 
 priv fn spawn_tunnel(h: host.Host, prefix: str, dest: str, target: str, port: u64, local: u64) -> bool needs { std.sys.Env, std.sys.Process } {
@@ -861,6 +880,7 @@ priv fn collect(prefix: str) -> Option<(bool, str)> needs { std.sys.Fs } {
     let output = read("$prefix.out") ?? ""
     let _ = try std.sys.Fs.remove("$prefix.status")
     let _ = try std.sys.Fs.remove("$prefix.out")
+    let _ = try std.sys.Fs.remove("$prefix.stop")
     .Some((status.trim() == "0", move output))
 }
 

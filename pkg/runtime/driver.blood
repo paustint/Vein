@@ -6,6 +6,10 @@ const CONNECT_TIMEOUT_MS: u64 = 15000
 /// A cancel request that has not been delivered after this long never will be
 /// waited out: the connection is closed, so nothing can be sent into its path.
 const CANCEL_TIMEOUT_MS: u64 = 30000
+/// The server ignores a cancel that arrives before it has begun the statement, so one
+/// that changes nothing is sent again: after this long, then twice as long each time.
+priv const CANCEL_AGAIN_MS: u64 = 250
+priv const CANCEL_TRIES: u64 = 7
 
 priv struct Job {
     job: u64
@@ -46,6 +50,8 @@ priv struct Link {
     cancel_ns: u64 = 0
     /// A cancel was asked for and it is not yet known to have been delivered.
     stopping: bool = false
+    /// How many requests the running statement's cancel has taken so far.
+    cancels: u64 = 0
 }
 
 pub struct Driver {
@@ -275,6 +281,7 @@ priv fn cancel_link(mut l: Link, delay_ms: i32, mut events: Vec<dbcore.Event>) n
         let _ = l.conn.cancel(delay_ms)
         l.cancel_ns = std.perf.now_ns()
         l.stopping = true
+        l.cancels = 1
     }
     l.current = .Some(move job)
 }
@@ -283,7 +290,11 @@ priv fn Driver.close_link(mut d: runtime.Driver, key: dbcore.ConnKey) needs { pq
     if find(d, key) is .Some(i) {
         let .Ok(l) = try d.links.remove(i) else { return }
         // Closing the socket alone leaves a running statement running on the server.
-        if l.current.is_some() { let _ = l.conn.cancel(d.cancel_delay_ms) }
+        // Twice: the first may find the statement not yet begun, and be ignored.
+        if l.current.is_some() {
+            let _ = l.conn.cancel(d.cancel_delay_ms)
+            if d.cancel_delay_ms >= 0 { let _ = l.conn.cancel(d.cancel_delay_ms + CANCEL_AGAIN_MS.to_i32()) }
+        }
         match move l {
             Link { conn, current, .. } => {
                 if move current is .Some(job) {
@@ -348,8 +359,15 @@ priv fn check_cancel(mut l: Link, mut events: Vec<dbcore.Event>, mut dead: Vec<d
     if !l.stopping || l.current.is_none() || l.held.is_some() { return }
     let pending = l.conn.cancelling()
     let why = if !pending { l.conn.take_cancel_failure() } else if elapsed_ms(l.cancel_ns) >= CANCEL_TIMEOUT_MS { "no answer" } else { "" }
-    if why.is_empty() {
-        l.stopping = pending
+    if why.is_empty() || (!pending && l.cancels > 1) {
+        // Delivered, and the statement is still running: it may have been too early.
+        if pending || elapsed_ms(l.cancel_ns) < CANCEL_AGAIN_MS << (l.cancels - 1) { return }
+        l.stopping = l.cancels < CANCEL_TRIES
+        if l.stopping {
+            let _ = l.conn.cancel()
+            l.cancel_ns = std.perf.now_ns()
+            l.cancels += 1
+        }
         return
     }
     let message = std.text.join(["Stop failed (", why.clone(), "). Disconnected; the statement may still be running on the server."], "")

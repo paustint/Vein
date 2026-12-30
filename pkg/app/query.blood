@@ -187,6 +187,12 @@ priv fn added_before(sql: str) -> u64 {
 /// Whether the shown result is a query plan, drawn as text rather than cells.
 pub fn is_plan(q: app.QueryTab) -> bool { q.data.columns.len() == 1 && q.data.columns[0] == "QUERY PLAN" }
 
+/// The plan as psql would print it, without the heading.
+pub fn plan_text(q: app.QueryTab) -> str {
+    let lines = [match row[0] { .Some(x) => x.clone(), .None => "" } for row in q.data.rows]
+    std.text.join(lines, "\n")
+}
+
 pub fn show_result(mut q: app.QueryTab, index: u64) {
     if index >= q.results.len() { return }
     q.shown = index

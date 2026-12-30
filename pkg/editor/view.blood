@@ -264,6 +264,24 @@ pub fn gutter_rule<Msg>(s: editor.State, mut v: ui.View<Msg>) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, 4000.0), fill: theme.rgb(theme.GRID_RULE) })
 }
 
+/// Whether the line holding byte `at` is among those shown.
+pub fn in_view(s: editor.State, at: u64) -> bool {
+    let n = line_of(s.lines, at)
+    n >= s.top && n < s.top + s.rows
+}
+
+/// Where the character at byte `at` is drawn, from the top left of the editing area: the
+/// left edge of the character and the top of its line. Only meaningful while `in_view`.
+pub fn point_of<Msg>(s: editor.State, at: u64, mut v: ui.View<Msg>) -> (f32, f32) {
+    let measured = v.measure_text("0000000000", mono()) / 10.0
+    let adv = if measured > 1.0 { measured } else { 8.4 }
+    let digits = std.num.max("${s.lines.len()}".len(), 3)
+    let n = line_of(s.lines, at)
+    let col = column_of(s.doc.text(), s.lines[n], at)
+    let cells = if col > s.left { col - s.left } else { 0 }
+    ((digits + 3 + cells).to_f32() * adv, (n - std.num.min(s.top, n)).to_f32() * LINE_H)
+}
+
 /// Draw the editor, filling the parent. Put each instance in its own `v.scope` (which also
 /// maps its messages into the parent's `Msg`); `spans` highlight `s.text_lf()`.
 pub fn draw(s: editor.State, spans: [editor.Span], mut v: ui.View<editor.Msg>) {

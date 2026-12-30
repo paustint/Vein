@@ -206,19 +206,39 @@ pub fn suggestions(side: app.Sidebar, text: str, caret: u64) -> Option<app.Compl
 /// The offer that still fits where the caret of tab `t` is.
 pub fn shown_suggestion(w: app.Win, t: app.Tab) -> bool {
     let .Some(c) = w.suggest else { return false }
-    c.tab == t.id && c.revision == t.query.editor.revision() && c.caret == t.query.editor.caret() && !t.query.editor.has_selection() && w.completion.is_none()
+    c.tab == t.id && c.revision == t.query.editor.revision() && c.caret == t.query.editor.caret() && !t.query.editor.has_selection() && w.completion.is_none() && editor.in_view(t.query.editor, c.from)
 }
 
-/// One line under the editor. It never takes the keyboard: cmd-J opens the list
-/// that does, and a click takes a name.
-pub fn suggestion_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+/// How wide the offer is, and how tall with `n` names in it.
+priv const SUGGEST_W: f32 = 300.0
+priv fn suggest_height(n: u64) -> f32 { n.to_f32() * app.LINE_H + 24.0 + 12.0 }
+
+/// The offer, hanging from the word being typed, or standing on it near the bottom of
+/// the window. (`x`, `y`) is the top left of the editing area. It never takes the
+/// keyboard: cmd-J opens the list that does, and a click takes a name.
+pub fn suggestion_list(w: app.Win, x: f32, y: f32, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(c) = w.suggest else { return }
-    v.row("suggest", ui.Box { h: .Fixed(app.LINE_H), gap: 4.0, align: .Center, style: l.raised, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-        v.text("key", "⇥ takes the first, ⌘J lists them", l.note)
-        for n in 0..c.all.len() {
-            v.button_box("s$n", c.all[n].text, .Hug, .Fixed(22.0), l.item, .SuggestPick { index: n })
+    let .Some(t) = w.find_tab(c.tab) else { return }
+    let at = editor.point_of(w.tabs[t].query.editor, c.from, mut v)
+    let h = suggest_height(c.all.len())
+    let line = y + at.1
+    let below = line + editor.LINE_H + 2.0
+    let top = if below + h > v.vp().h - 4.0 && line - h - 2.0 >= 0.0 { line - h - 2.0 } else { below }
+    // The names line up with the word: the row's own padding and icon go to its left.
+    let left = std.f32.max(std.f32.min(x + at.0 - 36.0, v.vp().w - SUGGEST_W - 8.0), 0.0)
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    v.stack("suggest", ui.Box { w: .Hug, h: .Hug, style: clear, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("list", ui.Box { w: .Fixed(SUGGEST_W), h: .Fixed(h), style: l.popup }) { mut v =>
+            for n in 0..c.all.len() {
+                app.list_row(mut v, "s$n", kind_icon(c.all[n].kind), c.all[n].text, c.all[n].kind, n == 0, l, .SuggestPick { index: n })
+            }
+            v.row("keys", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("key", "⇥ takes the first, ⌘J lists them all", l.note) }
         }
     }
+}
+
+priv fn kind_icon(kind: str) -> theme.Icon {
+    if kind == "table" || kind == "view" { .Table2 } else if kind == "schema" { .Layers } else if kind.starts_with("column") { .Columns3 } else { .Terminal }
 }
 
 pub fn completion_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
@@ -234,8 +254,7 @@ pub fn completion_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         v.spacer("space", .Fill, .Fixed(4.0))
         for n in first..std.num.min(found.len(), first + COMPLETIONS_SHOWN) {
             let item = c.all[found[n]]
-            let icon: theme.Icon = if item.kind == "table" || item.kind == "view" { .Table2 } else if item.kind == "schema" { .Layers } else if item.kind.starts_with("column") { .Columns3 } else { .Terminal }
-            app.list_row(mut v, "c$n", icon, item.text, item.kind, n == c.cursor, l, .CompletePick { index: n })
+            app.list_row(mut v, "c$n", kind_icon(item.kind), item.text, item.kind, n == c.cursor, l, .CompletePick { index: n })
         }
         if found.is_empty() { app.text_line(mut v, "none", "Nothing read so far matches", l.note) }
     }

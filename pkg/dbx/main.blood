@@ -332,6 +332,8 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
         apply(mut s, .Editor { tab, msg: editor.Msg { act: .Insert { text: sql.clone() } } })
         apply(mut s, .RunStatement)
         settle(mut h, mut s)
+        // `VEIN_TYPE` is typed after it, which offers names as typing does.
+        if setting("TYPE") is .Some(more) { apply(mut s, .Editor { tab, msg: editor.Msg { act: .Insert { text: more.clone() } } }) }
     }
     if setting("PALETTE") is .Some(text) {
         apply(mut s, .OpenPalette)
@@ -346,7 +348,7 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
         apply(mut s, .Grid { tab, msg: .Key { key: .Home, shift: false, cmd: true, w: 1000.0, h: 600.0 } })
         let keys: Vec<ui.KeyIn> = [.Down, .Right, .Enter]
         for key in keys { apply(mut s, .Grid { tab, msg: .Key { key, shift: false, cmd: false, w: 1000.0, h: 600.0 } }) }
-        apply(mut s, .Grid { tab, msg: .Draft { text: "Edited here" } })
+        apply(mut s, .Grid { tab, msg: .Draft { text: setting("EDIT") ?? "Edited here" } })
         apply(mut s, .Grid { tab, msg: .CommitEdit { advance: false } })
         if what == "review" { apply(mut s, .Review) }
     }
@@ -356,7 +358,7 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
         apply(mut s, .Grid { tab, msg: .Key { key: .Home, shift: false, cmd: true, w: 1000.0, h: 600.0 } })
         let keys: Vec<ui.KeyIn> = [.Right, .Enter]
         for key in keys { apply(mut s, .Grid { tab, msg: .Key { key, shift: false, cmd: false, w: 1000.0, h: 600.0 } }) }
-        apply(mut s, .Grid { tab, msg: .Draft { text: "Edited here" } })
+        apply(mut s, .Grid { tab, msg: .Draft { text: setting("EDIT") ?? "Edited here" } })
         apply(mut s, .Grid { tab, msg: .CommitEdit { advance: false } })
         s.windows[0].tabs[s.windows[0].active].table.staged.rebase(0, "3")
         apply(mut s, .Review)

@@ -97,3 +97,6 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - An unannotated `[...]` literal is a fixed-size array without `.contains`: write `let xs: Vec<str> = [...]`.
 - A `catch` arm names the error type in full: `ui.desktop.Error.Unsupported => …`.
 - The test harness drops the `cmds` of messages the host answers with, so focus set there is not seen in tests.
+- `v.measure_text` needs `mut v`, so a helper that measures takes `mut v: ui.View<Msg>`.
+- `/bin/sh` gives a program started with `&` an empty stdin and an ignored SIGINT. Pass stdin on as `{ cmd <&3 3<&- & } 3<&0`; psql, pg_dump and pg_restore set their own SIGINT handler.
+- Tests run in parallel against one server: never connect to `template1`, and never run two suites at once (database names are fixed).

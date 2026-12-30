@@ -11,7 +11,10 @@ unset PGPASSWORD
 if [ "$(PGPASSWORD=testpw "$ROOT/scripts/pg-test.sh" psql -d postgres -tAc "select count(*) from pg_database where datname='bigcat'")" = 0 ]; then
   "$ROOT/scripts/pg-test.sh" seed-big
 fi
-echo "== app (all packages)"; (cd "$ROOT" && blood check && blood test)
+# Two runs at once would drop each other's databases: the second waits, where flock exists.
+# 90 s a test: a machine whose disk stalls has not found a bug.
+alone() { if command -v flock >/dev/null; then flock -o "$ROOT/.local/check.lock" "$@"; else "$@"; fi; }
+echo "== app (all packages)"; (cd "$ROOT" && blood check && alone blood test --timeout 90)
 if [ "$(uname -s)" = Linux ]; then echo "== shim.c"; "$ROOT/scripts/shim-test.sh"; fi
 echo "== mac-app.sh"; "$ROOT/scripts/mac-app-test.sh"
 for p in "$ROOT"/poc/{uipoc,edpoc,slice}; do

@@ -18,6 +18,8 @@ pub struct Dump {
     pub version: str = ""
     pub searched: bool = false
     pub running: bool = false
+    /// Asked to end before it was done.
+    pub stopping: bool = false
     pub output: str = ""
     /// Told apart from an earlier run that is still finishing.
     pub run: u64 = 0
@@ -182,6 +184,10 @@ pub fn version_warning(d: app.Dump, server_version: i32) -> str {
 }
 
 pub fn open_dump(mut x: app.Ctx, mut w: app.Win, restore: bool, schema: str = "", table: str = "") {
+    if std.mem.replace(mut w.tool, .None) is .Some(running) {
+        w.dialog = .Dump { dump: move running }
+        return
+    }
     let name = if !table.is_empty() { table.clone() } else if !schema.is_empty() { schema.clone() } else { w.profile.dbname.clone() }
     let dump = app.Dump { restore, schema: schema.clone(), table: table.clone(), path: if restore { "" } else { "~/$name.sql" } }
     x.outbox.push(app.Effect.FindTool { win: w.id, name: dump.program() })
@@ -234,6 +240,24 @@ priv fn tool_variable(key: str) -> str {
     }
 }
 
+/// Ends the running program. What it did is told when it has ended.
+pub fn stop_dump(mut x: app.Ctx, mut w: app.Win) {
+    let outbox: Vec<app.Effect> = []
+    app.edit_dump(mut x, mut w, { mut d => {
+        if d.running && !d.stopping {
+            d.stopping = true
+            d.output = "Stopping…"
+            outbox.push(app.Effect.StopTool { run: d.run })
+        }
+    } }, true)
+    for e in move outbox { x.outbox.push(move e) }
+}
+
+/// What a program that was stopped left behind.
+pub fn stopped_note(d: app.Dump) -> str {
+    if d.restore { "Stopped. A restore is one transaction: nothing of it was saved, unless this came at the very end." } else { "Stopped. ${d.path.trim()} was not written." }
+}
+
 pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {
     let profile = w.tool_profile()
     let no_tunnel = !profile.ssh.is_empty() && w.tunnel_port == 0
@@ -257,6 +281,7 @@ pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {
             d.output = "This writes to the PRODUCTION database ${profile.dbname}. Press Restore again to run it."
         } else {
             d.running = true
+            d.stopping = false
             d.output = "Running…"
             d.run = run
             let env = ["${v.0}=${v.1}" for v in tool_env(profile)]

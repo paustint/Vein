@@ -313,6 +313,8 @@ pub struct Win {
     pub active: u64 = 0
     pub tx: dbcore.TxState = .Idle
     pub apply: Option<app.Apply> = .None
+    /// A dump or restore still running behind its closed dialog; opening one shows it.
+    pub tool: Option<app.Dump> = .None
     pub dialog: app.Dialog = .Closed
     /// The file read for the import dialog on screen.
     pub import_plan: Option<app.ImportPlan> = .None
@@ -338,6 +340,9 @@ pub struct Win {
     pub show_record: bool = false
     /// The sidebar is folded away.
     pub side_hidden: bool = false
+    /// What the sidebar was dragged to, and where its edge is held.
+    pub side_w: f32 = theme.SIDE_W
+    pub side_grab: Option<f32> = .None
     /// Manual commit: statements run inside a transaction until Commit (SAFE-02).
     pub manual: bool = false
     /// When the open transaction was first seen, and the latest time heard, in ms.
@@ -424,6 +429,8 @@ pub enum Effect {
     /// Start a program without waiting; the password travels in the environment only.
     /// `creates`: a file the program writes, which must not exist unless replacing.
     RunTool { win: u64, run: u64, program: str, args: Vec<str>, password: str, env: Vec<str>, creates: str, replace: bool }
+    /// Ends a program that `RunTool` started; it still answers `ToolDone`.
+    StopTool { run: u64 }
     /// Answer with `Act.Clock`.
     ReadClock { win: u64 }
     SaveSession { json: str }
@@ -634,6 +641,10 @@ pub enum Act {
     /// `page` is the load the row was drawn from.
     RecordField { row: u64, id: str, col: u64, page: u64, text: str }
     CopyDdl
+    CopyPlan
+    SideDrag { phase: grid.Phase, x: f32 }
+    /// Wider or narrower by `delta`; zero puts the sidebar back.
+    SideBy { delta: f32 }
     InsertRow
     DuplicateRow
     DeleteRows
@@ -715,6 +726,7 @@ pub enum Act {
     DumpCycleFormat
     DumpCycleContent
     DumpRun
+    DumpStop
     ToolFound { name: str, path: str, version: str }
     ToolDone { run: u64, ok: bool, output: str }
     DumpExists { run: u64 }
@@ -816,6 +828,7 @@ pub fn App.new(move profiles: Vec<model.Profile> = [], move prefs: model.Prefs =
 pub fn App.add_window(mut s: app.App) -> u64 {
     s.last_window += 1
     let w = app.Win { id: s.last_window }
+    if s.ctx.prefs.side_width > 0 { w.side_w = s.ctx.prefs.side_width.to_f32() }
     if !s.profiles.is_empty() {
         w.show_form(app.form_of(s.profiles[0]))
         w.form.editing = s.profiles[0].name.clone()

@@ -129,6 +129,10 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
                 app.connect_screen(s, i, l, mut v)
             }
         }
+        if in_workspace(w) && !w.side_hidden { app.side_handle(w, bars_end(w), mut v) }
+        if in_workspace(w) && w.active < w.tabs.len() && w.tabs[w.active].kind is .Query && app.shown_suggestion(w, w.tabs[w.active]) {
+            app.suggestion_list(w, app.side_width(w) + if w.side_hidden { 0.0 } else { 1.0 }, editor_top(w), l, mut v)
+        }
         if !(w.dialog is .Closed) { sheet(s, i, l, mut v) }
         if w.palette.is_some() || w.completion.is_some() { floating(s, i, l, mut v) }
         if w.menu != .Closed { bar_menu(s, i, l, mut v) }
@@ -218,6 +222,12 @@ priv const HANG: f32 = 4.0
 
 /// Under the table's own bar, where its menus hang.
 priv fn under_toolbar(w: app.Win) -> f32 { bars_end(w) + theme.TABS_H + 1.0 + theme.TOOLBAR_H + HANG }
+
+/// How far down the first line of the open query tab's editor is.
+priv fn editor_top(w: app.Win) -> f32 {
+    let find: f32 = if w.tabs[w.active].query.find.is_some() { app.FIND_BAR_H } else { 0.0 }
+    bars_end(w) + theme.TABS_H + 1.0 + theme.TOOLBAR_H + 1.0 + find + 6.0
+}
 
 /// From the window's right edge to the table's bar.
 priv fn beside_record(w: app.Win) -> f32 { 8.0 + if w.show_record { app.RECORD_W + 1.0 } else { 0.0 } }
@@ -354,7 +364,7 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
     let at: (f32, f32, f32, bool) = match w.menu {
         .Connection => (theme.TRAFFIC_W, theme.TITLE_H + HANG, 280.0, false)
-        .Schemas => (theme.SIDE_W - 34.0, bars_end(w) + app.ABOVE_SCHEMAS + 29.0 + HANG, 240.0, false)
+        .Schemas => (app.side_width(w) - 34.0, bars_end(w) + app.ABOVE_SCHEMAS + 29.0 + HANG, 240.0, false)
         .Tabs => (beside_record(w), bars_end(w) + theme.TABS_H + HANG, 280.0, true)
         _ => (beside_record(w), under_toolbar(w), 240.0, true)
     }
@@ -436,7 +446,7 @@ priv fn workspace(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                 }
             }
             if w.show_log { log_panel(s, i, l, mut v) }
-            if w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && !w.tabs[w.active].table.staged.is_empty() { pending_bar(w.tabs[w.active].table, l, mut v) }
+            if w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && !w.tabs[w.active].table.staged.is_empty() { pending_bar(w, w.tabs[w.active].table, l, mut v) }
             app.rule_h(mut v, "rule", l)
             app.status_bar(w, l, mut v)
         }
@@ -515,7 +525,7 @@ priv fn tab_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
 }
 
 /// Changes waiting to be written, and the only two things to do with them.
-priv fn pending_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
+priv fn pending_bar(w: app.Win, t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     let (edited, added, removed) = t.staged.kinds()
     let parts: Vec<str> = []
     if edited > 0 { parts.push("$edited edited") }
@@ -526,9 +536,13 @@ priv fn pending_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     app.rule_h(mut v, "pending_rule", l)
     v.row("pending", ui.Box { h: .Fixed(theme.PENDING_H), gap: 8.0, align: .Center, style: l.notice, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         app.dot(mut v, "dot", theme.WARNING)
-        v.text("what", if t.applying { "Applying $changes…" } else { changes }, l.text)
+        v.text("what", if t.applying { app.apply_progress(w, changes) } else { changes }, l.text)
         v.text("kinds", std.text.join(parts, ", "), l.caution)
         app.gap(mut v, "fill")
+        if t.applying {
+            app.button(mut v, "stop", "Stop  ⌘.", l.outline, .Cancel)
+            return
+        }
         app.button(mut v, "discard", "Discard", l.outline, .Discard)
         v.button_box("review", "Review and apply  ⌘S", .Hug, .Fixed(theme.CONTROL_H), l.primary, .Review)
     }

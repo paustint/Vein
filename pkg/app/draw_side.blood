@@ -110,7 +110,64 @@ pub fn show_library(mut w: app.Win, queries: bool) {
 }
 
 /// What the sidebar takes of the window's width.
-pub fn side_width(w: app.Win) -> f32 { if w.side_hidden { 0.0 } else { theme.SIDE_W } }
+pub fn side_width(w: app.Win) -> f32 { if w.side_hidden { 0.0 } else { app.fit_side(w, w.side_w) } }
+
+/// The narrowest sidebar whose controls still fit, and what is always left to the page.
+priv const SIDE_LEAST: f32 = 200.0
+priv const PAGE_LEAST: f32 = 420.0
+
+/// `to`, or the nearest width this window has room for.
+pub fn fit_side(w: app.Win, to: f32) -> f32 { std.f32.max(std.f32.min(to, w.width - PAGE_LEAST), SIDE_LEAST) }
+
+pub fn drag_side(mut x: app.Ctx, mut w: app.Win, phase: grid.Phase, at: f32) {
+    match phase {
+        .Down => w.side_grab = .Some(at - app.side_width(w))
+        .Move => if w.side_grab is .Some(from) { w.side_w = app.fit_side(w, at - from) }
+        _ => {
+            if std.mem.replace(mut w.side_grab, .None).is_some() { app.keep_side(mut x, w) }
+        }
+    }
+}
+
+/// Windows opened later, in this run or the next, start as wide.
+pub fn keep_side(mut x: app.Ctx, w: app.Win) {
+    let width = std.f32.round(w.side_w).to_u64()
+    if x.prefs.side_width == width { return }
+    x.prefs.side_width = width
+    app.save_prefs(mut x)
+}
+
+/// The edge of the sidebar, wider than the line drawn there: drag it, or press it twice
+/// to put it back.
+pub fn side_handle(w: app.Win, top: f32, mut v: ui.View<app.Act>) {
+    let held = w.side_grab.is_some()
+    let shape = w.pointer
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    v.row("side_edge", ui.Box { w: .Hug, h: .Fill, style: clear, pad: ui.Insets { left: app.side_width(w) - 2.0, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        let grip = v.style(ui.Style { bg: .Some(if held { theme.rgb(theme.MUTED) } else { ui.Color.clear() }) })
+        v.rect("grip", ui.Box { w: .Fixed(6.0), h: .Fill, style: grip })
+        v.on_input({ move e => edge_input(e, held, shape) })
+        v.decorative()
+    }
+}
+
+priv fn edge_input(e: ui.InputEvent, held: bool, shape: ui.PointerCursor) -> ui.Reply<app.Act> {
+    let x = e.rect.x + e.x
+    match e.kind {
+        .Down { button, clicks } => {
+            if !(button == .Left) { return .Pass }
+            if clicks == 2 { return .Send(.SideBy { delta: 0.0 }) }
+            .Send(.SideDrag { phase: .Down, x })
+        }
+        .Move => {
+            if held { return .Send(.SideDrag { phase: .Move, x }) }
+            if shape == ui.PointerCursor.ResizeEW { .Pass } else { .Send(.Pointer { shape: ui.PointerCursor.ResizeEW }) }
+        }
+        .Up { .. } | .Cancel => if held { .Send(.SideDrag { phase: .Up, x }) } else { .Pass }
+        .Leave => if held || shape == ui.PointerCursor.Default { .Pass } else { .Send(.Pointer { shape: ui.PointerCursor.Default }) }
+        _ => .Pass
+    }
+}
 
 priv fn whole_rows(view_h: f32) -> u64 { std.num.max((view_h / app.LINE_H).to_u64(), 1) }
 
@@ -272,7 +329,7 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
 pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
     let queries = w.sidebar.queries
-    v.col("side", ui.Box { w: .Fixed(theme.SIDE_W), h: .Fill, style: l.side }) { mut v =>
+    v.col("side", ui.Box { w: .Fixed(app.side_width(w)), h: .Fill, style: l.side }) { mut v =>
 
         v.col("switch", ui.Box { h: .Fixed(theme.TABS_H), pad: ui.Insets.xy(10.0, 4.0), style: l.chrome }) { mut v =>
             app.segments(mut v, "mode", .Fill) { mut v =>
