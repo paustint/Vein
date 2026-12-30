@@ -1,0 +1,217 @@
+/// The five findings of docs/reviews/2026-12-30-codex-ddl-fixes-review.md.
+namespace testkit
+
+/// A database whose role `role` may do everything in `public` but ask what `denied` lists.
+priv fn dg_role(db: str, role: str, denied: str) needs { pq.Libpq } {
+    dl_seed(db, "")
+    testkit.exec("postgres", "drop role if exists $role")
+    testkit.exec("postgres", "create role $role login password '${testkit.PASSWORD}'")
+    testkit.exec(db, "revoke execute on function $denied from public; grant all on schema public to $role; set role $role; $SE_SQL; create table spare (id int)")
+}
+
+priv fn dg_drop(db: str, role: str) needs { pq.Libpq } {
+    dl_drop(db)
+    testkit.exec("postgres", "drop role if exists $role")
+}
+
+priv fn dg_there(db: str, name: str) -> bool needs { pq.Libpq } { ci_one(db, "select to_regclass('public.$name') is not null") == "t" }
+
+test "[DDL-02] T1 CASCADE names what refers to the whole table a partition is of, and empties nothing else" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_dg_refs"
+        // Only the partition b1 refers to `base`; `c` refers to all of `b`, and `d` to all of `c`.
+        let parts = "create table shop.base (id int primary key); insert into shop.base values (1); create table shop.b (id int primary key) partition by range (id); create table shop.b1 partition of shop.b for values from (0) to (10); create table shop.b2 partition of shop.b for values from (10) to (20); alter table shop.b1 add foreign key (id) references shop.base; insert into shop.b values (1), (11); create table shop.c (id int primary key, b_id int references shop.b) partition by range (id); create table shop.c1 partition of shop.c for values from (0) to (10); insert into shop.c values (1, 11); create table shop.d (c_id int references shop.c); insert into shop.d values (1); create table shop.c2 (id int primary key, b_id int); insert into shop.c2 values (12, 11)"
+        let t = mr_start(dir.join(".")?, db, parts)
+        defer t.close()
+        let left = "select (select count(*) from shop.base) || ' ' || (select count(*) from shop.b1) || ' ' || (select count(*) from shop.b2) || ' ' || (select count(*) from shop.c1) || ' ' || (select count(*) from shop.c2) || ' ' || (select count(*) from shop.d)"
+        mr_ask(mut t, cx_table(t, "base"), "truncate")
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("Emptied too: 4 tables") && t.shows("shop.b1") && t.shows("shop.c1") && t.shows("shop.d")
+        // What is above the partition is only looked at: b2 keeps its row.
+        assert !t.shows("shop.b2") && !t.shows("shop.b\n")
+        // A partition that comes to it afterwards is not emptied without having been shown.
+        mr_race(mut t, db, "alter table shop.c attach partition shop.c2 for values from (10) to (20)")
+        assert t.shows("the tables that refer to this one") && cx_one(db, left) == "1 1 1 1 1 1"
+        cx_press(mut t, "close")
+        mr_ask(mut t, cx_table(t, "base"), "truncate")
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("Emptied too: 5 tables") && t.shows("shop.c2")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one(db, left) == "0 0 1 0 0 0"
+        cx_drop(db)
+    }
+}
+
+test "[DDL-02] T2 a role that may not ask for the server's number changes things as ever, but not on another server or database" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_dg_denied"
+        dg_role(db, "dbx_dg_user", "pg_catalog.pg_control_system()")
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(t.form("user"), "dbx_dg_user")
+        hh_open(mut t, db, "item")
+        t.click(testkit.action("structure"))
+        // Ordinary changes, from Structure, a menu and a typed name.
+        se_ask(mut t, "COLUMNS", "note", "rename")
+        t.fill(testkit.sheet().child("value"), "remark")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && se_columns(db).contains("remark")
+        t.run_command("rename index")
+        t.fill(testkit.sheet().child("schema"), "public")
+        t.fill(testkit.sheet().child("name"), "by_name")
+        t.fill(testkit.sheet().child("value"), "by_label")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && dg_there(db, "by_label")
+        // So are staged edits.
+        t.click(testkit.action("data"))
+        t.edit_cell(0, 1, "edited")
+        r4_apply(mut t)
+        assert ci_one(db, "select name from item where id = 1") == "edited"
+        // The pool hands the statement to another database: here, the lists came from another.
+        let here = hh_win(t).server.clone()
+        t.s.app.windows[0].server = "${here}0"
+        mr_ask(mut t, cx_table(t, "spare"), "drop")
+        cx_press(mut t, "run")
+        assert se_note(t).contains("another server or database") && dg_there(db, "spare")
+        cx_press(mut t, "close")
+        t.edit_cell(1, 1, "elsewhere")
+        r4_apply(mut t)
+        assert ci_one(db, "select name from item where id = 2") == "b"
+        r4_act(mut t, .Discard)
+        r4_act(mut t, .DiscardAndClose)
+        t.s.app.windows[0].server = here.clone()
+        mr_ask(mut t, cx_table(t, "spare"), "drop")
+        cx_press(mut t, "run")
+        assert hh_win(t).dialog is .Closed && !dg_there(db, "spare")
+        dg_drop(db, "dbx_dg_user")
+    }
+}
+
+test "[DDL-02] T2 where the server says nothing of itself a change is refused, with the reason" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_dg_silent"
+        dg_role(db, "dbx_dg_mute", "pg_catalog.pg_control_system(), pg_catalog.pg_postmaster_start_time()")
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(t.form("user"), "dbx_dg_mute")
+        hh_open(mut t, db, "item")
+        mr_ask(mut t, cx_table(t, "spare"), "drop")
+        cx_press(mut t, "run")
+        assert se_note(t) == app.UNTOLD_SERVER && dg_there(db, "spare")
+        cx_press(mut t, "close")
+        t.run_command("drop index")
+        t.fill(testkit.sheet().child("schema"), "public")
+        t.fill(testkit.sheet().child("name"), "by_name")
+        sv_twice(mut t)
+        assert se_note(t) == app.UNTOLD_SERVER && dg_there(db, "by_name")
+        dg_drop(db, "dbx_dg_mute")
+    }
+}
+
+test "[DDL-01] T3 the palette drops and renames the index that was found under the name, not one that took it" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_dg_index"
+        let t = se_start(dir.join(".")?, db, "$SE_SQL; create table other(id int, name text)")
+        defer t.close()
+        let swap = "alter index by_name rename to by_name_old; create index by_name on other(name)"
+        let back = "drop index by_name; alter index by_name_old rename to by_name"
+        for what in ["drop index", "rename index"] {
+            t.run_command(what)
+            t.fill(testkit.sheet().child("schema"), "public")
+            t.fill(testkit.sheet().child("name"), "by_name")
+            if what == "rename index" { t.fill(testkit.sheet().child("value"), "renamed") }
+            // A drop typed by name asks twice.
+            else { r4_act(mut t, .DdlRun) }
+            sv_race(mut t, db, "by_name", swap, "i")
+            assert se_note(t).contains("renamed, dropped or replaced")
+            assert ci_one(db, "select tablename from pg_indexes where indexname = 'by_name'") == "other" && dg_there(db, "by_name_old")
+            testkit.exec(db, back)
+            sv_twice(mut t)
+            assert hh_win(t).dialog is .Closed && !dg_there(db, "by_name") && dg_there(db, "renamed") == (what == "rename index")
+            if what == "drop index" { testkit.exec(db, "create index by_name on item(name)") }
+        }
+        dl_drop(db)
+    }
+}
+
+test "[DDL-04] T4 a built-in name in a default or type that was filled in stays the built-in one when the rest is edited" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_dg_builtin"
+        let t = se_start(dir.join(".")?, db, "create schema tenant; create function tenant.lower(text) returns text language sql as 'select $$1'; create function tenant.own(text) returns text language sql as 'select $$1'; create domain tenant.text as pg_catalog.text; create table item(id int primary key, word text default pg_catalog.lower('A'::text))")
+        defer t.close()
+        r4_sql(mut t, "set search_path = tenant, pg_catalog")
+        r4_sql(mut t, "begin")
+        se_ask(mut t, "COLUMNS", "word", "default")
+        assert hh_win(t).dialog is .Ddl { ddl } && ddl.value == "lower('A'::text)"
+        t.fill(testkit.sheet().child("value"), "lower('B'::text)")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed
+        // The rest of the transaction has the search path it had.
+        r4_sql(mut t, "create table public.seen as select pg_catalog.current_setting('search_path') as path")
+        r4_sql(mut t, "commit")
+        assert ci_one(db, "select path from seen") == "tenant, pg_catalog"
+        assert ci_one(db, "insert into item(id) values (1) returning word") == "b"
+        assert ci_one(db, "select count(*) from pg_depend where refobjid = 'tenant.lower(text)'::regprocedure") == "0"
+        t.cmd('r')
+        se_ask(mut t, "COLUMNS", "word", "type")
+        assert hh_win(t).dialog is .Ddl { ddl } && ddl.value == "text"
+        t.fill(testkit.sheet().child("value"), "text collate \"C\"")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && ci_one(db, "select atttypid::regtype::text || ' ' || attcollation::regcollation::text from pg_attribute where attrelid = 'item'::regclass and attname = 'word'") == "text \"C\""
+        // Names of one's own are found as before.
+        se_ask(mut t, "COLUMNS", "word", "default")
+        t.fill(testkit.sheet().child("value"), "own('B'::text)")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && ci_one(db, "select count(*) from pg_depend where refobjid = 'tenant.own(text)'::regprocedure") == "1"
+        dl_drop(db)
+    }
+}
+
+test "[DDL-04] T5 an index on a parent does not wait for a table that merely inherits from it" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "dbx_dg_heir"
+        let t = se_start(dir.join(".")?, db, "$SE_SQL; create table heir() inherits (item)")
+        defer t.close()
+        let other = pq.connect_blocking(testkit.conninfo(db))
+        defer other.close()
+        let _ = other.run("begin; insert into heir(id, name) values (9, 'open')")
+        r4_sql(mut t, "set lock_timeout = '300ms'")
+        sv_add_index(mut t, "name")
+        se_run(mut t)
+        assert hh_win(t).dialog is .Closed && sv_indexes(db) == "1"
+        let _ = other.run("rollback")
+        dl_drop(db)
+    }
+}
+
+test "[IO-07] T2 a file is not copied into a table of a server that says nothing of itself" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let db = "dbx_dg_copy"
+        dg_role(db, "dbx_dg_copier", "pg_catalog.pg_control_system(), pg_catalog.pg_postmaster_start_time()")
+        std.sys.write_text("$root/rows.csv", "id,name\n7,g\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.fill(t.form("user"), "dbx_dg_copier")
+        hh_open(mut t, db, "item")
+        ci_preview(mut t, "$root/rows.csv")
+        t.click(ci_id("direct"))
+        t.click(ra_button("import"))
+        assert t.shows("Nothing was imported: this server does not say which one it is") && ci_one(db, "select count(*) from item") == "2"
+        dg_drop(db, "dbx_dg_copier")
+    }
+}

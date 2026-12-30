@@ -441,8 +441,10 @@ pub struct Win {
     /// The account of the server whose password this window uses, if not its own.
     pub password_of: str = ""
     /// Which server and database the session reaches, as the session itself says;
-    /// empty until it has answered. One that will not say is `?` and a number that
-    /// holds for this connection only, so it never matches the next one's.
+    /// empty until it has answered. A role that may not ask gets it by when the server was
+    /// started (`by_start`). One that will not say even that is `?` and a number that holds
+    /// for this connection only, so it never matches the next one's: only staged edits are
+    /// applied there.
     pub server: str = ""
     /// Counts this window's connections, so that what one read is told from what the next did.
     pub session_no: u64 = 0

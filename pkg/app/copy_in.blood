@@ -83,7 +83,7 @@ priv fn checks(rel: model.Relation, p: app.ImportPlan) -> (str, str) {
     // Whoever may insert only into some columns may not lock, but may copy.
     let hold = "begin\n    execute ${dollar("LOCK TABLE ONLY $name IN ROW EXCLUSIVE MODE")};\n  exception when insufficient_privilege or undefined_table or invalid_schema_name or wrong_object_type then null;\n  end;"
     // Behind a pooler each transaction may reach a different server.
-    let here = if p.aim.server.is_empty() || p.aim.server.starts_with("?") { "" } else { "if ($IDENTITY_SQL) is distinct from ${dollar(p.aim.server)} then ${refuses("this is another server or database than the file was previewed for. Preview it again")} end if;" }
+    let here = "if (${app.identity_sql(p.aim.server)}) is distinct from ${dollar(p.aim.server)} then ${refuses("this is another server or database than the file was previewed for. Preview it again")} end if;"
     ("DO ${dollar("\ndeclare alike bigint;\nbegin\n  $here\n  $hold\n  $same\nend\n")}", "DO ${dollar("\ndeclare alike bigint;\nbegin\n  $same\nend\n")}")
 }
 
@@ -127,6 +127,7 @@ pub fn start_copy(mut x: app.Ctx, mut w: app.Win) {
         else if !w.tabs[t].table.staged.is_empty() { "Apply or discard the staged changes of the table first" }
         else if !w.live(w.tabs[t].table) { "What the table shows was not read on this connection. Reload it, then preview the file again" }
         else if !app.is_oid(p.aim.oid) || p.aim.session != w.session_no || p.aim.server != w.server { "The table had not been read on this connection when the file was previewed. Preview it again" }
+        else if p.aim.server.starts_with("?") { "Nothing was imported: this server does not say which one it is, so it cannot be made certain that the rows reach the table shown here. Have EXECUTE on pg_postmaster_start_time() granted to this role and connect again" }
         else { app.import_refusal(w.tabs[t].table, p) ?? "" }
     if p.run.is_some() {}
     else if !refusal.is_empty() { p.note = move refusal }

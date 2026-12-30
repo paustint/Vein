@@ -87,7 +87,7 @@ test "[EDIT-08] R55 rows read from an unknown server are not taken for the next 
         r4_seed("dbx_r5_unknown")
         testkit.exec("postgres", "drop role if exists dbx_r5_user")
         testkit.exec("postgres", "create role dbx_r5_user login password 'testpw'")
-        testkit.exec("dbx_r5_unknown", "revoke execute on function pg_catalog.pg_control_system() from public; grant usage on schema shop to dbx_r5_user; grant all on all tables in schema shop to dbx_r5_user; grant all on all sequences in schema shop to dbx_r5_user")
+        testkit.exec("dbx_r5_unknown", "revoke execute on function pg_catalog.pg_control_system(), pg_catalog.pg_postmaster_start_time() from public; grant usage on schema shop to dbx_r5_user; grant all on all tables in schema shop to dbx_r5_user; grant all on all sequences in schema shop to dbx_r5_user")
         let dir = std.r#test.TempDir.with_prefix("dbx")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)

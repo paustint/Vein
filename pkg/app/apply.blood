@@ -26,7 +26,7 @@ pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
         return
     }
     if w.server != was {
-        let unknown = was.starts_with("?") || w.server.starts_with("?")
+        let unknown = was.starts_with("?") || w.server.starts_with("?") || app.by_start(was) || app.by_start(w.server)
         w.tabs[i].table.notice = if unknown { "Not applied: whether this is the server these changes were made against could not be checked. Discard them" } else { "Not applied: ${app.OTHER_SERVER}" }
         return
     }
@@ -157,7 +157,7 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
     }
     if a.stage is .Statement && a.next >= a.steps.len() { a.stage = .Commit }
     match a.stage {
-        .Check => { let _ = app.command(mut x, w, .Edit, IDENTITY_SQL, .Apply) }
+        .Check => { let _ = app.command(mut x, w, .Edit, app.identity_sql(w.server), .Apply) }
         .Shape => {
             let sql = if w.find_tab(a.tab) is .Some(i) { model.shape_sql(w.tabs[i].table.rel) } else { "select 1" }
             let _ = app.command(mut x, w, .Edit, sql, .Apply)

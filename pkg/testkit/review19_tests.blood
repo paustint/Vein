@@ -11,11 +11,11 @@ priv fn sv_add_index(mut t: testkit.Harness, value: str) needs { pq.Libpq, std.s
 priv fn sv_indexes(db: str) -> str needs { pq.Libpq } { ci_one(db, "select count(*) from pg_indexes where indexname = 'fresh'") }
 
 /// As `mr_race`, for a dialog where the table `name` was typed.
-priv fn sv_race(mut t: testkit.Harness, db: str, name: str, between: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+priv fn sv_race(mut t: testkit.Harness, db: str, name: str, between: str, kind: str = "r") needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     r4_act(mut t, .DdlRun)
     let held = rv_hold(mut t)
     let oid = ci_one(db, "select '$name'::regclass::oid::text")
-    r4_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { rows: [[.Some(oid), .Some("read committed"), .Some("r"), .None]], tag: "SELECT 1" }], tx: .Idle, notices: "", ms: 0 } })
+    r4_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { rows: [[.Some(oid), .Some("read committed"), .Some(kind.clone()), .None]], tag: "SELECT 1" }], tx: .Idle, notices: "", ms: 0 } })
     testkit.exec(db, between)
     t.pump()
 }

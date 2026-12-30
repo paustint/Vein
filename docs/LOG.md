@@ -174,3 +174,9 @@ All six findings of `reviews/2026-12-30-codex-structure-review.md` were real; it
 dialogs. The worst: a column dropped from a parent took it from a partition attached since the dialog opened, and CASCADE emptied or dropped what the dialog did not name.
 Tests S1 to S9 in `testkit/review19_tests.blood` and `sqltext/token_tests.blood`, seen failing with the fixes taken out. `docs/art/query.png` was taken again: the hint under
 the completions and the filter over the results had changed since.
+
+## 2026-12-30 the review of the DDL fixes
+All five findings of `reviews/2026-12-30-codex-ddl-fixes-review.md` were real; its Outcome lists each. The worst: TRUNCATE CASCADE could empty partitions the dialog did not
+name, and a role denied `pg_control_system()` had its statements sent without any look at which database they reached. Found beside them: the palette's Rename and Drop schema
+never compared the server. Tests T1 to T5 in `testkit/review20_tests.blood`, seen failing with the fixes taken out. Changed on purpose: R55 denies the start time as well, since
+a server is now known by it.

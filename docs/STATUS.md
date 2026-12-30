@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 671 tests, trace ok)
+## Works (`scripts/check.sh`: 678 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -25,6 +25,7 @@ The six of the review of those fixes are fixed too (`reviews/2026-12-30-codex-fi
 The seven of the review of the COPY import and the lock waits are fixed too, with four more found beside them (`reviews/2026-12-30-codex-batch-three-review.md`, tests in `testkit/review17_tests.blood`).
 The five of the review of those are fixed as well (`reviews/2026-12-30-codex-import-fixes-review.md`, tests F1 to F5, most in `testkit/review18_tests.blood`).
 The six of the review of editing in Structure are fixed as well, with five more found in the other dialogs (`reviews/2026-12-30-codex-structure-review.md`, tests S1 to S9, most in `testkit/review19_tests.blood`).
+The five of the review of those fixes are fixed too (`reviews/2026-12-30-codex-ddl-fixes-review.md`, tests in `testkit/review20_tests.blood`).
 Newest: columns and indexes changed from Structure (`pkg/app/structure.blood`, `ddl.blood`), tabs that can be dragged, and a light set of colours beside the dark one (`theme.Colors`; `VEIN_LIGHT=1` for screenshots).
 Before that: SSH port and key file in the form, value lists for boolean, enum and date cells (`pkg/app/values.blood`), waiting for locks out loud (`pkg/app/locks.blood`)
 and CSV files of any size straight into a table with COPY (`pkg/app/copy_in.blood`, `pkg/runtime/import.blood`, `pkg/sqltext/csv_copy.blood`).
@@ -76,7 +77,9 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - Vacuum, analyze and reindex check which table a name means before they are sent, not under a lock (DECISIONS 62).
 - In a REPEATABLE READ or SERIALIZABLE transaction, or where that is the default, the menus' rename, drop, truncate and column changes are refused, with what to do instead (DECISIONS 79).
 - Dropping, truncating, renaming and refreshing by oid needs PL/pgSQL. Whoever may drop a table only as the owner of its schema, or an owner who took
-  their own rights away, is refused the lock: type the statement in a query tab. An index renamed or dropped by a typed name goes by that name. Other typed names are looked up on Run and held to, and refused where partitions or heirs would change with them (DECISIONS 122).
+  their own rights away, is refused the lock: type the statement in a query tab. Typed names are looked up on Run and held to, and refused where partitions or heirs would change with them (DECISIONS 122).
+- Which server and database it is, is asked once for each connection, not with every list read. A role denied `pg_control_system()` has it told by the server's start time: after a
+  restart behind a pooler, connect again. Denied that too, guarded changes and COPY imports are refused (DECISIONS 124).
 - CASCADE is refused when it would remove a table or column the dialog does not name (DECISIONS 121). Views, functions, sequences and types it takes are not listed.
 - An aggregate's definition does not open, nor is there a menu entry to drop one, a sequence or a type.
 - Choosing a menu entry by dragging with the button held from the first press does not work: release, then click.

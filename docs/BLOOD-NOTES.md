@@ -139,3 +139,6 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - Postgres: `'...'` after a line break continues the string before it, by the rules of the first: `E'a'` and then `'\''` on the next line are one.
 - Postgres: `format_type`, `pg_get_expr` and `regclass` leave out the schema when it is in the search path. Set it empty in the transaction to get names that mean the same anywhere.
 - Postgres: `ALTER INDEX x RENAME` also renames a table called x.
+- Postgres: names of `pg_catalog` are written without it even under an empty search path. A session whose path puts another schema before `pg_catalog` reads them differently.
+- Postgres: TRUNCATE CASCADE climbs from a partition's foreign key to the partitioned table (`conparentid`) and empties what refers to that. `LOCK TABLE` takes heirs along, `CREATE INDEX` does not.
+- Postgres: the right to call a function is checked when the statement starts, so `case when has_function_privilege(…)` does not spare one that is denied. Send it as a statement of its own, last.

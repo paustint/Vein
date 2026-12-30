@@ -635,7 +635,7 @@ priv fn session_ready(mut x: app.Ctx, mut w: app.Win) {
     w.conn = .Connected
     w.session_no += 1
     // Before anything is read, so that each page knows where it came from.
-    let _ = app.command(mut x, w, .Catalog, "$READ_ONLY_SQL; $IDENTITY_SQL", .Identity)
+    let _ = app.command(mut x, w, .Catalog, "$READ_ONLY_SQL; $STARTED_SQL; $IDENTITY_SQL", .Identity)
     run_search(mut x, mut w)
     // Open tables are read again: the data may have moved on.
     for t in 0..w.tabs.len() {
@@ -931,7 +931,9 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             }
         }
         .Identity => {
-            let said = if message.is_empty() && results.len() == 2 && !results[1].rows.is_empty() { model.cell(results[1].rows[0], 0) } else { "" }
+            // The last that was answered: the one before it is asked of every role.
+            let said = ""
+            for n in 0..results.len() { if n > 0 && results[n].error is .None && !results[n].rows.is_empty() { said = model.cell(results[n].rows[0], 0) } }
             let enforced = !results.is_empty() && !results[0].rows.is_empty() && model.cell(results[0].rows[0], 0) == "on"
             w.session_pid = ""
             if !results.is_empty() && !results[0].rows.is_empty() {
@@ -1251,7 +1253,6 @@ priv fn open_arrived(mut x: app.Ctx, mut w: app.Win, mut cmds: ui.Cmds<app.Msg>)
     for text in texts { new_query_tab(mut x, mut w, text, "", mut cmds) }
 }
 
-/// Tells servers apart, and databases on one.
 /// Whether the server took the read-only setting: a pooler may drop it. Asked
 /// first, since the other question may be refused.
 priv const READ_ONLY_SQL: str = "select pg_catalog.current_setting('default_transaction_read_only'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.pg_backend_pid()::text"
@@ -1262,7 +1263,18 @@ priv const WRITE_STATE_SQL: str = "show transaction_read_only"
 
 pub const NOT_ENFORCED: str = "The server does not enforce read-only here (a pooler may drop the setting): only what plainly writes is refused, not what a function does"
 
+/// Tells servers apart, and databases on one. Some servers let only some roles ask.
 priv const IDENTITY_SQL: str = "select s.system_identifier::text || '/' || d.oid::text from pg_catalog.pg_control_system() s, pg_catalog.pg_database d where d.datname = pg_catalog.current_database()"
+
+/// For those: the microsecond the server was started in, which any role may see. It tells as
+/// much until the server is restarted.
+priv const STARTED_SQL: str = "select 'started ' || (extract(epoch from pg_catalog.pg_postmaster_start_time()) * 1000000)::bigint::text || '/' || d.oid::text from pg_catalog.pg_database d where d.datname = pg_catalog.current_database()"
+
+/// Whether `server` (see `Win.server`) was told by its start.
+pub fn by_start(server: str) -> bool { server.starts_with("started ") }
+
+/// The question that `server` answered, to be asked again where something is changed.
+pub fn identity_sql(server: str) -> str { if app.by_start(server) { STARTED_SQL.clone() } else { IDENTITY_SQL.clone() } }
 
 priv fn reload_tables(mut x: app.Ctx, mut w: app.Win) {
     for t in 0..w.tabs.len() {

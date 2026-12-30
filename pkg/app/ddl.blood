@@ -336,6 +336,7 @@ pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
         d.name = d.schema.clone()
         for n in w.sidebar.schemas { if n.name == d.name { d.oid = n.oid.clone() } }
         let of_tab = w.active < w.tabs.len() && w.tabs[w.active].kind is .Table
+        d.server = w.server.clone()
         d.unknown = !d.name.is_empty() && (d.oid.is_empty() || (of_tab && !app.is_oid(d.home_of)))
     }
     if op is .RenameTable || op is .DropTable { d.name = d.table.clone() }
@@ -458,6 +459,11 @@ priv fn Ddl.refusal(d: app.Ddl, x: app.Ctx, w: app.Win) -> str {
     if !d.was.is_empty() && d.value.trim() == d.was.trim() { return "That is how it is now: there is nothing to change" }
     if d.unknown && d.op is .RenameSchema | .DropSchema { return "Which schema this is could not be told: none of this name is listed. Refresh the schemas and pick the one you mean from its own menu" }
     if d.unknown || (d.fixed && !app.is_oid(d.oid)) { return "Which object this is was not known yet when this was opened: close it and open it again" }
+    if d.needs_identity() {
+        let on = if d.oid.is_empty() { w.server.clone() } else { d.server.clone() }
+        if on.is_empty() { return "Which server this is was not known yet: close this and open it again" }
+        if on.starts_with("?") { return app.UNTOLD_SERVER.clone() }
+    }
     if d.picks_column() && d.attnum().is_empty() {
         return if d.columns.is_empty() { "The columns of this table have not been read yet: close this and open it again" } else { "The open table shows no column ${d.name}: refresh it (cmd-R) and open this again" }
     }
@@ -676,7 +682,7 @@ priv fn Ddl.consequence(d: app.Ddl) -> str {
         .AddColumn => "Rows that are there get its default, or NULL without one."
         .RenameColumn => "Views, indexes and constraints follow. Queries and functions that spell out the old name do not."
         .ColumnType => "Every value is converted, and nobody else can use the table meanwhile. Add USING … when the server does not know how."
-        .ColumnDefault => "Counts for rows added from now on. Leave it empty to have none."
+        .ColumnDefault => if d.edits_shown() { "Counts for rows added from now on. Leave it empty to have none. A name without a schema means the built-in one, if there is one." } else { "Counts for rows added from now on. Leave it empty to have none." }
         .ColumnNull => if d.flag { "Every row is looked at first: a single NULL, and nothing changes." } else { "Rows may leave it empty from now on." }
         .DropColumn => "Its values are removed, and its indexes with them. Anything else that needs it stops this, unless CASCADE is ticked."
         .CreateIndex => "Writing to the table waits until it is built."
