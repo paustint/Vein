@@ -50,6 +50,7 @@ Not ticked on purpose: CONN-03 (real Keychain untried), PERF-06 (memory, see STA
 
 ## M7 P2
 - [x] CAT-08  - [x] DDL-01
+- [x] WIN-06  - [x] CAT-09  - [x] CAT-10  - [x] CAT-11  - [x] DDL-02  - [x] DDL-03
 
 ## Risks
 | Risk | Level | Mitigation |

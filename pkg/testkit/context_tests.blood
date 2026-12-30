@@ -1,0 +1,667 @@
+/// Right-click menus, what they start, and what keeps them safe (WIN-06, CAT-09, CAT-10,
+/// DDL-02, DDL-03).
+namespace testkit
+
+priv fn cx_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    let sql = r#"
+create schema shop;
+create schema other;
+create table shop.item (id int primary key, name text not null, price numeric);
+insert into shop.item values (1, 'apple', 3), (2, 'pear', 4), (3, 'fig', null), (4, 'plum', 4);
+create table shop.sale (id int primary key, item_id int references shop.item);
+insert into shop.sale values (10, 1), (11, 2);
+create view shop.cheap with (security_invoker = true) as select id, name from shop.item where price < 4;
+create materialized view shop.totals as select count(*) as n from shop.item;
+create unique index totals_n on shop.totals (n);
+create function shop.f(a int) returns int language sql as $fn$ select a + 1 $fn$;
+create function shop.f(a text) returns text language sql as $fn$ select a || '!' $fn$;
+create procedure shop.tidy() language sql as $fn$ delete from shop.sale $fn$;
+"#
+    testkit.exec(db, sql)
+}
+
+priv fn cx_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn cx_one(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(v) => v.clone(), .None => "NULL" }
+}
+
+priv fn cx_win(t: testkit.Harness) -> view app.Win from t { t.s.app.windows[0] }
+
+/// The sidebar row of a schema, a table or a routine.
+priv fn cx_schema(t: testkit.Harness, name: str) -> ui.Id {
+    for s in t.s.app.windows[0].sidebar.schemas { if s.name == name { return testkit.side("sr${s.oid}") } }
+    testkit.side("none")
+}
+
+priv fn cx_table(t: testkit.Harness, name: str) -> ui.Id {
+    for n in t.s.app.windows[0].sidebar.open { for r in n.relations { if r.name == name { return testkit.side("r${r.oid}") } } }
+    testkit.side("none")
+}
+
+priv fn cx_routine(t: testkit.Harness, name: str) -> ui.Id {
+    for g in t.s.app.windows[0].sidebar.objects { for o in g.items { if o.name == name { return testkit.side("o${g.kind}-${o.oid}") } } }
+    testkit.side("none")
+}
+
+priv fn cx_group(t: testkit.Harness, schema: str, kind: str) -> ui.Id {
+    for s in t.s.app.windows[0].sidebar.schemas { if s.name == schema { return testkit.side("g${s.oid}-$kind") } }
+    testkit.side("none")
+}
+
+priv fn cx_has(t: testkit.Harness, name: str) -> bool { t.w.rect_of(testkit.context(name)).is_some() }
+
+priv fn cx_open(t: testkit.Harness) -> bool { t.s.app.windows[0].context.is_some() }
+
+priv fn cx_text(t: testkit.Harness) -> str {
+    let w = t.s.app.windows[0]
+    if w.active < w.tabs.len() && w.tabs[w.active].kind is .Query { w.tabs[w.active].query.editor.text() } else { "" }
+}
+
+priv fn cx_press(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } { t.click(testkit.sheet().child("actions").child(name)) }
+
+/// Whether the menu and its submenu are inside the window.
+priv fn cx_inside(t: testkit.Harness) -> bool {
+    for id in [app.context_id(), app.submenu_id()] {
+        if t.w.rect_of(id) is .Some(r) && (r.x < 0.0 || r.y < 0.0 || r.x + r.w > 1280.0 || r.y + r.h > 820.0) { return false }
+    }
+    t.w.rect_of(app.context_id()).is_some()
+}
+
+test "[WIN-06] a right-click opens a menu at the pointer, inside the window, that closes without doing anything" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_menu")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_menu")
+        t.click_schema("shop")
+        // At the pointer, and the row it is on does not open.
+        let .Some(row) = t.w.rect_of(cx_table(t, "item")) else { assert false; return }
+        t.right_click(cx_table(t, "item"))
+        let .Some(panel) = t.w.rect_of(app.context_id()) else { assert false; return }
+        assert panel.x >= row.x + row.w / 2.0 && panel.x < row.x + row.w / 2.0 + 4.0 && panel.y >= row.y && panel.y < row.y + row.h
+        assert cx_win(t).tabs.is_empty()
+        t.key(.Escape)
+        assert !cx_open(t)
+        // ctrl-click is the same on a Mac.
+        t.right_click(cx_table(t, "item"), testkit.CTRL)
+        assert cx_has(t, "drop") && cx_win(t).tabs.is_empty()
+        // A press elsewhere only closes it, with either button.
+        let .Some(sale) = t.w.rect_of(cx_table(t, "sale")) else { assert false; return }
+        t.click_at(sale.x + 4.0, sale.y + 4.0)
+        assert !cx_open(t) && cx_win(t).tabs.is_empty()
+        t.right_click(cx_table(t, "item"))
+        t.press_with(900.0, 500.0, testkit.RIGHT_BUTTON)
+        assert !cx_open(t)
+        // In the corner it moves in from the edges, and its submenu goes to the other side.
+        t.click_table("item")
+        let r = t.w.rect_of(t.grid_id()) ?? ui.Rect.zero()
+        let (x, y) = t.cell(3, 2)
+        t.press_with(x, y, testkit.RIGHT_BUTTON)
+        assert cx_inside(t)
+        let copy = t.w.rect_of(testkit.context("copy_as")) ?? ui.Rect.zero()
+        t.send(.Move { x: copy.x + 20.0, y: copy.y + 10.0 })
+        assert t.w.rect_of(testkit.submenu("json")).is_some() && cx_inside(t)
+        t.key(.Escape)
+        t.press_with(r.x + r.w - 20.0, r.y + r.h - 20.0, testkit.RIGHT_BUTTON)
+        assert cx_inside(t)
+        t.key(.Escape)
+        cx_drop("dbx_cx_menu")
+    }
+}
+
+test "[WIN-06] the arrows, Return and the pointer move through a menu and its submenu" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_keys")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_keys")
+        t.click_schema("shop")
+        t.right_click(cx_table(t, "item"))
+        // Up from nothing is the last entry; lines are passed over.
+        t.key(.Up)
+        assert cx_win(t).context is .Some(c) && app.context_entries(t.s.app, 0)[c.at ?? 99].key == "drop"
+        t.key(.Down)
+        t.key(.Down)
+        t.key(.Down)
+        t.key(.Down)
+        t.key(.Enter)
+        assert t.clipboard == "item" && !cx_open(t)
+        // Into the submenu and back out, then Return on what is in it.
+        t.right_click(cx_schema(t, "shop"))
+        t.key(.Down)
+        t.key(.Right)
+        assert t.w.rect_of(testkit.submenu("table")).is_some()
+        t.key(.Left)
+        assert t.w.rect_of(testkit.submenu("table")).is_none() && cx_open(t)
+        t.key(.Right)
+        t.key(.Down)
+        t.key(.Enter)
+        assert !cx_open(t) && cx_text(t).starts_with("create view shop.new_view")
+        // The pointer opens it, may cross another entry on the way there, and picks.
+        t.right_click(cx_schema(t, "shop"))
+        let new = t.w.rect_of(testkit.context("new")) ?? ui.Rect.zero()
+        t.send(.Move { x: new.x + 60.0, y: new.y + 12.0 })
+        assert t.w.rect_of(testkit.submenu("table")).is_some()
+        let next = t.w.rect_of(testkit.context("copy_name")) ?? ui.Rect.zero()
+        t.send(.Move { x: next.x + 160.0, y: next.y + 6.0 })
+        assert t.w.rect_of(testkit.submenu("function")).is_some()
+        t.click(testkit.submenu("function"))
+        assert cx_text(t).starts_with("create function shop.new_function")
+        // From the keyboard alone.
+        t.click_table("item")
+        t.run_command("table menu")
+        t.key(.Down)
+        t.key(.Enter)
+        assert cx_win(t).tabs[cx_win(t).active].table.show_structure
+        t.run_command("schema menu")
+        assert cx_has(t, "drop")
+        cx_drop("dbx_cx_keys")
+    }
+}
+
+test "[WIN-06] a row's menu acts on the row under it, or on the rows that were selected" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_row")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_row")
+        t.click_schema("shop")
+        t.click_table("item")
+        let (ax, ay) = t.cell(0, 1)
+        let (bx, by) = t.cell(1, 1)
+        let (_, dy) = t.cell(3, 1)
+        t.click_at(ax, ay)
+        // Outside the selection: that cell is selected, and no modal comes up.
+        t.press_with(bx, by, testkit.RIGHT_BUTTON)
+        assert cx_win(t).dialog is .Closed && cx_win(t).tabs[0].grid.cursor.row == 1
+        t.click(testkit.context("copy"))
+        assert t.clipboard == "pear"
+        t.press_with(bx, by, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("copy_as"))
+        t.click(testkit.submenu("json"))
+        assert t.clipboard.contains("\"id\"") && t.clipboard.contains("pear") && !t.clipboard.contains("apple")
+        t.press_with(bx, by, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("copy_as"))
+        t.click(testkit.submenu("in"))
+        assert t.clipboard.contains("'pear'")
+        // Two rows picked by their numbers stay picked.
+        let gutter = (t.w.rect_of(t.grid_id()) ?? ui.Rect.zero()).x + 10.0
+        t.click_at(gutter, ay)
+        t.press_with(gutter, by, 2)
+        t.press_with(bx, by, testkit.RIGHT_BUTTON)
+        assert t.shows("Delete 2 rows")
+        t.click(testkit.context("delete"))
+        assert t.shows("2 deleted")
+        t.press_with(gutter, dy, testkit.RIGHT_BUTTON)
+        assert !cx_has(t, "view") && t.shows("Delete row")
+        t.key(.Escape)
+        t.click(testkit.action("discard"))
+        t.click(testkit.sheet().child("actions").child("discard"))
+        // NOT NULL cannot be set to NULL, and the entry says so.
+        t.press_with(bx, by, testkit.RIGHT_BUTTON)
+        assert t.shows("Set to NULL (unavailable)")
+        t.click(testkit.context("null"))
+        assert cx_open(t) && cx_win(t).tabs[0].table.staged.is_empty()
+        t.key(.Escape)
+        let (px, py) = t.cell(1, 2)
+        t.press_with(px, py, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("null"))
+        assert t.shows("1 edited")
+        t.click(testkit.action("discard"))
+        t.click(testkit.sheet().child("actions").child("discard"))
+        t.press_with(px, py, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("keep"))
+        assert t.shows("plum") && !t.shows("apple") && cx_win(t).tabs[0].table.query.filters.len() == 1
+        // A reference leads to its row.
+        t.click_table("sale")
+        let (fx, fy) = t.cell(1, 1)
+        t.press_with(fx, fy, testkit.RIGHT_BUTTON)
+        assert t.shows("Go to the row in item")
+        t.click(testkit.context("follow"))
+        assert cx_win(t).tabs[cx_win(t).active].table.rel.name == "item" && t.shows("pear") && !t.shows("plum")
+        // The column's own menu.
+        t.click_table("sale")
+        let grid_box = t.w.rect_of(t.grid_id()) ?? ui.Rect.zero()
+        let (hx, _) = t.cell(0, 0)
+        t.press_with(hx, grid_box.y + 10.0, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("down"))
+        let shown = cx_win(t).tabs[cx_win(t).active].table
+        assert shown.query.sort.len() == 1 && shown.query.sort[0].descending && shown.data.value(0, 0) == .Some("11")
+        cx_drop("dbx_cx_row")
+    }
+}
+
+test "[WIN-06] tabs, query files and results have menus of their own" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_tabs")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_tabs")
+        t.click_schema("shop")
+        t.click_table("item")
+        t.click_table("sale")
+        t.cmd('t')
+        t.type_text("select 7 as seven")
+        t.key(.Enter, ui.Mods { cmd: true })
+        let (x, y) = t.cell(0, 0)
+        t.press_with(x, y, testkit.RIGHT_BUTTON)
+        assert !cx_has(t, "delete") && !cx_has(t, "keep") && !cx_has(t, "insert")
+        t.click(testkit.context("copy"))
+        assert t.clipboard == "7"
+        let bar = testkit.root().child("cols").child("main").child("tabs")
+        let first = cx_win(t).tabs[0].id
+        // A tab with something in it to lose stays.
+        t.click(bar.child("tab$first"))
+        t.edit_cell(0, 1, "kiwi")
+        let second = cx_win(t).tabs[1].id
+        t.right_click(bar.child("tab$second"))
+        t.click(testkit.context("others"))
+        assert cx_win(t).tabs.len() == 2 && t.shows("One tab stays open")
+        t.show_queries()
+        let file = t.s.app.ctx.scratch_files[0].clone()
+        t.right_click(testkit.side("fr$file"))
+        t.click(testkit.context("rename"))
+        assert cx_win(t).dialog is .FileName { .. }
+        cx_drop("dbx_cx_tabs")
+    }
+}
+
+test "[CAT-09] the New group starts a query tab with a template that is not run, and works as it is" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_new")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_new")
+        t.click_schema("shop")
+        t.click(cx_group(t, "shop", "Functions"))
+        for name in ["table", "view", "matview", "function", "procedure"] {
+            t.right_click(cx_schema(t, "shop"))
+            t.click(testkit.context("new"))
+            t.click(testkit.submenu(name))
+            assert cx_text(t).contains("shop.new_$name")
+            assert !cx_win(t).tabs[cx_win(t).active].query.running && cx_win(t).tabs[cx_win(t).active].query.results.is_empty()
+            // Only opened so far: nothing is written to the query library.
+            assert t.s.app.ctx.scratch_files.is_empty()
+        }
+        assert cx_one("dbx_cx_new", "select count(*) from pg_class c join pg_namespace n on n.oid = relnamespace where nspname = 'shop' and relname like 'new%'") == "0"
+        for n in 0..5 {
+            t.click(testkit.root().child("cols").child("main").child("tabs").child("tab${cx_win(t).tabs[n].id}"))
+            t.key(.Enter, ui.Mods { cmd: true, shift: true })
+            let message = cx_win(t).tabs[n].query.message.clone()
+            assert cx_win(t).tabs[n].query.results.len() == 1 && cx_win(t).tabs[n].query.results[0].error.is_none()
+            assert !message.contains("Not run")
+        }
+        // What was created shows up in the lists by itself.
+        assert t.w.rect_of(cx_table(t, "new_table")).is_some() && t.w.rect_of(cx_table(t, "new_matview")).is_some()
+        assert t.w.rect_of(cx_routine(t, "new_function(amount integer)")).is_some()
+        // From a table's menu, and in `public` from the header's.
+        t.right_click(cx_table(t, "item"))
+        t.click(testkit.context("new"))
+        t.click(testkit.submenu("function"))
+        assert cx_text(t).contains("shop.new_function")
+        t.schema_menu("new_table")
+        assert cx_text(t).starts_with("create table public.new_table")
+        t.schema_menu("new_schema")
+        t.fill(testkit.sheet().child("name"), "fresh")
+        cx_press(mut t, "run")
+        assert t.lists("fresh")
+        cx_drop("dbx_cx_new")
+    }
+}
+
+test "[CAT-10] a definition opens in a query tab, to be changed and run again" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_def")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_def")
+        t.click_schema("shop")
+        t.click(cx_group(t, "shop", "Functions"))
+        // Two of one name: the one that was clicked.
+        t.right_click(cx_routine(t, "f(a text)"))
+        t.click(testkit.context("definition"))
+        assert cx_text(t).contains("CREATE OR REPLACE FUNCTION shop.f(a text)") && cx_text(t).contains("|| '!'")
+        // The harness leaves out the focus that comes with an answer from the database.
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text(cx_text(t).replace("'!'", "'?'"))
+        t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        assert cx_one("dbx_cx_def", "select shop.f('x') || shop.f(1)") == "x?2"
+        t.right_click(cx_routine(t, "tidy()"))
+        t.click(testkit.context("definition"))
+        assert cx_text(t).contains("CREATE OR REPLACE PROCEDURE shop.tidy()")
+        // A view keeps its options when it is replaced.
+        testkit.exec("dbx_cx_def", "alter view shop.cheap rename to bargain")
+        t.right_click(cx_table(t, "cheap"))
+        t.click(testkit.context("definition"))
+        assert cx_text(t).contains("create or replace view \"shop\".\"bargain\" with (security_invoker=true)")
+        t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        assert cx_one("dbx_cx_def", "select reloptions::text from pg_class where relname = 'bargain'") == "{security_invoker=true}"
+        t.right_click(cx_table(t, "totals"))
+        t.click(testkit.context("definition"))
+        assert cx_text(t).contains("create materialized view \"shop\".\"totals\"") && cx_text(t).contains("cannot be replaced")
+        t.right_click(cx_table(t, "sale"))
+        t.click(testkit.context("definition"))
+        assert cx_text(t).contains("create table \"shop\".\"sale\"") && cx_text(t).contains("FOREIGN KEY")
+        t.right_click(cx_table(t, "sale"))
+        t.click(testkit.context("copy_full"))
+        assert t.clipboard == "shop.sale"
+        cx_drop("dbx_cx_def")
+    }
+}
+
+test "[CAT-11] one schema is read again, or the list of them, and nothing else" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_fresh")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_fresh")
+        t.click_schema("shop")
+        t.click_schema("other")
+        testkit.exec("dbx_cx_fresh", "create table shop.late (id int); create table other.late2 (id int); create schema newer")
+        let before = t.s.app.log.len()
+        t.right_click(cx_schema(t, "shop"))
+        t.click(testkit.context("refresh"))
+        assert t.w.rect_of(cx_table(t, "late")).is_some() && t.w.rect_of(cx_table(t, "late2")).is_none() && !t.lists("newer")
+        assert t.s.app.log.len() == before + 1
+        t.schema_menu("refresh")
+        assert t.lists("newer") && t.w.rect_of(cx_table(t, "late2")).is_some()
+        // A closed one opens, since that is what is there to be seen.
+        t.right_click(cx_schema(t, "newer"))
+        t.click(testkit.context("refresh"))
+        assert t.expanded("newer")
+        cx_drop("dbx_cx_fresh")
+    }
+}
+
+test "[DDL-02] a table's menu opens it, adds a row, imports and exports" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_table")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_table")
+        t.click_schema("shop")
+        // The table is read first, and the row comes once it is there.
+        t.right_click(cx_table(t, "item"))
+        t.click(testkit.context("new_row"))
+        assert t.shows("apple") && t.shows("1 new")
+        t.right_click(cx_table(t, "item"))
+        t.click(testkit.context("structure"))
+        assert cx_win(t).tabs.len() == 1 && t.shows("item_pkey")
+        t.right_click(cx_table(t, "item"))
+        t.click(testkit.context("open"))
+        assert t.shows("apple")
+        t.right_click(cx_table(t, "sale"))
+        t.click(testkit.context("import"))
+        assert cx_win(t).dialog is .Import { tab, .. } && cx_win(t).tabs[1].id == tab
+        t.key(.Escape)
+        t.right_click(cx_table(t, "cheap"))
+        assert !cx_has(t, "import") && !cx_has(t, "new_row") && !cx_has(t, "truncate") && !cx_has(t, "maintenance")
+        t.click(testkit.context("export"))
+        assert cx_win(t).dialog is .Export { .. }
+        t.key(.Escape)
+        cx_drop("dbx_cx_table")
+    }
+}
+
+test "[DDL-02] dropping and truncating show the statement, ask, and leave CASCADE to be ticked" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_drop")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_drop")
+        t.click_schema("shop")
+        t.click(cx_group(t, "shop", "Functions"))
+        t.click_table("item")
+        t.click_table("sale")
+        t.right_click(cx_table(t, "item"))
+        t.click(testkit.context("truncate"))
+        assert t.shows("TRUNCATE TABLE \"shop\".\"item\"") && !t.shows("\"item\" CASCADE") && t.shows("Every row is removed")
+        // Return and Space do not find the button by themselves.
+        t.key(.Enter)
+        t.key(.Space)
+        assert cx_one("dbx_cx_drop", "select count(*) from shop.item") == "4"
+        cx_press(mut t, "run")
+        // A table that others refer to is refused, until CASCADE is asked for.
+        assert t.shows("foreign key") && cx_one("dbx_cx_drop", "select count(*) from shop.item") == "4"
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("\"item\" CASCADE")
+        cx_press(mut t, "run")
+        assert cx_win(t).dialog is .Closed && cx_one("dbx_cx_drop", "select count(*) from shop.sale") == "0"
+        // The one on screen was emptied along with it.
+        assert cx_win(t).tabs[1].table.data.rows.is_empty() && cx_win(t).tabs[0].table.data.rows.is_empty()
+        t.right_click(cx_table(t, "cheap"))
+        t.click(testkit.context("drop"))
+        assert t.shows("DROP VIEW \"shop\".\"cheap\"")
+        cx_press(mut t, "close")
+        assert cx_one("dbx_cx_drop", "select to_regclass('shop.cheap') is not null") == "t"
+        t.right_click(cx_table(t, "totals"))
+        t.click(testkit.context("drop"))
+        assert t.shows("DROP MATERIALIZED VIEW \"shop\".\"totals\"")
+        cx_press(mut t, "run")
+        assert t.w.rect_of(cx_table(t, "totals")).is_none() && cx_one("dbx_cx_drop", "select to_regclass('shop.totals') is null") == "t"
+        // One of two of a name.
+        t.right_click(cx_routine(t, "f(a text)"))
+        t.click(testkit.context("drop"))
+        assert t.shows("DROP FUNCTION shop.f(text)")
+        cx_press(mut t, "run")
+        assert cx_one("dbx_cx_drop", "select string_agg(oid::regprocedure::text, ' ') from pg_proc where proname = 'f'") == "shop.f(integer)"
+        assert t.w.rect_of(cx_routine(t, "f(a text)")).is_none()
+        t.right_click(cx_routine(t, "tidy()"))
+        t.click(testkit.context("rename"))
+        t.fill(testkit.sheet().child("value"), "tidy_up")
+        t.key(.Enter)
+        assert cx_one("dbx_cx_drop", "select count(*) from pg_proc where proname = 'tidy_up'") == "1"
+        t.right_click(cx_schema(t, "shop"))
+        t.click(testkit.context("drop"))
+        assert t.shows("DROP SCHEMA \"shop\"") && !t.shows("\"shop\" CASCADE")
+        cx_press(mut t, "run")
+        assert t.shows("other objects depend on it") || t.shows("because other objects")
+        cx_press(mut t, "close")
+        t.right_click(cx_schema(t, "other"))
+        t.click(testkit.context("drop"))
+        cx_press(mut t, "run")
+        assert !t.lists("other") && cx_one("dbx_cx_drop", "select count(*) from pg_namespace where nspname = 'other'") == "0"
+        cx_drop("dbx_cx_drop")
+    }
+}
+
+test "[DDL-02] a statement runs on the object that was clicked or not at all" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_same")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_same")
+        t.click_schema("shop")
+        t.click_schema("other")
+        t.click(cx_group(t, "shop", "Functions"))
+        // Another table took the name between the click and the answer.
+        t.right_click(cx_table(t, "sale"))
+        t.click(testkit.context("drop"))
+        testkit.exec("dbx_cx_same", "alter table shop.sale rename to sale_old; create table shop.sale (precious int)")
+        cx_press(mut t, "run")
+        assert t.shows("renamed, dropped or replaced")
+        assert cx_one("dbx_cx_same", "select count(*) from pg_class where relname in ('sale', 'sale_old')") == "2"
+        cx_press(mut t, "close")
+        t.right_click(cx_schema(t, "other"))
+        t.click(testkit.context("drop"))
+        testkit.exec("dbx_cx_same", "alter schema other rename to kept; create schema other")
+        cx_press(mut t, "run")
+        assert t.shows("renamed, dropped or replaced") && cx_one("dbx_cx_same", "select count(*) from pg_namespace where nspname in ('other', 'kept')") == "2"
+        cx_press(mut t, "close")
+        t.right_click(cx_routine(t, "f(a integer)"))
+        t.click(testkit.context("drop"))
+        testkit.exec("dbx_cx_same", "alter function shop.f(int) rename to g; create function shop.f(int) returns int language sql as 'select 0'")
+        cx_press(mut t, "run")
+        assert t.shows("renamed, dropped or replaced") && cx_one("dbx_cx_same", "select count(*) from pg_proc where proname in ('f', 'g')") == "3"
+        cx_drop("dbx_cx_same")
+    }
+}
+
+test "[DDL-02] a read-only connection offers nothing that writes, and production asks twice" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_lock")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        {
+            let t = testkit.start(dir.join("a")?)
+            defer t.close()
+            t.click(t.form("readonly"))
+            t.connect("dbx_cx_lock")
+            t.click_schema("shop")
+            t.click(cx_group(t, "shop", "Functions"))
+            t.right_click(cx_table(t, "item"))
+            assert cx_has(t, "open") && cx_has(t, "copy_name") && cx_has(t, "export")
+            for name in ["drop", "truncate", "rename", "maintenance", "new", "new_row", "import"] { assert !cx_has(t, name) }
+            t.key(.Escape)
+            t.right_click(cx_schema(t, "shop"))
+            for name in ["drop", "rename", "new"] { assert !cx_has(t, name) }
+            t.key(.Escape)
+            t.right_click(cx_routine(t, "tidy()"))
+            assert cx_has(t, "definition") && !cx_has(t, "drop") && !cx_has(t, "rename")
+            t.key(.Escape)
+            t.click_table("item")
+            let (x, y) = t.cell(0, 1)
+            t.press_with(x, y, testkit.RIGHT_BUTTON)
+            assert cx_has(t, "copy") && !cx_has(t, "delete") && !cx_has(t, "null") && !cx_has(t, "insert")
+            t.key(.Escape)
+            t.click(testkit.root().child("cols").child("side").child("schemas").child("menu"))
+            assert t.w.rect_of(app.menu_id().child("refresh")).is_some() && t.w.rect_of(app.menu_id().child("new_table")).is_none()
+        }
+        let t = testkit.start(dir.join("b")?)
+        defer t.close()
+        t.choose("env", "prod")
+        t.connect("dbx_cx_lock")
+        t.click_schema("shop")
+        t.right_click(cx_table(t, "sale"))
+        t.click(testkit.context("drop"))
+        cx_press(mut t, "run")
+        assert t.shows("PRODUCTION database dbx_cx_lock") && cx_one("dbx_cx_lock", "select to_regclass('shop.sale') is not null") == "t"
+        cx_press(mut t, "run")
+        // Production commits by hand; until then nobody else sees it, nor do the lists.
+        assert cx_win(t).tx is .InTransaction && cx_one("dbx_cx_lock", "select to_regclass('shop.sale') is null") == "f"
+        t.run_command("commit")
+        assert cx_one("dbx_cx_lock", "select to_regclass('shop.sale') is null") == "t" && t.w.rect_of(cx_table(t, "sale")).is_none()
+        // The server's own schemas are not for dropping.
+        t.schema_menu("system")
+        t.right_click(cx_schema(t, "pg_catalog"))
+        assert cx_has(t, "copy_name") && !cx_has(t, "drop") && !cx_has(t, "new")
+        cx_drop("dbx_cx_lock")
+    }
+}
+
+test "[DDL-03] maintenance runs outside a transaction, can be stopped, and says what was skipped" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_tend")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_tend")
+        t.click_schema("shop")
+        t.click_table("totals")
+        testkit.exec("dbx_cx_tend", "insert into shop.item values (5, 'date', 1)")
+        t.right_click(cx_table(t, "totals"))
+        t.click(testkit.context("refresh_view"))
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("REFRESH MATERIALIZED VIEW CONCURRENTLY \"shop\".\"totals\"")
+        cx_press(mut t, "run")
+        assert cx_win(t).tabs[0].table.data.value(0, 0) == .Some("5")
+        // With manual commit no transaction is opened around what cannot run in one.
+        t.run_command("switch to manual commit")
+        t.right_click(cx_table(t, "item"))
+        t.click(testkit.context("maintenance"))
+        t.click(testkit.submenu("vacuum"))
+        assert t.shows("VACUUM (ANALYZE) \"shop\".\"item\"")
+        cx_press(mut t, "run")
+        assert cx_win(t).status.starts_with("Done: Vacuum item") && cx_win(t).tx is .Idle
+        assert cx_one("dbx_cx_tend", "select reltuples::int::text from pg_class where relname = 'item'") == "5"
+        t.right_click(cx_table(t, "item"))
+        t.click(testkit.context("maintenance"))
+        t.click(testkit.submenu("reindex"))
+        t.click(testkit.sheet().child("flag"))
+        assert t.shows("REINDEX TABLE CONCURRENTLY")
+        cx_press(mut t, "run")
+        assert cx_win(t).status.starts_with("Done: Reindex item")
+        // An open transaction is not lost to one that the server would refuse.
+        t.run_command("begin transaction")
+        t.right_click(cx_table(t, "item"))
+        t.click(testkit.context("maintenance"))
+        t.click(testkit.submenu("vacuum"))
+        cx_press(mut t, "run")
+        assert t.shows("commit or roll back first") && cx_win(t).tx is .InTransaction
+        cx_press(mut t, "close")
+        t.run_command("rollback")
+        // Held up by a lock, it is stopped from its dialog.
+        let other = pq.connect_blocking(testkit.conninfo("dbx_cx_tend"))
+        defer other.close()
+        let _ = other.run("begin; lock table shop.item in access exclusive mode")
+        t.right_click(cx_table(t, "item"))
+        t.click(testkit.context("maintenance"))
+        t.click(testkit.submenu("analyze"))
+        t.hold = true
+        cx_press(mut t, "run")
+        for _ in 0..400 {
+            std.time.sleep(std.time.millis(10))
+            t.pump()
+            if cx_one("postgres", "select count(*) from pg_stat_activity where datname = 'dbx_cx_tend' and wait_event_type = 'Lock'") == "1" { break }
+        }
+        assert t.shows("Running…")
+        cx_press(mut t, "stop")
+        for _ in 0..400 {
+            std.time.sleep(std.time.millis(10))
+            t.pump()
+            if t.shows("canceling statement") { break }
+        }
+        assert t.shows("canceling statement")
+        let _ = other.run("rollback")
+        cx_drop("dbx_cx_tend")
+    }
+}
+
+test "[DDL-02] closing the dialog while it is being checked calls the statement off" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_seed("dbx_cx_off")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_off")
+        t.click_schema("shop")
+        t.right_click(cx_table(t, "sale"))
+        t.click(testkit.context("drop"))
+        // Without letting the server's answer in between.
+        rv_act(mut t, .DdlRun)
+        t.paint()
+        assert t.shows("Checking…") && t.shows("Cancel")
+        rv_act(mut t, .CloseDialog)
+        t.pump()
+        assert t.shows("Nothing was run") && cx_one("dbx_cx_off", "select to_regclass('shop.sale') is not null") == "t"
+        cx_drop("dbx_cx_off")
+    }
+}

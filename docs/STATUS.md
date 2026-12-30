@@ -3,12 +3,13 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 475 tests, trace ok)
+## Works (`scripts/check.sh`: 488 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
 restore after restart. The editor lights what Run would send, and the log can be resized. Requests from the first good Mac run are in
-`FEEDBACK-2026-12-30.md`; "Editor and log" is done, context menus, the New menu, refresh and functions are next. The look is `spec/DESIGN.md`, built from `pkg/theme` and `pkg/app/look.blood`. Release budgets on the fixture: sidebar 12 ms, expand 1 ms, search 9 ms,
+`FEEDBACK-2026-12-30.md`, all done: right-click menus with New, definitions in a query tab, refresh of one schema, drop/truncate/rename by
+oid and maintenance are the latest (`pkg/app/context.blood`, tests in `testkit/context_tests.blood`). The look is `spec/DESIGN.md`, built from `pkg/theme` and `pkg/app/look.blood`. Release budgets on the fixture: sidebar 12 ms, expand 1 ms, search 9 ms,
 300-row page 4 ms. Two code reviews found 40 problems; all are fixed with tests (`REVIEW-2026-12-29.md`).
 Later review rounds are in the same file and in `reviews/`; the second Codex review's 14 findings are fixed (tests V1..V15), and so are the three of the fourth
 (`reviews/2026-12-29-codex-fourth.md`)
@@ -20,6 +21,7 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 ## Not proven
 - On macOS: the Open and Save panels behind Browse… (`ui.desktop`, compiled but never opened here), the renamed Find… menu item, the redesign itself, fonts, IME, clipboard, Keychain and its move from `dbx` to Vein, native quit/close,
   finding Homebrew `pg_dump`. `shim.c` uses pthreads and `poll`. See `MAC.md`.
+- The right-click menus on a real Mac: two-finger and ctrl-click are tested as the events macOS is documented to send.
 - `pkg/dbx/main.blood`: only delivery, launch and quitting have tests; Keychain and clipboard do not.
 - TLS and SSH are tested against local throwaway servers only (`pg-test.sh start-tls`, `ssh-test.sh`).
 - Memory: one window measured 207 MB peak on Linux with a software GPU, over the 200 MB budget.
@@ -44,6 +46,9 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
   one through a view that writes is not, since the text does not show it (DECISIONS 50).
 - Stop on `…; commit` in one batch can still reach it while it commits; the server then says which of the two happened.
 - The record sidebar does not resize.
+- Between the look at which object a name means and the DROP itself, someone else could still rename it (DECISIONS 62).
+- An aggregate's definition does not open, nor is there a menu entry to drop one, a sequence or a type.
+- Choosing a menu entry by dragging with the button held from the first press does not work: release, then click.
 - Left from the usability audit: the same scratch file open in two windows is only checked when its tab is switched to or on cmd-R.
 - WHERE history written before the password filter existed is not scrubbed.
 

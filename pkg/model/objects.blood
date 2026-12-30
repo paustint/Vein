@@ -10,6 +10,10 @@ pub struct DbObject {
     pub oid: str
     pub name: str
     pub detail: str
+    /// Of a routine: `f`, `p`, `a` or `w`, and its name with the types that tell it from its
+    /// namesakes, quoted and with every type's schema, so that it means one thing only.
+    pub kind: str = ""
+    pub signature: str = ""
 }
 
 pub struct ObjectGroup {
@@ -22,7 +26,7 @@ pub struct ObjectGroup {
 
 pub fn objects_sql(kind: str) -> str {
     if kind == "Functions" {
-        "select p.oid::text, p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')', coalesce('returns ' || pg_catalog.pg_get_function_result(p.oid), case p.prokind when 'p' then 'procedure' else '' end) from pg_catalog.pg_proc p where p.pronamespace = $1::oid order by 2 limit 2000"
+        "select p.oid::text, p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')', coalesce('returns ' || pg_catalog.pg_get_function_result(p.oid), case p.prokind when 'p' then 'procedure' else '' end), p.prokind::text, pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(p.proname) || '(' || coalesce((select pg_catalog.string_agg(case when tn.nspname = 'pg_catalog' then pg_catalog.format_type(t.oid, null) else pg_catalog.quote_ident(tn.nspname) || '.' || pg_catalog.quote_ident(t.typname) end, ', ' order by a.ord) from pg_catalog.unnest(p.proargtypes::oid[]) with ordinality as a(oid, ord) join pg_catalog.pg_type t on t.oid = a.oid join pg_catalog.pg_namespace tn on tn.oid = t.typnamespace), '') || ')' from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace where p.pronamespace = $1::oid order by 2 limit 2000"
     } else if kind == "Sequences" {
         "select c.oid::text, c.relname, pg_catalog.format_type(s.seqtypid, null) || ', starts at ' || s.seqstart || ', steps by ' || s.seqincrement from pg_catalog.pg_class c join pg_catalog.pg_sequence s on s.seqrelid = c.oid where c.relnamespace = $1::oid order by 2 limit 2000"
     } else if kind == "Types" {
@@ -36,5 +40,5 @@ pub fn objects_sql(kind: str) -> str {
 pub const FUNCTION_SQL: str = "select case when prokind = 'a' then 'An aggregate function' else pg_catalog.pg_get_functiondef(oid) end from pg_catalog.pg_proc where oid = $1::oid"
 
 pub fn parse_objects(r: dbcore.ResultSet) -> Vec<model.DbObject> {
-    [model.DbObject { oid: cell(row, 0), name: cell(row, 1), detail: cell(row, 2) } for row in r.rows]
+    [model.DbObject { oid: cell(row, 0), name: cell(row, 1), detail: cell(row, 2), kind: cell(row, 3), signature: cell(row, 4) } for row in r.rows]
 }

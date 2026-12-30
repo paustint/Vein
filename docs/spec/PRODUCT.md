@@ -33,6 +33,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | WIN-03 | P0 | Command palette / quick open (cmd-P) over tables, schemas, scratch files, commands |
 | WIN-04 | P0 | Every action reachable by keyboard |
 | WIN-05 | P1 | Restore windows and tabs after restart |
+| WIN-06 | P1 | Right-click (ctrl-click) menus at the pointer for rows, headers, schemas, tables, routines, tabs and query files: inside the window, submenus, keyboard, only what applies |
 
 ## Catalog browsing (CAT)
 | ID | P | Requirement |
@@ -45,6 +46,9 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CAT-06 | P1 | On-disk catalog cache shown instantly, refreshed in background; manual refresh |
 | CAT-07 | P1 | Structure view: columns, indexes, constraints, foreign keys, DDL |
 | CAT-08 | P2 | Views, functions, sequences, types, extensions in the tree |
+| CAT-09 | P1 | New table, view, materialized view, function, procedure from a template in a query tab, never run by itself; new schema |
+| CAT-10 | P1 | The definition of a routine, view or table opens in a query tab, by oid |
+| CAT-11 | P1 | Refresh the schema list, or one schema only |
 
 ## Table data (DATA)
 | ID | P | Requirement |
@@ -119,6 +123,8 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | ID | P | Requirement |
 |---|---|---|
 | DDL-01 | P2 | Create/alter/drop schema, table, column, index with SQL preview |
+| DDL-02 | P1 | Rename, drop and truncate from an object's menu: exact SQL, asked first, CASCADE only when ticked, only on the very object that was picked, nothing on read-only connections |
+| DDL-03 | P1 | Analyze, vacuum, reindex, refresh materialized view: stoppable, never inside a transaction that would refuse them |
 
 ## Performance budgets (PERF)
 Measured on the 300-schema / 6000-table fixture, release build, local server.

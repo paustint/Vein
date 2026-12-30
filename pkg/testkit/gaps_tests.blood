@@ -298,6 +298,7 @@ priv const GP_ROUTES: str = """
 FormName=field;FormHost=field;FormPort=field;FormUser=field;FormPassword=field;FormDbname=field;FormSslmode=field;FormUrl=field
 FormFolder=field;FormRootCert=field;FormStartup=field;FormSsh=field;ConnSearch=field
 TestConnection=tab;CancelConnect=tab;ToggleAdvanced=tab;FormMenu=tab;PickSslmode=tab;PickEnv=Change environment;PickColour=Change connection colour;ConnectProfile=Connect to
+OpenContext=Schema menu;ContextPoint=key;ContextKey=key;ContextPick=key;ContextClose=key;RowDo=Row menu;OpenTable=Table menu;OpenDefinition=Table menu;OpenRoutine=Objects: edit;NewObject=New function in;AskDdl=Table menu;CopyText=Table menu;CloseOthers=key;RefreshSchemas=Schemas: refresh the list;RefreshSchema=Schemas: refresh;OpenDdl=Create schema;DumpSchema=Schema menu;ClearSort=Clear sort
 Menu=tab;Explain=Explain;FormatSql=Format;ClearFilters=Clear filters;CopyConnectionUrl=Copy this connection;PinMatching=Schemas: pin all;UnhideAll=Schemas: unhide all;ToggleSystem=Schemas: system;ShowStructure=Show structure;ToggleFilterRow=Add a column filter;FilterMode=Edit WHERE;ClearWhere=tab
 RetryPage=tab;ImportJsonText=tab;ApplyUrl=Fill form from URL;DropUrlSettings=tab;CycleEnv=Change environment;ToggleReadOnly=Toggle read-only;CycleColour=Change connection colour
 NewConnection=New connection form;SaveProfile=Save connection;Connect=Connect;UseProfile=Use connection
@@ -398,7 +399,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         let from = std.text.split(state, "pub enum Act {")[1].clone()
         let body = std.text.split(from, "\n}")[0].clone()
         let drawn = ""
-        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "draw_dialog", "viewer", "import", "ddl", "history", "complete", "cell_editor", "find", "conflict", "browse"] {
+        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "draw_dialog", "viewer", "import", "ddl", "history", "complete", "cell_editor", "find", "conflict", "browse", "context"] {
             let source = gp_read("$root/pkg/app/$file.blood")
             assert source != "<missing>"
             drawn.push(source)

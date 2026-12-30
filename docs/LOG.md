@@ -92,3 +92,10 @@ window's only copy, a failed page was skipped, and Copy as UPDATE set a key nobo
 cannot be edited, and the text of a review, a warning or a value has the keyboard when it opens. Found on the way: after Copy special the keyboard was
 nowhere; an export lost its settings between the app and the driver. Tests in `testkit/review10_tests.blood`; all but the two white-box ones at its end were run against the code
 before the fixes, and failed there.
+
+## 2026-12-30 feedback: menus, New, refresh, definitions
+Right-click menus (WIN-06) for rows, headers, schemas, tables, routines, tabs and query files, in `pkg/app/context.blood`. The New group and its templates
+(CAT-09), definitions in a query tab (CAT-10), refresh of one schema or the list (CAT-11), rename/drop/truncate by oid (DDL-02) and maintenance (DDL-03).
+The right-click no longer opens Copy special; cmd-shift-C does. The lists are read again after a CREATE, ALTER or DROP typed in a query tab, once it is
+committed. Found on the way: answers from the database were addressed to no window, so the focus they set was lost. `VEIN_SHOW=menu-row` (`header`, `table`,
+`schema`, `function`, `more`, `drop`) draws them for screenshots. Tests in `testkit/context_tests.blood`.

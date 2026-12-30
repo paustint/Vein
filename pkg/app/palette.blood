@@ -68,6 +68,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Narrow current column", "", .ResizeColumn { delta: -40.0 })
         item(mut out, "View cell value", "", .ViewCell)
         item(mut out, "Export to file…", "", .ExportDialog)
+        item(mut out, "Row menu…", "", .ShowContext { of: .Rows })
     }
     if table {
         item(mut out, "Apply staged changes…", "cmd-S", .Review)
@@ -92,6 +93,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Add a column filter…", "", .FocusFilter)
         item(mut out, "Change filter operator", "", .CycleFilterOp)
         if w.tabs[w.active].table.failed.is_some() { item(mut out, "Try the failed read again", "", .RetryPage) }
+        item(mut out, "Table menu: open, copy, maintain, truncate, drop…", "", .ShowContext { of: .Table })
         item(mut out, "Sort by this column", "", .SortCurrent { additive: false })
         item(mut out, "Add this column to the sort", "", .SortCurrent { additive: true })
         item(mut out, "Clear sort", "", .ClearSort)
@@ -189,15 +191,27 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Schemas: show or conceal hidden ones", "", .ToggleShowHidden)
         item(mut out, "Schemas: only pinned", "", .TogglePinnedOnly)
         item(mut out, "Schemas: system schemas", "", .ToggleSystem)
+        item(mut out, "Schema menu…", "", .ShowContext { of: .Schema })
+        item(mut out, "Schemas: refresh the list", "", .RefreshSchemas)
+        if w.may_write() {
+            let home = if table { w.tabs[w.active].table.rel.schema.clone() } else { app.home_schema(w) }
+            item(mut out, "New table in $home", "", .NewObject { kind: .Table, schema: home.clone() })
+            item(mut out, "New view in $home", "", .NewObject { kind: .View, schema: home.clone() })
+            item(mut out, "New materialized view in $home", "", .NewObject { kind: .MatView, schema: home.clone() })
+            item(mut out, "New function in $home", "", .NewObject { kind: .Function, schema: home.clone() })
+            item(mut out, "New procedure in $home", "", .NewObject { kind: .Procedure, schema: home.clone() })
+        }
         for op in app.DDL_OPS { item(mut out, "${app.ddl_title(op)}…", "", .OpenDdl { op }) }
         item(mut out, "Dump with pg_dump…", "", .DumpDialog { restore: false })
         item(mut out, "Restore a dump…", "", .DumpDialog { restore: true })
         item(mut out, "Objects: list ${model.EXTENSIONS}", "", .ToggleObjects { schema: "", kind: model.EXTENSIONS.clone() })
         for node in w.sidebar.open {
             for kind in model.OBJECT_KINDS { item(mut out, "Objects: list $kind of ${node.name}", "", .ToggleObjects { schema: node.oid.clone(), kind: kind.clone() }) }
+            item(mut out, "Schemas: refresh ${node.name}", "", .RefreshSchema { oid: node.oid.clone() })
         }
         for group in w.sidebar.objects {
             for o in group.items { item(mut out, "Objects: show ${o.name} (${group.kind})", "", .ShowObject { schema: group.schema.clone(), kind: group.kind.clone(), oid: o.oid.clone() }) }
+            if group.kind == "Functions" { for o in group.items { if o.kind != "a" { item(mut out, "Objects: edit ${o.name}", "", .OpenRoutine { oid: o.oid.clone(), name: o.name.clone() }) } } }
         }
     } else {
         item(mut out, "Connect", "", .Connect)

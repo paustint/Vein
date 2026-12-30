@@ -34,6 +34,11 @@ what Run sends and has the accent's colour; the statement it begins in keeps the
 line is marked in the gutter only. The log's upper edge drags like the split; a double-click puts
 either back.
 
+Right-click menus open at the pointer, one pixel off it, and move in from the window's edges; a
+submenu opens beside its entry, or on the other side when there is no room. Order: open, copy, add,
+look after, then rename and what destroys, last and in red. An entry that asks something first ends
+in "…". Return on a drop or truncate question does nothing by itself: the button must be reached.
+
 In the schema filter: up/down choose, Enter expands, cmd-Enter pins, cmd-Backspace
 hides. The filter takes words (any may match), `*` globs and `-word` exclusions.
 

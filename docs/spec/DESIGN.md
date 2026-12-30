@@ -68,7 +68,7 @@ No other shortcut sets NULL by accident.
 
 ## Sidebar
 Segmented `Database | Queries`. One search field. Pinned schemas in their own section, shown once.
-Pin/Hide on hover `…` and right-click, not permanent glyphs; hidden count and Restore in the section
+Pin/Hide on hover and in the right-click menu, not permanent glyphs; hidden count and Restore in the section
 menu. Scrolling: fractional pixel offsets, no thresholds, clamped on every change, same direction as
 the grid and following the macOS setting, a draggable scrollbar.
 **Queries** is the library: folders and `.sql` files, scratch below, rename/move/delete by menu.
@@ -83,6 +83,9 @@ Saved connections grouped on the left; on the right a form with a permanent labe
 SSL / SSH / Advanced collapsed, Test connection, Save, Connect. Environment is a dropdown.
 
 ## Lists, sheets and bars
+- Right-click menus: 236 px (submenu 212), rows of the sidebar's height, icon, label, shortcut or arrow at the right,
+  the popup's ground and edge. The lit entry has the selection's ground; a red one the accent's faint ground. The
+  sidebar row a menu belongs to stays lit. Nothing behind the menu dims.
 - A press outside a menu, dropdown, the Columns list or the palette closes it and does nothing else. Sheets that ask
   something close only by their buttons or Escape.
 - Menus hang 4 px under what opened them. Columns is such a list, not a sheet: the table it changes stays in view.

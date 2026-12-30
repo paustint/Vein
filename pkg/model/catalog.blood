@@ -180,6 +180,19 @@ pub fn parse_structure(r: dbcore.ResultSet) -> Vec<model.StructurePart> {
 /// The columns that take a value only with OVERRIDING SYSTEM VALUE.
 pub fn TableMeta.always(m: model.TableMeta) -> Vec<str> { [c.name.clone() for c in m.columns if c.always] }
 
+/// What a relation is called now, its kind, and the options it was created with.
+pub const NAME_SQL: str = "select n.nspname, c.relname, c.relkind::text, coalesce(pg_catalog.array_to_string(c.reloptions, ', '), '') from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.oid = $1::oid"
+
+/// A view's `CREATE`, to be changed and run again. Its options are written out, since
+/// replacing a view without them takes them away, and `security_invoker` is one of them.
+pub fn view_source(rel: model.Relation, options: str, parts: Vec<model.StructurePart>) -> str {
+    let name = model.relation_name(rel)
+    let with_ = if options.is_empty() { "" } else { " with ($options)" }
+    let out = if rel.kind == "m" { "-- A materialized view cannot be replaced: drop this one first, or give the new one another name.\ncreate materialized view $name$with_ as\n" } else { "create or replace view $name$with_ as\n" }
+    for p in parts { if p.kind == "view" { out.push("${p.definition.trim_end()}\n") } }
+    out
+}
+
 /// `CREATE` text rebuilt from the catalog. For reading and copying, not a backup.
 pub fn ddl(rel: model.Relation, meta: model.TableMeta, parts: Vec<model.StructurePart>) -> str {
     let name = model.relation_name(rel)

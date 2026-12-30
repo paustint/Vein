@@ -103,3 +103,8 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - A faint alpha paints stronger than its number (probably blended in linear light): white at 4 % on near-black shows as a clear grey. Use opaque theme colours for faint grounds, and look at a screenshot.
 - In a headless scene two clicks at one place are a double click, however much happened between them: after `edit_cell`, click another cell first.
 - `kill`-style timing tests: set `t.hold = true`, or `pump` settles and never calls `Host.tick`, which is what notices ended programs and tunnels.
+- A press handled in `on_input` with `.Send` wins over the same node's `on_click`. Presses of other buttons never click: they reach the nearest node whose input mask has `.Down`.
+- ctrl-click on macOS arrives as the LEFT button with `mods.ctrl`. Elsewhere Ctrl arrives as `cmd`.
+- `Scene` test inputs carry no button or modifiers: go through `ui.Window.headless` and `route_event_with` (`Harness.press_with`).
+- A closure that captures cannot be kept in a `let`: make it a method on a small `@derive(Copy)` struct.
+- `cmds` go to the window a message is delivered to. An answer sent to window 0 sets focus in whichever is first, so `host` addresses it by its connection.

@@ -126,6 +126,8 @@ pub struct TableTab {
     /// Indexes, constraints and view text, loaded when the structure is first shown.
     pub parts: Option<Vec<model.StructurePart>> = .None
     pub parts_loading: bool = false
+    /// What it was opened for, done once its rows are there.
+    pub wanted: app.OpenFor = app.OpenFor.Data
     /// The DDL was asked for before its parts were read.
     pub ddl_wanted: bool = false
     /// Row of the last apply that someone else had changed, by key.
@@ -329,6 +331,12 @@ pub struct Win {
     pub form_menu: app.FormMenu = app.FormMenu.Closed
     pub trial: app.Trial = app.Trial {}
     pub menu: app.Menu = app.Menu.Closed
+    /// The right-click menu, when one is open.
+    pub context: Option<app.Context> = .None
+    /// Text on its way to a query tab of its own: a definition that has just been read.
+    pub to_open: Vec<str> = []
+    /// Something was created, changed or dropped: the lists are read again once that is saved.
+    pub catalog_changed: bool = false
     pub sidebar: app.Sidebar = app.Sidebar {}
     pub tabs: Vec<app.Tab> = []
     pub active: u64 = 0
@@ -408,9 +416,14 @@ pub enum Purpose {
     /// Which server and database this is.
     Identity
     Objects { schema: str, kind: str }
-    FunctionSource { name: str }
+    /// `edit`: for a query tab, not only to be read.
+    FunctionSource { name: str, edit: bool = false }
+    /// A table's or view's `CREATE`, put together from what was read so far.
+    Definition { rel: model.Relation, got: Vec<dbcore.ResultSet> }
+    /// Whether the name in the dialog's statement still means what it was opened on.
+    DdlCheck
     /// What the statement was, whatever dialog is open by the time it answers.
-    Ddl { op: app.DdlOp, schema: str, table: str, name: str }
+    Ddl { op: app.DdlOp, schema: str, table: str, name: str, kind: str = "" }
 }
 
 pub struct Pending {
@@ -582,6 +595,24 @@ pub enum Act {
     FocusEditor
     Quit
     Menu { menu: app.Menu }
+    // Right-click menus (WIN-06)
+    OpenContext { target: app.Target, x: f32, y: f32 }
+    /// The menu of the row, table or schema in front, for the keyboard.
+    ShowContext { of: app.MenuOf }
+    ContextPoint { level: u64, row: Option<u64>, x: f32 }
+    ContextKey { key: ui.KeyIn }
+    ContextPick { level: u64, row: u64 }
+    ContextClose
+    RowDo { tab: u64, row: u64, col: Option<u64>, page: u64, what: app.RowWhat }
+    OpenTable { rel: model.Relation, to: app.OpenFor }
+    OpenDefinition { rel: model.Relation }
+    OpenRoutine { oid: str, name: str }
+    NewObject { kind: app.NewKind, schema: str }
+    AskDdl { op: app.DdlOp, on: app.DdlOn }
+    CopyText { text: str }
+    CloseOthers { tab: u64 }
+    RefreshSchemas
+    RefreshSchema { oid: str }
     // Palette (WIN-03)
     OpenPalette
     PaletteText { text: str }
@@ -1006,5 +1037,8 @@ pub fn window_title(w: app.Win) -> str {
 /// Windows never get this many, so a trial's connection cannot be taken for a
 /// window's session.
 pub const TRIAL_BASE: u64 = 1_000_000_000
+
+/// The window a connection belongs to, its trial connection too.
+pub fn key_window(key: dbcore.ConnKey) -> u64 { if key.window >= TRIAL_BASE { key.window - TRIAL_BASE } else { key.window } }
 
 pub fn Win.trial_key(w: app.Win) -> dbcore.ConnKey { dbcore.ConnKey { window: TRIAL_BASE + w.id, meta: false } }

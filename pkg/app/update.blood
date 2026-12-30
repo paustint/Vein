@@ -258,9 +258,26 @@ priv fn remember_columns(mut w: app.Win, i: u64, meta: model.TableMeta) {
 pub fn refresh_catalog(mut x: app.Ctx, mut w: app.Win) {
     if !(w.conn is .Connected) && !(w.conn is .Connecting) { return }
     w.sidebar.loading = true
+    w.catalog_changed = false
     let _ = app.catalog(mut x, w, model.SCHEMAS_SQL, [], .Schemas)
     for i in 0..w.sidebar.open.len() { load_schema(mut x, mut w, i) }
     for n in 0..w.sidebar.objects.len() { load_objects(mut x, w, w.sidebar.objects[n].schema, w.sidebar.objects[n].kind) }
+}
+
+/// Reads again what is inside one schema: its tables, and those of its other lists that
+/// are open. One that is closed is opened, so that what was asked for is seen.
+priv fn refresh_schema(mut x: app.Ctx, mut w: app.Win, oid: str) {
+    if !(w.conn is .Connected) { return }
+    let known = false
+    for i in 0..w.sidebar.open.len() {
+        if w.sidebar.open[i].oid != oid { continue }
+        known = true
+        load_schema(mut x, mut w, i)
+    }
+    if !known { toggle_schema(mut x, mut w, oid) }
+    for n in 0..w.sidebar.objects.len() {
+        if w.sidebar.objects[n].schema == oid { load_objects(mut x, w, oid, w.sidebar.objects[n].kind) }
+    }
 }
 
 priv fn load_objects(mut x: app.Ctx, w: app.Win, schema: str, kind: str) {
@@ -452,6 +469,9 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
     w.completion = .None
     // Whatever was about to be confirmed was meant for the connection that is gone.
     w.palette = .None
+    w.context = .None
+    w.to_open = []
+    w.catalog_changed = false
     let dialog = std.mem.replace(mut w.dialog, .Closed)
     match move dialog {
         .GiveUp | .Confirm { .. } | .Review { .. } | .CopyAs { .. } | .Export { .. } | .Import { .. } | .Ddl { .. } => {}
@@ -642,6 +662,8 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             if !w.tabs[i].table.error.is_empty() { return }
             w.tabs[i].table.loaded = job
             close_copy(mut w, tab)
+            let wanted = std.mem.replace(mut w.tabs[i].table.wanted, .Data)
+            if wanted != .Data && w.active == i { open_for(mut x, mut w, i, wanted) }
         }
         .Count { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
@@ -687,16 +709,29 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 else { w.status = message.clone() }
             }
         }
-        .FunctionSource { name } => {
-            if !message.is_empty() || results.is_empty() || results[0].rows.is_empty() {
+        .DdlCheck => app.ddl_checked(mut x, mut w, job, results, message)
+        .Definition { rel, got } => {
+            if !message.is_empty() || results.is_empty() {
+                w.status = "Its definition could not be read: $message"
+                return
+            }
+            let parts = move got
+            let .Ok(last) = try results.remove(0) else { return }
+            parts.push(move last)
+            read_definition(mut x, mut w, move rel, move parts)
+        }
+        .FunctionSource { name, edit } => {
+            if edit && message.is_empty() && !results.is_empty() && !results[0].rows.is_empty() {
+                w.to_open.push("${model.cell(results[0].rows[0], 0).trim_end()};\n")
+            } else if !message.is_empty() || results.is_empty() || results[0].rows.is_empty() {
                 w.status = if message.is_empty() { "That function no longer exists" } else { move message }
             } else if w.dialog is .Closed {
                 w.dialog = .Value { title: name.clone(), text: model.cell(results[0].rows[0], 0), sql: true }
             }
         }
-        .Ddl { op, schema, table, name } => {
-            let done = app.Ddl { op, schema: schema.clone(), table: table.clone(), name: name.clone() }
-            app.ddl_done(mut x, mut w, done, job, message, unknown)
+        .Ddl { op, schema, table, name, kind } => {
+            let done = app.Ddl { op, schema: schema.clone(), table: table.clone(), name: name.clone(), kind: kind.clone() }
+            app.ddl_done(mut x, mut w, done, job, message, unknown, notices)
         }
         .Tx => w.status = move message
         .Commit => {
@@ -749,6 +784,194 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
 
 priv fn close_copy(mut w: app.Win, tab: u64) {
     if w.dialog is .CopyAs { tab: t, .. } && t == tab { w.dialog = .Closed }
+    // So does a menu on one of the rows that were replaced.
+    if w.context is .Some(c) && (c.target is .Row { tab: t, .. } && t == tab || c.target is .Header { tab: h, .. } && h == tab) { w.context = .None }
+}
+
+/// The next thing to read for a relation's definition, or the definition once all is
+/// there. It is asked for by oid throughout, and written with the name it has now.
+priv fn read_definition(mut x: app.Ctx, mut w: app.Win, move rel: model.Relation, move got: Vec<dbcore.ResultSet>) {
+    if got.len() == 1 && got[0].rows.is_empty() {
+        w.status = "${rel.schema}.${rel.name} no longer exists"
+        return
+    }
+    if got.len() < 4 {
+        let sql: str = if got.is_empty() { model.NAME_SQL } else if got.len() == 1 { model.STRUCTURE_SQL } else if got.len() == 2 { model.COLUMNS_SQL } else { model.KEYS_SQL }
+        let oid = rel.oid.clone()
+        let _ = app.catalog(mut x, w, sql, [.Some(move oid)], .Definition { rel: move rel, got: move got })
+        return
+    }
+    let row = got[0].rows[0].clone()
+    let now = model.Relation { oid: rel.oid.clone(), schema: model.cell(row, 0), name: model.cell(row, 1), kind: model.cell(row, 2) }
+    let parts = model.parse_structure(got[1])
+    if now.kind == "v" || now.kind == "m" { w.to_open.push(model.view_source(now, model.cell(row, 3), parts)) }
+    else { w.to_open.push("-- Rebuilt from the catalog, to be read or copied. Running it makes a new table.\n${model.ddl(now, model.parse_meta(got[2], got[3]), parts)}") }
+}
+
+/// What the table in tab `i` was opened for. Its columns must have been read.
+priv fn open_for(mut x: app.Ctx, mut w: app.Win, i: u64, to: app.OpenFor) {
+    match to {
+        .NewRow => {
+            if !w.tabs[i].table.editable() { w.tabs[i].table.notice = w.tabs[i].table.data.read_only.clone() ?? "No row can be added now" }
+            else { table_act(mut x, mut w, .InsertRow) }
+        }
+        .Import => table_act(mut x, mut w, .ImportDialog)
+        .Export => w.dialog = .Export { tab: w.tabs[i].id, path: "" }
+        _ => {}
+    }
+}
+
+priv fn open_table(mut x: app.Ctx, mut w: app.Win, move rel: model.Relation, to: app.OpenFor) {
+    open_relation(mut x, mut w, move rel)
+    let i = w.active
+    if i >= w.tabs.len() { return }
+    table_act(mut x, mut w, .ShowStructure { on: to == .Structure })
+    if to == .Data || to == .Structure { return }
+    if w.tabs[i].table.loading || w.tabs[i].table.meta is .None { w.tabs[i].table.wanted = to }
+    else { open_for(mut x, mut w, i, to) }
+}
+
+/// Closes the tabs beside `tab` that hold nothing to lose, and says how many stay.
+priv fn close_others(mut w: app.Win, tab: u64) {
+    let kept: u64 = 0
+    let n: u64 = 0
+    while n < w.tabs.len() {
+        let t = w.tabs[n]
+        if t.id == tab {
+            n += 1
+        } else if t.table.applying || !t.table.staged.is_empty() || t.query.unsaved || t.query.conflicted || t.query.running || t.query.saving > 0 {
+            kept += 1
+            n += 1
+        } else {
+            app.close_tab(mut w, n)
+        }
+    }
+    if w.find_tab(tab) is .Some(at) { w.active = at }
+    if kept > 0 { w.status = if kept == 1 { "One tab stays open: it is running, or holds changes" } else { "$kept tabs stay open: they are running, or hold changes" } }
+}
+
+/// A row menu's entry, on the cell or rows the menu was opened on.
+priv fn row_do(mut s: app.App, i: u64, tab: u64, row: u64, col: Option<u64>, page: u64, what: app.RowWhat, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(t) = s.windows[i].find_tab(tab) else { return }
+    s.windows[i].active = t
+    let table = s.windows[i].tabs[t].kind is .Table
+    let c = col ?? s.windows[i].tabs[t].grid.cursor.col
+    match what {
+        .CopyName => {
+            let names = s.windows[i].tabs[t].data_columns()
+            if c < names.len() { copy_words(mut s, i, names[c]) }
+            return
+        }
+        .Hide => {
+            app.grid_apply(mut s.windows[i].tabs[t], .HideColumn { col: c })
+            return
+        }
+        .SortUp | .SortDown => {
+            if !table || s.windows[i].apply.is_some() || c >= s.windows[i].tabs[t].table.data.columns.len() { return }
+            s.windows[i].tabs[t].table.query.sort = [model.Sort { column: s.windows[i].tabs[t].table.data.columns[c].clone(), descending: what == .SortDown }]
+            app.restart(mut s.ctx, mut s.windows[i], t)
+            return
+        }
+        _ => {}
+    }
+    let shown = if table { s.windows[i].tabs[t].table.loaded } else { s.windows[i].tabs[t].query.job }
+    if page != shown { return }
+    let cursor = s.windows[i].tabs[t].grid.cursor
+    match what {
+        .View => app.open_cell(mut s.windows[i], t, row, c, mut cmds)
+        .Copy { format, rows } => {
+            let .Some(selection) = app.context_selection(s.windows[i].tabs[t], rows) else { return }
+            s.windows[i].dialog = .CopyAs { tab, selection: move selection }
+            copy_as(mut s, i, format)
+        }
+        .Keep | .Exclude => {
+            // A block of several columns has no one column to filter by but the pressed one.
+            if s.windows[i].tabs[t].grid.selection(s.windows[i].tabs[t].table.data) is .Some(sel) && !sel.whole_rows && sel.cols.len() > 1 {
+                s.windows[i].tabs[t].grid.cursor = grid.CellRef { row, col: c }
+                s.windows[i].tabs[t].grid.anchor = grid.CellRef { row, col: c }
+            }
+            table_act(mut s.ctx, mut s.windows[i], .FilterByCell { exclude: what == .Exclude })
+        }
+        .Follow => {
+            s.windows[i].tabs[t].grid.cursor = grid.CellRef { row, col: c }
+            table_act(mut s.ctx, mut s.windows[i], .FollowKey)
+            s.windows[i].tabs[t].grid.cursor = cursor
+        }
+        .Duplicate => { if s.windows[i].apply.is_none() { add_and_show(mut s.windows[i].tabs[t], .Some(row)) } }
+        .Null => {
+            if s.windows[i].apply.is_some() { return }
+            // Selected rows are not a request to empty all of them.
+            let .Some(sel) = app.context_selection(s.windows[i].tabs[t], false) else { return }
+            if sel.whole_rows { app.stage_nulls(mut s.windows[i].tabs[t].table, [row], [c]) }
+            else { app.stage_nulls(mut s.windows[i].tabs[t].table, sel.rows(), sel.cols) }
+        }
+        .Delete => {
+            if s.windows[i].apply.is_some() { return }
+            let .Some(sel) = app.context_selection(s.windows[i].tabs[t], true) else { return }
+            app.delete_rows(mut s.windows[i].tabs[t].table, sel.rows())
+        }
+        _ => {}
+    }
+}
+
+priv fn copy_words(mut s: app.App, i: u64, text: str) {
+    s.windows[i].status = "Copied ${grid.display_text(text, 80)}"
+    s.ctx.outbox.push(app.Effect.Copy { text: text.clone() })
+}
+
+/// The menu of what is in front, opened without the pointer.
+priv fn show_context(mut s: app.App, i: u64, of: app.MenuOf, mut cmds: ui.Cmds<app.Msg>) {
+    let w = s.windows[i]
+    let target: Option<app.Target> = .None
+    let at = active_tab(w)
+    match of {
+        .Rows => {
+            if at is .Some(t) {
+                let table = w.tabs[t].kind is .Table
+                let rows = if table { w.tabs[t].table.data.rows.len() } else { w.tabs[t].query.data.rows.len() }
+                let cursor = w.tabs[t].grid.cursor
+                if cursor.row < rows && !w.tabs[t].grid.cleared { target = .Some(.Row { tab: w.tabs[t].id, row: cursor.row, col: .Some(cursor.col), page: if table { w.tabs[t].table.loaded } else { w.tabs[t].query.job } }) }
+            }
+        }
+        .Table => { if at is .Some(t) && w.tabs[t].kind is .Table { target = .Some(.Relation { rel: app.copy_relation(w.tabs[t].table.rel) }) } }
+        .Schema => {
+            let name = ""
+            let rows = app.listed_schemas(s, i)
+            if w.sidebar.cursor is .Some(c) && c < rows.len() { name = w.sidebar.schemas[rows[c].at].name.clone() }
+            else if at is .Some(t) && w.tabs[t].kind is .Table { name = w.tabs[t].table.rel.schema.clone() }
+            for n in w.sidebar.schemas { if n.name == name { target = .Some(.Schema { oid: n.oid.clone(), name: n.name.clone() }) } }
+            if target is .None { target = .Some(.Schemas) }
+        }
+    }
+    let .Some(found) = move target else {
+        s.windows[i].status = "There is nothing here to show a menu for"
+        return
+    }
+    let x = app.side_width(s.windows[i]) + 40.0
+    app.open_context(mut s.windows[i], move found, x, theme.TITLE_H + theme.TABS_H + theme.TOOLBAR_H + 40.0)
+    let _ = app.context_key(mut s, i, .Down)
+    cmds.focus(app.context_id())
+}
+
+/// Something to start from, never run by itself. It fails where the name is taken.
+pub fn template(kind: app.NewKind, schema: str) -> str {
+    match kind {
+        .Table => "create table ${app.full_name(schema, "new_table")} (\n    id bigint generated always as identity primary key,\n    name text not null,\n    created_at timestamptz not null default now()\n);\n"
+        .View => "create view ${app.full_name(schema, "new_view")} as\nselect 1 as id;\n"
+        .MatView => "create materialized view ${app.full_name(schema, "new_matview")} as\nselect 1 as id\nwith data;\n\n-- REFRESH ... CONCURRENTLY needs a unique index:\n-- create unique index on ${app.full_name(schema, "new_matview")} (id);\n"
+        .Function => "create function ${app.full_name(schema, "new_function")}(amount integer)\nreturns integer\nlanguage plpgsql\nas $$body$$\nbegin\n    return amount + 1;\nend;\n$$body$$;\n"
+        .Procedure => "create procedure ${app.full_name(schema, "new_procedure")}(amount integer)\nlanguage plpgsql\nas $$body$$\nbegin\n    raise notice 'amount is %', amount;\nend;\n$$body$$;\n"
+    }
+}
+
+/// Definitions that have arrived get a tab each. Nothing is saved until they are edited.
+/// They wait while something is open over the page, or a cell is being typed in, which a
+/// new tab would take the keyboard from.
+priv fn open_arrived(mut x: app.Ctx, mut w: app.Win, mut cmds: ui.Cmds<app.Msg>) {
+    if w.to_open.is_empty() || !(w.dialog is .Closed) || w.palette.is_some() || w.context.is_some() || w.menu != .Closed { return }
+    if active_tab(w) is .Some(t) && w.tabs[t].grid.editing.is_some() { return }
+    let texts = std.mem.replace(mut w.to_open, [])
+    for text in texts { new_query_tab(mut x, mut w, text, "", mut cmds) }
 }
 
 /// Tells servers apart, and databases on one.
@@ -916,11 +1139,14 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             let .Some(p) = take_pending(mut s.ctx, job) else { return }
             // What killed the catalog connection may still be waiting to be asked again.
             if key.meta && dbcore.first_error(results).is_none() && !s.ctx.pending.any({ p => p.win == key.window && p.meta }) { s.windows[i].meta_retried = false }
+            if !key.meta && results.any({ r => r.error.is_none() && (r.tag.starts_with("CREATE") || r.tag.starts_with("DROP") || r.tag.starts_with("ALTER")) }) && p.purpose is .Query { .. } { s.windows[i].catalog_changed = true }
             // What a transaction showed may be gone with it (an apply reloads for itself).
             let stale = !key.meta && !(p.purpose is .Apply) && ((was_open && tx is .Idle) || rolled_back)
             let unknown = if key.meta { "" } else { app.unknown_outcome_of(p, results) }
             match move p { app.Pending { purpose, .. } => finished(mut s.ctx, mut s.windows[i], move purpose, job, move results, notices, ms, unknown) }
             if stale { reload_tables(mut s.ctx, mut s.windows[i]) }
+            // The lists are read on another connection, which sees what is saved.
+            if !key.meta && s.windows[i].catalog_changed && tx is .Idle { refresh_catalog(mut s.ctx, mut s.windows[i]) }
         }
         .Logged { .. } => {}
     }
@@ -952,9 +1178,16 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                     x.outbox.push(app.Effect.Copy { text })
                 }
             }
-            .ContextRequested { .. } => {
-                let d = if is_table { w.tabs[i].grid.selection(w.tabs[i].table.data) } else { w.tabs[i].grid.selection(w.tabs[i].query.data) }
-                if d is .Some(selection) { w.dialog = .CopyAs { tab, selection: copy_of(selection) } }
+            .ContextRequested { target, x: px, y: py } => {
+                let page = if is_table { w.tabs[i].table.loaded } else { w.tabs[i].query.job }
+                let on: app.Target = match target {
+                    .Cell { row, col } => .Row { tab, row, col: .Some(col), page }
+                    .Row { row } => .Row { tab, row, col: .None, page }
+                    .Column { col } => .Header { tab, col }
+                    .Table => .Blank { tab }
+                }
+                app.open_context(mut w, move on, px, py)
+                cmds.focus(app.context_id())
             }
             .ViewRequested { row, col } => {
                 app.open_cell(mut w, i, row, col, mut cmds)
@@ -1431,6 +1664,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                         let before = match s.find_window(win) { .Some(w) => viewing(s.windows[w]), .None => 0 }
                         database(mut s, move event)
                         if s.find_window(win) is .Some(w) { focus_viewer(s.windows[w], before, mut cmds) }
+                        if s.find_window(win) is .Some(w) { open_arrived(mut s.ctx, mut s.windows[w], mut cmds) }
                     }
                     .ScratchListed { files } => s.ctx.scratch_files = move files
                     .ScratchFolders { folders } => s.ctx.scratch_folders = move folders
@@ -1447,10 +1681,14 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
             if closes_menus(act) {
                 s.windows[i].menu = .Closed
                 s.windows[i].form_menu = .Closed
+                s.windows[i].context = .None
             }
             let before = viewing(s.windows[i])
             act_on(mut s, i, move act, mut cmds)
-            if s.find_window(win) is .Some(w) { focus_viewer(s.windows[w], before, mut cmds) }
+            if s.find_window(win) is .Some(w) {
+                focus_viewer(s.windows[w], before, mut cmds)
+                open_arrived(mut s.ctx, mut s.windows[w], mut cmds)
+            }
             settle_grids(mut s)
             stamp_staged(mut s)
             app.save_session(mut s)
@@ -1470,7 +1708,7 @@ priv fn focus_viewer(w: app.Win, before: u64, mut cmds: ui.Cmds<app.Msg>) {
 
 /// Anything the user does puts an open menu away; what arrives by itself does not.
 priv fn closes_menus(act: app.Act) -> bool {
-    !(act is .Menu { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ToolFound { .. } | .ToolDone { .. })
+    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ToolFound { .. } | .ToolDone { .. })
 }
 
 /// The active tab, when there is one.
@@ -1685,7 +1923,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 /// looking around: an act that is not known here must not cost what was typed.
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
-    let looking = act is .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
+    let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
     let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
@@ -1797,6 +2035,44 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             // What opened a menu closes it.
             s.windows[i].menu = if s.windows[i].menu == menu { app.Menu.Closed } else { menu }
         }
+        .OpenContext { target, x, y } => {
+            s.windows[i].menu = .Closed
+            app.open_context(mut s.windows[i], move target, x, y)
+            cmds.focus(app.context_id())
+        }
+        .ShowContext { of } => show_context(mut s, i, of, mut cmds)
+        .ContextPoint { level, row, x } => app.context_point(mut s, i, level, row, x)
+        .ContextKey { key } => { if app.context_key(mut s, i, key) is .Some(at) { act_on(mut s, i, .ContextPick { level: at.0, row: at.1 }, mut cmds) } }
+        .ContextPick { level, row } => {
+            if app.context_pick(mut s, i, level, row) is .Some(act) {
+                focus_active(s.windows[i], mut cmds)
+                act_on(mut s, i, act, mut cmds)
+            }
+        }
+        .ContextClose => {
+            s.windows[i].context = .None
+            focus_active(s.windows[i], mut cmds)
+        }
+        .RowDo { tab, row, col, page, what } => row_do(mut s, i, tab, row, col, page, what, mut cmds)
+        .OpenTable { rel, to } => {
+            open_table(mut s.ctx, mut s.windows[i], move rel, to)
+            if s.windows[i].dialog is .Closed { focus_active(s.windows[i], mut cmds) } else { cmds.focus(app.path_field_id()) }
+        }
+        .OpenDefinition { rel } => { if s.windows[i].conn is .Connected { read_definition(mut s.ctx, mut s.windows[i], move rel, []) } }
+        .OpenRoutine { oid, name } => { if s.windows[i].conn is .Connected { let _ = app.catalog(mut s.ctx, s.windows[i], model.FUNCTION_SQL, [.Some(oid.clone())], .FunctionSource { name: name.clone(), edit: true }) } }
+        .NewObject { kind, schema } => new_query_tab(mut s.ctx, mut s.windows[i], app.template(kind, schema), "", mut cmds)
+        .AskDdl { op, on } => {
+            app.ask_ddl(mut s.windows[i], op, on)
+            // Never on the button that does it.
+            cmds.focus(app.dialog_id().child(if op is .RenameSchema | .RenameTable | .RenameRoutine { "value" } else { "actions" }))
+        }
+        .CopyText { text } => copy_words(mut s, i, text)
+        .CloseOthers { tab } => {
+            close_others(mut s.windows[i], tab)
+            focus_active(s.windows[i], mut cmds)
+        }
+        .RefreshSchemas => refresh_catalog(mut s.ctx, mut s.windows[i])
+        .RefreshSchema { oid } => refresh_schema(mut s.ctx, mut s.windows[i], oid)
         .FormMenu { menu } => s.windows[i].form_menu = if s.windows[i].form_menu == menu { app.FormMenu.Closed } else { menu }
         .ToggleAdvanced => s.windows[i].form.advanced = !s.windows[i].form.advanced
         .PickSslmode { mode } => s.windows[i].form.sslmode = move mode
@@ -2573,9 +2849,9 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             app.open_ddl(mut s, i, op)
             if s.windows[i].dialog is .Ddl { .. } { cmds.focus(app.dialog_id().child("name")) }
         }
-        .DdlSchema { text } => edit_ddl(mut s.windows[i], { mut d => d.schema = text.clone() })
+        .DdlSchema { text } => edit_ddl(mut s.windows[i], { mut d => { d.schema = text.clone(); d.oid = ""; d.kind = "" } })
         .DdlTable { text } => edit_ddl(mut s.windows[i], { mut d => d.table = text.clone() })
-        .DdlName { text } => edit_ddl(mut s.windows[i], { mut d => d.name = text.clone() })
+        .DdlName { text } => edit_ddl(mut s.windows[i], { mut d => { d.name = text.clone(); d.oid = ""; d.kind = "" } })
         .DdlValue { text } => edit_ddl(mut s.windows[i], { mut d => d.value = text.clone() })
         .DdlFlag => edit_ddl(mut s.windows[i], { mut d => d.flag = !d.flag })
         .DdlRun => app.run_ddl(mut s.ctx, mut s.windows[i])

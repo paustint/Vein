@@ -1,0 +1,641 @@
+/// Right-click menus: what they offer, where they stand, and how they are moved about in
+/// (WIN-06). What an entry does is an act like any other; nothing here changes the database.
+namespace app
+
+/// What was right-clicked. Database objects go by their oid: the name is what they were
+/// called when the list was read.
+pub enum Target {
+    /// A cell, or with `col` empty a whole row, of a tab's grid. `page` is the load it is from.
+    Row { tab: u64, row: u64, col: Option<u64>, page: u64 }
+    Header { tab: u64, col: u64 }
+    /// Below the rows.
+    Blank { tab: u64 }
+    Schema { oid: str, name: str }
+    Relation { rel: model.Relation }
+    /// The row that opens a schema's functions, sequences or types.
+    Group { schema: str, kind: str }
+    Object { schema: str, kind: str, oid: str }
+    /// The schema list's empty part.
+    Schemas
+    Tab { tab: u64 }
+    File { name: str }
+    Folder { name: str }
+}
+
+/// An open menu: at what, where, and which entry of it and of its submenu is lit.
+pub struct Context {
+    pub target: app.Target
+    pub x: f32
+    pub y: f32
+    pub at: Option<u64> = .None
+    /// The entry whose submenu is open, and the one lit in there.
+    pub sub: Option<u64> = .None
+    pub sub_at: Option<u64> = .None
+    /// Where the pointer was last, to tell a way towards the submenu from one past it.
+    pub seen_x: f32 = 0.0
+}
+
+pub struct Entry {
+    pub key: str
+    pub label: str = ""
+    pub icon: theme.Icon = .ChevronRight
+    /// The shortcut, as the Mac writes it.
+    pub hint: str = ""
+    pub act: app.Act = .ContextClose
+    /// Shown, but not to be had now.
+    pub off: bool = false
+    pub danger: bool = false
+    /// A line across, and no entry.
+    pub line: bool = false
+    pub kids: Vec<app.Entry> = []
+}
+
+/// What a row's menu does to the cells it was opened on.
+@derive(Copy, Eq)
+pub enum RowWhat { View, Copy { format: app.CopyFormat, rows: bool }, Keep, Exclude, Follow, Duplicate, Null, Delete, SortUp, SortDown, Hide, CopyName }
+
+/// What a table is opened for from its menu.
+@derive(Copy, Eq)
+pub enum OpenFor { Data, Structure, NewRow, Import, Export }
+
+/// The things a query tab can be started for.
+@derive(Copy, Eq)
+pub enum NewKind { Table, View, MatView, Function, Procedure }
+
+/// Which menu is asked for from the keyboard.
+@derive(Copy, Eq)
+pub enum MenuOf { Rows, Table, Schema }
+
+priv fn entry_of(key: str, icon: theme.Icon, label: str, move act: app.Act, hint: str = "") -> app.Entry {
+    app.Entry { key: key.clone(), icon, label: label.clone(), act: move act, hint: hint.clone() }
+}
+
+priv fn line(mut out: Vec<app.Entry>) {
+    // Never first, and never two together.
+    if out.is_empty() || out[out.len() - 1].line { return }
+    let key = "line${out.len()}"
+    out.push(app.Entry { key: move key, line: true })
+}
+
+priv fn group(key: str, icon: theme.Icon, label: str, move kids: Vec<app.Entry>) -> app.Entry {
+    app.Entry { key: key.clone(), icon, label: label.clone(), kids: move kids }
+}
+
+/// Whether the window may change the database at all.
+pub fn Win.may_write(w: app.Win) -> bool { w.conn is .Connected && !w.profile.read_only }
+
+/// The server's own, which nobody drops by a slip of the hand.
+pub fn system_schema(name: str) -> bool { name == "information_schema" || name.starts_with("pg_") }
+
+priv fn schema_name(w: app.Win, oid: str) -> str {
+    for s in w.sidebar.schemas { if s.oid == oid { return s.name.clone() } }
+    ""
+}
+
+/// Where something new goes when no schema was pointed at: `public`, or when there is none
+/// the first schema that is open.
+pub fn home_schema(w: app.Win) -> str {
+    if w.sidebar.schemas.any({ s => s.name == "public" }) { return "public" }
+    for n in w.sidebar.open { if !n.name.is_empty() && !app.system_schema(n.name) { return n.name.clone() } }
+    "public"
+}
+
+/// Table, view, function and so on, each opening a query tab to be filled in.
+priv fn new_group(schema: str) -> app.Entry {
+    let kids: Vec<app.Entry> = []
+    kids.push(entry_of("table", .Table2, "Table", .NewObject { kind: .Table, schema: schema.clone() }))
+    kids.push(entry_of("view", .Eye, "View", .NewObject { kind: .View, schema: schema.clone() }))
+    kids.push(entry_of("matview", .Eye, "Materialized view", .NewObject { kind: .MatView, schema: schema.clone() }))
+    line(mut kids)
+    kids.push(entry_of("function", .SquareFunction, "Function", .NewObject { kind: .Function, schema: schema.clone() }))
+    kids.push(entry_of("procedure", .Terminal, "Procedure", .NewObject { kind: .Procedure, schema: schema.clone() }))
+    line(mut kids)
+    kids.push(entry_of("schema", .Layers, "Schema…", .OpenDdl { op: .CreateSchema }))
+    group("new", .Plus, "New", move kids)
+}
+
+priv fn copy_names(mut out: Vec<app.Entry>, name: str, full: str) {
+    out.push(entry_of("copy_name", .Copy, "Copy name", .CopyText { text: name.clone() }))
+    if !full.is_empty() { out.push(entry_of("copy_full", .Copy, "Copy name with schema", .CopyText { text: full.clone() })) }
+}
+
+/// A name as SQL takes it, quoted only where it must be.
+priv fn plain(name: str) -> str {
+    let tokens = sqltext.tokenize(name)
+    let ok = tokens.len() == 1 && tokens[0].kind is .Ident && tokens[0].end == name.len()
+    for n in 0..name.len() {
+        let b = name.byte(n)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { ok = false }
+    }
+    if ok { name.clone() } else { sqltext.quote_ident(name) ?? "" }
+}
+
+pub fn full_name(schema: str, name: str) -> str { "${plain(schema)}.${plain(name)}" }
+
+priv fn ask(op: app.DdlOp, oid: str, schema: str, name: str, kind: str = "", signature: str = "") -> app.Act {
+    .AskDdl { op, on: app.DdlOn { oid: oid.clone(), schema: schema.clone(), name: name.clone(), kind: kind.clone(), signature: signature.clone() } }
+}
+
+priv fn danger(move e: app.Entry) -> app.Entry {
+    let out = move e
+    out.danger = true
+    out.icon = .Trash2
+    out
+}
+
+priv fn schema_entries(s: app.App, i: u64, oid: str, name: str) -> Vec<app.Entry> {
+    let w = s.windows[i]
+    let out: Vec<app.Entry> = []
+    let writes = w.may_write() && !app.system_schema(name)
+    if writes {
+        out.push(new_group(name))
+        line(mut out)
+    }
+    copy_names(mut out, name, "")
+    out.push(app.Entry { off: !(w.conn is .Connected), ..entry_of("refresh", .RefreshCw, "Refresh", .RefreshSchema { oid: oid.clone() }) })
+    line(mut out)
+    let rows = app.listed_schemas(s, i)
+    let pinned = false
+    let hidden = false
+    for r in rows { if w.sidebar.schemas[r.at].oid == oid { pinned = r.pinned; hidden = r.hidden } }
+    out.push(entry_of("pin", .Pin, if pinned { "Unpin" } else { "Pin" }, .PinSchema { name: name.clone() }))
+    out.push(entry_of("hide", if hidden { .Eye } else { .EyeOff }, if hidden { "Show again" } else { "Hide" }, .HideSchema { name: name.clone() }))
+    if w.conn is .Connected {
+        line(mut out)
+        out.push(entry_of("dump", .Download, "Dump with pg_dump…", .DumpSchema { name: name.clone() }))
+    }
+    if writes {
+        line(mut out)
+        out.push(entry_of("rename", .Pencil, "Rename…", ask(.RenameSchema, oid, "", name)))
+        out.push(danger(entry_of("drop", .Trash2, "Drop schema…", ask(.DropSchema, oid, "", name))))
+    }
+    move out
+}
+
+priv fn relation_entries(w: app.Win, rel: model.Relation) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    let connected = w.conn is .Connected
+    let table = rel.kind == "r" || rel.kind == "p"
+    let view = rel.kind == "v" || rel.kind == "m"
+    let writes = w.may_write() && !app.system_schema(rel.schema)
+    out.push(entry_of("open", if view { .Eye } else { .Table2 }, "Open data", .OpenTable { rel: app.copy_relation(rel), to: .Data }))
+    out.push(entry_of("structure", .TableProperties, "Open structure", .OpenTable { rel: app.copy_relation(rel), to: .Structure }))
+    out.push(app.Entry { off: !connected, ..entry_of("definition", .FileCode, if view { "Open definition" } else { "Open DDL" }, .OpenDefinition { rel: app.copy_relation(rel) }) })
+    line(mut out)
+    copy_names(mut out, rel.name, app.full_name(rel.schema, rel.name))
+    line(mut out)
+    if writes && !view { out.push(entry_of("new_row", .Plus, "New row", .OpenTable { rel: app.copy_relation(rel), to: .NewRow })) }
+    if writes && !view { out.push(entry_of("import", .Upload, "Import CSV or JSON…", .OpenTable { rel: app.copy_relation(rel), to: .Import })) }
+    if connected { out.push(entry_of("export", .Download, "Export…", .OpenTable { rel: app.copy_relation(rel), to: .Export })) }
+    if writes {
+        line(mut out)
+        if rel.kind == "m" { out.push(entry_of("refresh_view", .RefreshCw, "Refresh materialized view…", ask(.RefreshView, rel.oid, rel.schema, rel.name, rel.kind))) }
+        if rel.kind != "v" {
+            let kids: Vec<app.Entry> = []
+            kids.push(entry_of("analyze", .Sigma, "Analyze…", ask(.Analyze, rel.oid, rel.schema, rel.name, rel.kind)))
+            if rel.kind != "f" {
+                kids.push(entry_of("vacuum", .Rows3, "Vacuum…", ask(.Vacuum, rel.oid, rel.schema, rel.name, rel.kind)))
+                kids.push(entry_of("reindex", .ListOrdered, "Reindex…", ask(.Reindex, rel.oid, rel.schema, rel.name, rel.kind)))
+            }
+            out.push(group("maintenance", .Server, "Maintenance", move kids))
+        }
+        out.push(new_group(rel.schema))
+        line(mut out)
+        out.push(entry_of("rename", .Pencil, "Rename…", ask(.RenameTable, rel.oid, rel.schema, rel.name, rel.kind)))
+        if table { out.push(danger(entry_of("truncate", .Trash2, "Truncate…", ask(.Truncate, rel.oid, rel.schema, rel.name, rel.kind)))) }
+        out.push(danger(entry_of("drop", .Trash2, "Drop ${app.relation_word(rel.kind)}…", ask(.DropTable, rel.oid, rel.schema, rel.name, rel.kind))))
+    }
+    move out
+}
+
+priv fn group_entries(w: app.Win, schema: str, kind: str) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    let name = schema_name(w, schema)
+    if kind == "Functions" && w.may_write() && !name.is_empty() && !app.system_schema(name) {
+        out.push(entry_of("function", .SquareFunction, "New function", .NewObject { kind: .Function, schema: name.clone() }))
+        out.push(entry_of("procedure", .Terminal, "New procedure", .NewObject { kind: .Procedure, schema: name.clone() }))
+        line(mut out)
+    }
+    let act: app.Act = if schema.is_empty() { .RefreshSchemas } else { .RefreshSchema { oid: schema.clone() } }
+    out.push(app.Entry { off: !(w.conn is .Connected), ..entry_of("refresh", .RefreshCw, "Refresh", move act) })
+    move out
+}
+
+priv fn object_entries(w: app.Win, schema: str, kind: str, oid: str) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    let home = schema_name(w, schema)
+    for g in w.sidebar.objects {
+        if g.schema != schema || g.kind != kind { continue }
+        for o in g.items {
+            if o.oid != oid { continue }
+            let routine = kind == "Functions"
+            let writes = w.may_write() && !home.is_empty() && !app.system_schema(home)
+            if routine && o.kind != "a" {
+                out.push(app.Entry { off: !(w.conn is .Connected), ..entry_of("definition", .FileCode, "Open definition", .OpenRoutine { oid: oid.clone(), name: o.name.clone() }) })
+            } else {
+                out.push(entry_of("show", .Info, "Show details", .ShowObject { schema: schema.clone(), kind: kind.clone(), oid: oid.clone() }))
+            }
+            line(mut out)
+            if routine {
+                let bare: str = std.text.split(o.name, "(")[0].clone()
+                copy_names(mut out, bare, o.signature)
+            } else {
+                copy_names(mut out, o.name, if home.is_empty() { "" } else { app.full_name(home, o.name) })
+            }
+            if routine && writes {
+                line(mut out)
+                out.push(new_group(home))
+                if o.kind != "a" && !o.signature.is_empty() {
+                    line(mut out)
+                    out.push(entry_of("rename", .Pencil, "Rename…", ask(.RenameRoutine, oid, home, o.name, o.kind, o.signature)))
+                    out.push(danger(entry_of("drop", .Trash2, "Drop ${app.routine_word(o.kind)}…", ask(.DropRoutine, oid, home, o.name, o.kind, o.signature))))
+                }
+            }
+        }
+    }
+    move out
+}
+
+/// The cells the menu is about: what is selected, or the rows they are in.
+pub fn context_selection(t: app.Tab, rows: bool) -> Option<grid.Selection> {
+    let found = if t.kind is .Table { t.grid.selection(t.table.data) } else { t.grid.selection(t.query.data) }
+    let .Some(sel) = move found else { return .None }
+    let out = move sel
+    if rows && !out.whole_rows {
+        out.cols = if t.kind is .Table { t.grid.visible_columns(t.table.data) } else { t.grid.visible_columns(t.query.data) }
+        out.whole_rows = true
+    }
+    .Some(move out)
+}
+
+/// The cell a grid's menu is about.
+@derive(Copy)
+priv struct Place { tab: u64, row: u64, col: Option<u64>, page: u64 }
+
+priv fn Place.does(p: Place, what: app.RowWhat) -> app.Act { .RowDo { tab: p.tab, row: p.row, col: p.col, page: p.page, what } }
+
+priv fn Place.copies(p: Place, key: str, label: str, format: app.CopyFormat, rows: bool) -> app.Entry {
+    entry_of(key, .Copy, label, p.does(.Copy { format, rows }))
+}
+
+priv fn copy_as_entries(p: Place, rows: bool, table: bool) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    out.push(p.copies("tsv", "Rows with column names", .Tsv, true))
+    out.push(p.copies("csv", "CSV", .Csv, rows))
+    out.push(p.copies("json", "JSON", .Json, rows))
+    out.push(p.copies("markdown", "Markdown table", .Markdown, rows))
+    line(mut out)
+    out.push(p.copies("insert", "INSERT", .Insert, rows))
+    if table { out.push(p.copies("update", "UPDATE", .Update, rows)) }
+    out.push(p.copies("in", "IN list", .InList, false))
+    out.push(p.copies("where", "WHERE condition", .Where, false))
+    move out
+}
+
+priv fn row_entries(w: app.Win, tab: u64, row: u64, col: Option<u64>, page: u64) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    let .Some(i) = w.find_tab(tab) else { return out }
+    let t = w.tabs[i]
+    let table = t.kind is .Table
+    let .Some(sel) = app.context_selection(t, false) else { return out }
+    let n = sel.rows().len()
+    let single = n == 1 && !sel.whole_rows && sel.cols.len() == 1
+    let edits = table && t.table.editable() && !t.table.applying && w.apply.is_none()
+    let p = Place { tab, row, col, page }
+    if col is .Some(c) {
+        let writable = edits && cell_refusal(t.table, row, c).is_none()
+        out.push(entry_of("view", if writable { .Pencil } else { .Eye }, if writable { "Edit value…" } else { "View value…" }, p.does(.View)))
+    }
+    out.push(entry_of("copy", .Copy, if n > 1 { "Copy $n rows" } else if sel.whole_rows { "Copy row" } else { "Copy" }, p.does(.Copy { format: .Tsv, rows: false }), "⌘C"))
+    out.push(group("copy_as", .Copy, if single { "Copy row as" } else { "Copy as" }, copy_as_entries(p, single, table)))
+    if table && col is .Some(c) {
+        line(mut out)
+        let busy = w.apply.is_some() || !(w.conn is .Connected)
+        out.push(app.Entry { off: busy, ..entry_of("keep", .ListFilter, "Show only this value", p.does(.Keep), "⌘K") })
+        out.push(app.Entry { off: busy, ..entry_of("exclude", .ListFilter, "Exclude this value", p.does(.Exclude), "⇧⌘K") })
+        let name = if c < t.table.data.columns.len() { t.table.data.columns[c].clone() } else { "" }
+        for fk in t.table.fks {
+            if !fk.columns.contains(name) { continue }
+            out.push(app.Entry { off: busy, ..entry_of("follow", .Link2, "Go to the row in ${fk.table}", p.does(.Follow), "⌘B") })
+            break
+        }
+    }
+    if edits {
+        line(mut out)
+        out.push(entry_of("insert", .Plus, "New row", .InsertRow))
+        out.push(entry_of("duplicate", .Rows3, "Duplicate row", p.does(.Duplicate)))
+        if col is .Some(c) { out.push(app.Entry { off: t.table.data.is_required(c), ..entry_of("null", .Ban, "Set to NULL", p.does(.Null)) }) }
+        line(mut out)
+        out.push(danger(entry_of("delete", .Trash2, if n > 1 { "Delete $n rows" } else { "Delete row" }, p.does(.Delete), "⌘⌫")))
+    }
+    move out
+}
+
+priv fn header_entries(w: app.Win, tab: u64, col: u64) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    let .Some(i) = w.find_tab(tab) else { return out }
+    let t = w.tabs[i]
+    let p = Place { tab, row: 0, col: .Some(col), page: 0 }
+    if t.kind is .Table {
+        let busy = w.apply.is_some() || !(w.conn is .Connected)
+        out.push(app.Entry { off: busy, ..entry_of("up", .ArrowUp, "Sort ascending", p.does(.SortUp)) })
+        out.push(app.Entry { off: busy, ..entry_of("down", .ArrowDown, "Sort descending", p.does(.SortDown)) })
+        if !t.table.query.sort.is_empty() { out.push(app.Entry { off: busy, ..entry_of("unsorted", .X, "Clear sort", .ClearSort) }) }
+        line(mut out)
+    }
+    out.push(entry_of("copy_name", .Copy, "Copy column name", p.does(.CopyName)))
+    line(mut out)
+    out.push(entry_of("hide", .EyeOff, "Hide column", p.does(.Hide)))
+    if !t.grid.hidden.is_empty() { out.push(entry_of("show_all", .Eye, "Show all columns", .ShowAllColumns)) }
+    out.push(entry_of("columns", .Columns3, "Columns…", .ColumnsDialog, "⌘F"))
+    move out
+}
+
+priv fn blank_entries(w: app.Win, tab: u64) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    let .Some(i) = w.find_tab(tab) else { return out }
+    if !(w.tabs[i].kind is .Table) { return out }
+    if w.tabs[i].table.editable() && !w.tabs[i].table.applying { out.push(entry_of("insert", .Plus, "New row", .InsertRow)) }
+    out.push(app.Entry { off: !(w.conn is .Connected), ..entry_of("refresh", .RefreshCw, "Refresh", .Refresh, "⌘R") })
+    move out
+}
+
+priv fn tab_entries(w: app.Win, tab: u64) -> Vec<app.Entry> {
+    let out: Vec<app.Entry> = []
+    let .Some(i) = w.find_tab(tab) else { return out }
+    let t = w.tabs[i]
+    out.push(entry_of("close", .X, "Close", .CloseTab { tab }, if i == w.active { "⌘W" } else { "" }))
+    out.push(app.Entry { off: w.tabs.len() < 2, ..entry_of("others", .X, "Close others", .CloseOthers { tab }) })
+    line(mut out)
+    if t.kind is .Table {
+        let rel = t.table.rel
+        copy_names(mut out, rel.name, app.full_name(rel.schema, rel.name))
+    } else if !t.query.file.is_empty() {
+        out.push(entry_of("rename", .Pencil, "Rename…", .RenameScratch { file: t.query.file.clone() }))
+        out.push(danger(entry_of("delete", .Trash2, "Delete…", .DeleteScratch { file: t.query.file.clone() })))
+    }
+    move out
+}
+
+/// What the open menu lists. Asked again whenever it is drawn or used, so an entry is never
+/// one that has stopped applying.
+pub fn context_entries(s: app.App, i: u64) -> Vec<app.Entry> {
+    let w = s.windows[i]
+    let out: Vec<app.Entry> = []
+    let .Some(c) = w.context else { return out }
+    out = match c.target {
+        .Row { tab, row, col, page } => row_entries(w, tab, row, col, page)
+        .Header { tab, col } => header_entries(w, tab, col)
+        .Blank { tab } => blank_entries(w, tab)
+        .Schema { oid, name } => schema_entries(s, i, oid, name)
+        .Relation { rel } => relation_entries(w, rel)
+        .Group { schema, kind } => group_entries(w, schema, kind)
+        .Object { schema, kind, oid } => object_entries(w, schema, kind, oid)
+        .Schemas => {
+            let list: Vec<app.Entry> = []
+            if w.may_write() {
+                list.push(new_group(app.home_schema(w)))
+                line(mut list)
+            }
+            list.push(app.Entry { off: !(w.conn is .Connected), ..entry_of("refresh", .RefreshCw, "Refresh schemas", .RefreshSchemas) })
+            move list
+        }
+        .Tab { tab } => tab_entries(w, tab)
+        .File { name } => [
+            entry_of("open", .FileCode, "Open", .OpenScratch { file: name.clone() })
+            entry_of("rename", .Pencil, "Rename…", .RenameScratch { file: name.clone() })
+            danger(entry_of("delete", .Trash2, "Delete…", .DeleteScratch { file: name.clone() }))
+        ]
+        .Folder { name } => [
+            entry_of("new", .Plus, "New query here", .NewQueryIn { folder: name.clone() })
+            entry_of("rename", .Pencil, "Rename…", .RenameFolderDialog { name: name.clone() })
+            danger(entry_of("delete", .Trash2, "Delete empty folder", .DeleteFolder { name: name.clone() }))
+        ]
+    }
+    if !out.is_empty() && out[out.len() - 1].line { let _ = try out.pop() }
+    move out
+}
+
+// Moving about in it.
+
+/// The next entry from `at` that can be had, going round.
+priv fn step(list: Vec<app.Entry>, at: Option<u64>, down: bool) -> Option<u64> {
+    let n = list.len()
+    if n == 0 { return .None }
+    let k = at ?? (if down { n - 1 } else { 0 })
+    for _ in 0..n {
+        k = if down { (k + 1) % n } else { (k + n - 1) % n }
+        if !list[k].line && !list[k].off { return .Some(k) }
+    }
+    .None
+}
+
+pub fn open_context(mut w: app.Win, move target: app.Target, x: f32, y: f32) {
+    w.context = .Some(app.Context { target: move target, x, y })
+}
+
+/// An arrow key; Return is answered with the entry that was lit.
+pub fn context_key(mut s: app.App, i: u64, key: ui.KeyIn) -> Option<(u64, u64)> {
+    let list = app.context_entries(s, i)
+    let .Some(c) = std.mem.replace(mut s.windows[i].context, .None) else { return .None }
+    let m = move c
+    let picked: Option<(u64, u64)> = .None
+    let inner = m.sub.is_some() && m.sub_at.is_some()
+    match key {
+        .Down | .Up => {
+            let down = key is .Down
+            if inner && m.sub is .Some(p) && p < list.len() { m.sub_at = step(list[p].kids, m.sub_at, down) }
+            else {
+                m.at = step(list, m.at, down)
+                m.sub = .None
+            }
+        }
+        .Right | .Enter | .Space => {
+            if inner {
+                if !(key is .Right) { picked = .Some((1, m.sub_at ?? 0)) }
+            } else if m.at is .Some(k) && k < list.len() {
+                if !list[k].kids.is_empty() {
+                    m.sub = .Some(k)
+                    m.sub_at = step(list[k].kids, .None, true)
+                } else if !(key is .Right) { picked = .Some((0, k)) }
+            }
+        }
+        .Left => {
+            m.sub = .None
+            m.sub_at = .None
+        }
+        _ => {}
+    }
+    s.windows[i].context = .Some(move m)
+    picked
+}
+
+/// The pointer came to entry `row` of a panel, or left it. `x` is across the window.
+pub fn context_point(mut s: app.App, i: u64, level: u64, row: Option<u64>, x: f32) {
+    let list = app.context_entries(s, i)
+    let flipped = if s.windows[i].context is .Some(c) { flips(s.windows[i], c, list) } else { false }
+    let .Some(c) = std.mem.replace(mut s.windows[i].context, .None) else { return }
+    let m = move c
+    let towards = if flipped { x < m.seen_x } else { x > m.seen_x }
+    m.seen_x = x
+    if level == 1 {
+        m.sub_at = row
+        m.at = m.sub
+    } else if m.sub.is_some() && (row is .None || towards) {
+        // On the way to the submenu, across the corner of an entry or two.
+    } else {
+        m.at = row
+        m.sub_at = .None
+        m.sub = .None
+        if row is .Some(k) && k < list.len() && !list[k].kids.is_empty() { m.sub = .Some(k) }
+    }
+    s.windows[i].context = .Some(move m)
+}
+
+/// The act of an entry, taking the menu away; `.None` for one that only opens a submenu
+/// or cannot be had.
+pub fn context_pick(mut s: app.App, i: u64, level: u64, row: u64) -> Option<app.Act> {
+    let list = app.context_entries(s, i)
+    let parent: Option<u64> = if s.windows[i].context is .Some(c) { c.sub } else { .None }
+    if level == 1 {
+        let .Some(p) = parent else { return .None }
+        if p >= list.len() { return .None }
+        let .Ok(top) = try list.remove(p) else { return .None }
+        match move top { app.Entry { kids, .. } => list = move kids }
+    }
+    if row >= list.len() || list[row].line || list[row].off { return .None }
+    if !list[row].kids.is_empty() {
+        if std.mem.replace(mut s.windows[i].context, .None) is .Some(c) {
+            let m = move c
+            m.at = .Some(row)
+            m.sub = .Some(row)
+            s.windows[i].context = .Some(move m)
+        }
+        return .None
+    }
+    s.windows[i].context = .None
+    let .Ok(chosen) = try list.remove(row) else { return .None }
+    match move chosen { app.Entry { act, .. } => .Some(move act) }
+}
+
+// Where it stands.
+
+priv const MENU_W: f32 = 236.0
+priv const SUB_W: f32 = 212.0
+priv const PANEL_PAD: f32 = 6.0
+priv const LINE_ROOM: f32 = 9.0
+/// What is always left between a menu and the window's edge.
+priv const EDGE: f32 = 6.0
+
+pub fn context_id() -> ui.Id { ui.key("win").child("all").child("context").child("row0").child("panel") }
+pub fn submenu_id() -> ui.Id { ui.key("win").child("all").child("context").child("row1").child("panel") }
+
+priv fn tall(list: Vec<app.Entry>, count: u64) -> f32 {
+    let h: f32 = 0.0
+    for n in 0..std.num.min(count, list.len()) { h += if list[n].line { LINE_ROOM } else { app.LINE_H } }
+    h
+}
+
+/// `at`, or as much nearer the start as it takes for `size` to fit into `room`.
+priv fn fitted(at: f32, size: f32, room: f32) -> f32 { std.f32.max(std.f32.min(at, room - size - EDGE), EDGE) }
+
+priv fn flips(w: app.Win, c: app.Context, list: Vec<app.Entry>) -> bool {
+    fitted(c.x, MENU_W, w.width) + MENU_W + SUB_W + EDGE > w.width
+}
+
+/// The entry at `y` of a panel, when it is one that can be had.
+priv fn entry_at(marks: Vec<(f32, bool)>, y: f32) -> Option<u64> {
+    let top = PANEL_PAD
+    for n in 0..marks.len() {
+        if y >= top && y < top + marks[n].0 { return if marks[n].1 { .Some(n) } else { .None } }
+        top += marks[n].0
+    }
+    .None
+}
+
+priv fn panel_input(e: ui.InputEvent, marks: Vec<(f32, bool)>, level: u64, lit: Option<u64>) -> ui.Reply<app.Act> {
+    match e.kind {
+        .Move => {
+            let row = entry_at(marks, e.y)
+            if row == lit { return .Pass }
+            .Send(.ContextPoint { level, row, x: e.rect.x + e.x })
+        }
+        .Leave => if lit.is_some() { .Send(.ContextPoint { level, row: .None, x: e.rect.x + e.x }) } else { .Pass }
+        // Either button picks; a press on a line or a dim entry does nothing.
+        .Down { .. } => .Take
+        .Up { .. } => if entry_at(marks, e.y) is .Some(row) && e.x >= 0.0 && e.x < e.rect.w { .Send(.ContextPick { level, row }) } else { .Take }
+        .Key { key, .. } => {
+            if key is .Escape { return .Send(.ContextClose) }
+            if key is .Up | .Down | .Left | .Right | .Enter | .Space { return .Send(.ContextKey { key }) }
+            if key is .Tab { .Take } else { .Pass }
+        }
+        _ => .Pass
+    }
+}
+
+priv fn panel(mut v: ui.View<app.Act>, level: u64, list: Vec<app.Entry>, lit: Option<u64>, x: f32, y: f32, width: f32, l: app.Look) {
+    let marks: Vec<(f32, bool)> = [(if e.line { LINE_ROOM } else { app.LINE_H }, !e.line && !e.off) for e in list]
+    v.row("row$level", ui.Box { h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(width), h: .Hug, style: l.popup }) { mut v =>
+            for n in 0..list.len() {
+                if list[n].line { divider(mut v, list[n].key, l) }
+                else { menu_row(mut v, list[n], lit == .Some(n), l) }
+            }
+        }
+        v.on_input({ move e => panel_input(e, marks, level, lit) })
+        v.describe_label("Menu")
+    }
+}
+
+priv fn menu_row(mut v: ui.View<app.Act>, e: app.Entry, lit: bool, l: app.Look) {
+    let ink = if e.off { theme.DISABLED } else if e.danger { theme.ACCENT_TEXT } else if lit { theme.TEXT } else { theme.SECONDARY }
+    let words = v.style(ui.Style { color: .Some(theme.rgb(ink)), font: theme.font(), clip_children: true })
+    let ground = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(8.0, 0.0), clip_children: true, bg: .Some(if !lit { ui.Color.clear() } else { theme.rgb(if e.danger { theme.ACCENT_SURFACE } else { theme.SELECTION }) }) })
+    v.row(e.key, ui.Box { h: .Fixed(app.LINE_H), gap: 9.0, align: .Center, style: ground }) { mut v =>
+        theme.icon(mut v, "icon", e.icon, if e.off { theme.HEADER_RULE } else if e.danger || lit { ink } else { theme.MUTED }, 14.0)
+        v.row("name", ui.Box { h: .Hug }) { mut v => v.text("t", e.label, words) }
+        if !e.hint.is_empty() { v.text("hint", e.hint, l.note) }
+        if !e.kids.is_empty() { theme.icon(mut v, "more", .ChevronRight, theme.MUTED, 13.0) }
+    }
+    v.describe_label(if e.off { "${e.label} (unavailable)" } else { e.label.clone() })
+    if lit { v.describe(ui.SELECTED | ui.SELECTABLE, "") }
+}
+
+/// The menu and its submenu, over everything, inside the window whatever was pressed.
+pub fn context_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let w = s.windows[i]
+    let .Some(c) = w.context else { return }
+    let list = app.context_entries(s, i)
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+    v.stack("context", ui.Box { h: .Fill, style: shade }) { mut v =>
+        // A press anywhere else, with any button, closes it and does nothing more.
+        v.rect("backdrop", ui.Box { h: .Fill })
+        v.on_input({ move e => if e.kind is .Down { .. } { .Send(.ContextClose) } else { .Pass } })
+        v.decorative()
+        let room = v.vp()
+        let height = tall(list, list.len()) + 2.0 * PANEL_PAD
+        let left = fitted(c.x + 1.0, MENU_W, room.w)
+        let top = fitted(c.y, height, room.h)
+        panel(mut v, 0, list, c.at, left, top, MENU_W, l)
+        if c.sub is .Some(p) && p < list.len() && !list[p].kids.is_empty() {
+            let sub_h = tall(list[p].kids, list[p].kids.len()) + 2.0 * PANEL_PAD
+            let x = if left + MENU_W + SUB_W + EDGE > room.w { std.f32.max(left - SUB_W + 3.0, EDGE) } else { left + MENU_W - 3.0 }
+            panel(mut v, 1, list[p].kids, c.sub_at, x, fitted(top + tall(list, p), sub_h, room.h), SUB_W, l)
+        }
+        v.key(.Escape, ui.Mods {}, .ContextClose)
+        v.key(.Up, ui.Mods {}, .ContextKey { key: .Up })
+        v.key(.Down, ui.Mods {}, .ContextKey { key: .Down })
+        v.key(.Left, ui.Mods {}, .ContextKey { key: .Left })
+        v.key(.Right, ui.Mods {}, .ContextKey { key: .Right })
+        v.key(.Enter, ui.Mods {}, .ContextKey { key: .Enter })
+    }
+}
+
+/// Opens a menu on what the row before it stands for: right button, or ctrl-click, which
+/// macOS counts as one. (On Linux Ctrl arrives as `cmd`.)
+@inline
+pub fn on_context(mut v: ui.View<app.Act>, target: || -> app.Target) {
+    v.on_input_masked(ui.InputMask.of(.Down), { move e =>
+        if e.kind is .Down { button, .. } && (button == .Right || (button == .Left && e.mods.ctrl)) { .Send(.OpenContext { target: target(), x: e.rect.x + e.x, y: e.rect.y + e.y }) } else { .Pass }
+    })
+}

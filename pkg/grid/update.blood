@@ -207,6 +207,8 @@ priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32,
         let target = match hit {
             .Cell { row, col } => {
                 if !is_selected(s, d, row, col) { select_cell(mut s, row, col, false) }
+                // Selected rows stay so, with the focus on the column that was pressed.
+                else if s.kind != .Cells { s.cursor.col = col }
                 grid.Target.Cell { row, col }
             }
             .Gutter { row } => {

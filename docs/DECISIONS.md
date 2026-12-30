@@ -63,3 +63,7 @@
 | 59 | 2026-12-30 | What is typed into a schema-change dialog may hold no comment, `;`, unbalanced bracket or, outside lists, a comma | The warning goes by the operation picked, so a second one must not fit in | |
 | 60 | 2026-12-30 | A WHERE from the history runs read-only like a restored one, until it is typed or run again | It may call something that writes, and was picked, not written | |
 | 61 | 2026-12-30 | Plain JSON export still writes JSON null and NULL alike, and says so; Exact JSON writes JSON columns as strings. The import is told which it reads | Other programs expect the plain form | |
+| 62 | 2026-12-30 | A statement on a picked object is preceded, on the session connection, by a look at which oid its name means; another oid, nothing runs | Names in the sidebar may be old. A rename in the instant between the two is still possible | Postgres takes oids in DDL |
+| 63 | 2026-12-30 | A dialog opened from an object's menu runs at its first press, except on production; the palette's DDL dialogs, with names typed in, keep asking twice | It names one object and shows the statement, so it is the question already | |
+| 64 | 2026-12-30 | "New" and "Open definition" give an unsaved query tab, not a form | SQL is the full form; a file is made only once something is typed | A table designer is asked for |
+| 65 | 2026-12-30 | VACUUM and the CONCURRENTLY forms never open or join a transaction, in manual commit too; with one open they are refused before sending | The server would refuse them and the open transaction would be lost | |

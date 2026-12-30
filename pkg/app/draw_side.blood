@@ -262,7 +262,7 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
         .Title { text } => v.row("t$n", ui.Box { h: .Fixed(app.LINE_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", text, l.section) }
         .Note { text, depth } => v.row("n$n", ui.Box { h: .Fixed(app.LINE_H), align: .Center, pad: inset(depth, true) }) { mut v => v.text("t", text, l.note) }
         .Schema { oid, name: schema, open, pinned, hidden, selected } => {
-            v.row("sr$oid", row_box(0, false, if selected { l.on } else { l.item })) { mut v =>
+            v.row("sr$oid", row_box(0, false, if selected || (w.context is .Some(c) && c.target is .Schema { oid: o, .. } && o == oid) { l.on } else { l.item })) { mut v =>
                 arrow(mut v, open)
                 theme.icon(mut v, "icon", .Layers, if open { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
                 name(mut v, "s$oid", schema, if hidden { l.note } else { l.soft })
@@ -271,18 +271,20 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
                 app.icon_button(mut v, "pin", .Pin, if pinned { "Unpin $schema" } else { "Pin $schema" }, if pinned { theme.ACCENT_TEXT } else { theme.MUTED }, if pinned { l.ghost } else { l.reveal }, .PinSchema { name: schema.clone() }, 21.0, 13.0)
             }
             v.on_click(.ToggleSchema { oid: oid.clone() })
+            app.on_context(mut v, { => .Schema { oid: oid.clone(), name: schema.clone() } })
             v.describe_label(if hidden { "$schema (hidden)" } else { schema.clone() })
             if open { v.describe(ui.EXPANDED, "") }
         }
         .Table { rel, label, depth } => {
             let active = w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && w.tabs[w.active].table.rel.oid == rel.oid
             let mark = kind_mark(rel.kind)
-            v.row("r${rel.oid}", row_box(depth, depth > 0, if active { l.on } else { l.item })) { mut v =>
+            v.row("r${rel.oid}", row_box(depth, depth > 0, if active || (w.context is .Some(c) && c.target is .Relation { rel: r } && r.oid == rel.oid) { l.on } else { l.item })) { mut v =>
                 theme.icon(mut v, "icon", if rel.kind == "v" || rel.kind == "m" { .Eye } else { .Table2 }, if active { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
                 name(mut v, "name", label, if active { l.text } else { l.soft })
                 if !mark.is_empty() { v.text("kind", mark, l.note) }
             }
             v.on_click(.OpenRelation { rel: app.copy_relation(rel) })
+            app.on_context(mut v, { => .Relation { rel: app.copy_relation(rel) } })
             v.describe_label(if mark.is_empty() { label.clone() } else { "$label ($mark)" })
         }
         .Group { schema, kind, open, depth } => {
@@ -292,12 +294,14 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
                 name(mut v, "name", kind, l.note)
             }
             v.on_click(.ToggleObjects { schema: schema.clone(), kind: kind.clone() })
+            app.on_context(mut v, { => .Group { schema: schema.clone(), kind: kind.clone() } })
             v.describe_label(kind)
             if open { v.describe(ui.EXPANDED, "") }
         }
         .Object { schema, kind, oid, label, depth } => {
             v.row("o$kind-$oid", row_box(depth, true, l.item)) { mut v => name(mut v, "name", label, l.soft) }
             v.on_click(.ShowObject { schema: schema.clone(), kind: kind.clone(), oid: oid.clone() })
+            app.on_context(mut v, { => .Object { schema: schema.clone(), kind: kind.clone(), oid: oid.clone() } })
             v.describe_label(label)
         }
         .Folder { name: folder, label, open, depth } => {
@@ -310,6 +314,7 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
                 app.icon_button(mut v, "delete", .Trash2, "Delete $label", theme.MUTED, l.reveal, .DeleteFolder { name: folder.clone() }, 21.0, 12.0)
             }
             v.on_click(.ToggleFolder { name: folder.clone() })
+            app.on_context(mut v, { => .Folder { name: folder.clone() } })
             v.describe_label(label)
         }
         .File { name: file, label, depth } => {
@@ -321,6 +326,7 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
                 app.icon_button(mut v, "delete", .Trash2, "Delete $label", theme.MUTED, l.reveal, .DeleteScratch { file: file.clone() }, 21.0, 12.0)
             }
             v.on_click(.OpenScratch { file: file.clone() })
+            app.on_context(mut v, { => .File { name: file.clone() } })
             v.describe_label(label)
         }
     }
@@ -385,7 +391,7 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                 grid.vertical_bar(mut v, "bar", 0.0, start, len, theme.SIDEBAR)
             }
         }
-        v.on_input({ move e => side_input(e, drag) })
+        v.on_input({ move e => side_input(e, drag, queries) })
         app.rule_h(mut v, "foot_rule", l)
         foot(w, l, mut v)
     }
@@ -433,12 +439,14 @@ priv fn no_queries(l: app.Look, mut v: ui.View<app.Act>) {
 }
 
 /// The wheel anywhere on the list, and presses and drags on its scrollbar.
-priv fn side_input(e: ui.InputEvent, drag: Option<f32>) -> ui.Reply<app.Act> {
+priv fn side_input(e: ui.InputEvent, drag: Option<f32>, queries: bool) -> ui.Reply<app.Act> {
     let view_h = e.rect.h
     match e.kind {
         // `dy` is points down the list already, the system's scroll direction applied.
         .Wheel { dy, .. } => if dy == 0.0 { .Take } else { .Send(.ScrollSidebar { dy, view_h }) }
         .Down { button, .. } => {
+            // Past the last row, where no row has taken it.
+            if !queries && (button == .Right || (button == .Left && e.mods.ctrl)) { return .Send(.OpenContext { target: .Schemas, x: e.rect.x + e.x, y: e.rect.y + e.y }) }
             if !(button == .Left) || e.x < e.rect.w - grid.BAR_W { return .Pass }
             .Send(.SidebarBar { phase: .Down, y: e.y, view_h })
         }

@@ -7,10 +7,28 @@ pub enum DdlOp {
     CreateSchema, RenameSchema, DropSchema, CreateTable, RenameTable, DropTable
     AddColumn, RenameColumn, ColumnType, ColumnDefault, ColumnNull, DropColumn
     CreateIndex, RenameIndex, DropIndex
+    Truncate, DropRoutine, RenameRoutine, Analyze, Vacuum, Reindex, RefreshView
+}
+
+/// What a menu was opened on: the oid says which it is, whatever it is called by now.
+pub struct DdlOn {
+    pub oid: str
+    pub schema: str
+    pub name: str
+    /// `relkind` or `prokind`.
+    pub kind: str = ""
+    /// A routine's name with its argument types, as SQL.
+    pub signature: str = ""
 }
 
 pub struct Ddl {
     pub op: app.DdlOp
+    /// The object's oid, when it was picked and not typed: checked before the statement runs.
+    pub oid: str = ""
+    pub kind: str = ""
+    pub signature: str = ""
+    /// Opened on one object from its menu, so there are no names to fill in.
+    pub fixed: bool = false
     pub schema: str = ""
     pub table: str = ""
     /// The schema, table, column or index being made or changed.
@@ -22,6 +40,8 @@ pub struct Ddl {
     /// Run was pressed once on something that needs saying twice.
     pub confirmed: bool = false
     pub running: bool = false
+    /// Asking the server which object the name means; closing now calls it off.
+    pub checking: bool = false
     /// The statement sent from this dialog.
     pub job: u64 = 0
     pub message: str = ""
@@ -44,13 +64,40 @@ pub fn ddl_title(op: app.DdlOp) -> str {
         .CreateIndex => "Create index"
         .RenameIndex => "Rename index"
         .DropIndex => "Drop index"
+        .Truncate => "Truncate"
+        .DropRoutine => "Drop function"
+        .RenameRoutine => "Rename function"
+        .Analyze => "Analyze"
+        .Vacuum => "Vacuum"
+        .Reindex => "Reindex"
+        .RefreshView => "Refresh materialized view"
     }
 }
+
+pub fn relation_word(kind: str) -> str {
+    if kind == "v" { "view" } else if kind == "m" { "materialized view" } else if kind == "f" { "foreign table" } else { "table" }
+}
+
+pub fn routine_word(kind: str) -> str { if kind == "p" { "procedure" } else { "function" } }
+
+/// The same for what it is about: a view is not called a table.
+pub fn Ddl.title(d: app.Ddl) -> str {
+    match d.op {
+        .DropTable => "Drop ${app.relation_word(d.kind)}"
+        .RenameTable => "Rename ${app.relation_word(d.kind)}"
+        .DropRoutine => "Drop ${app.routine_word(d.kind)}"
+        .RenameRoutine => "Rename ${app.routine_word(d.kind)}"
+        op => app.ddl_title(op)
+    }
+}
+
+/// Reads or tidies, and changes no definition and no data.
+pub fn Ddl.maintains(d: app.Ddl) -> bool { d.op is .Analyze | .Vacuum | .Reindex | .RefreshView }
 
 pub const DDL_OPS: [app.DdlOp; 15] = [.CreateSchema, .RenameSchema, .DropSchema, .CreateTable, .RenameTable, .DropTable, .AddColumn, .RenameColumn, .ColumnType, .ColumnDefault, .ColumnNull, .DropColumn, .CreateIndex, .RenameIndex, .DropIndex]
 
 pub fn Ddl.drops(d: app.Ddl) -> bool {
-    d.op is .DropSchema || d.op is .DropTable || d.op is .DropColumn || d.op is .DropIndex
+    d.op is .DropSchema || d.op is .DropTable || d.op is .DropColumn || d.op is .DropIndex || d.op is .Truncate || d.op is .DropRoutine
 }
 
 /// The fields the operation asks for, with their labels; empty hides one.
@@ -71,6 +118,13 @@ pub fn Ddl.labels(d: app.Ddl) -> (str, str, str, str, str) {
         .CreateIndex => ("Schema", "Table", "Index name (empty: the server picks one)", "Columns or expressions, comma separated", "Unique")
         .RenameIndex => ("Schema", "", "Index", "New name", "")
         .DropIndex => ("Schema", "", "Index", "", "Drop what depends on it too (CASCADE)")
+        .Truncate => ("Schema", "", "Table", "", "Empty the tables that refer to it too (CASCADE)")
+        .DropRoutine => ("Schema", "", "Name", "", "Drop what depends on it too (CASCADE)")
+        .RenameRoutine => ("Schema", "", "Name", "New name", "")
+        .Analyze => ("Schema", "", "Table", "", "")
+        .Vacuum => ("Schema", "", "Table", "", "Update the planner's statistics too (ANALYZE)")
+        .Reindex => ("Schema", "", "Table", "", "Let others write meanwhile (CONCURRENTLY, slower)")
+        .RefreshView => ("Schema", "", "View", "", "Let others read meanwhile (CONCURRENTLY, needs a unique index)")
     }
 }
 
@@ -114,13 +168,16 @@ pub fn Ddl.sql(d: app.Ddl) -> (str, str) {
     let named = "$schema.${q(d.name)}"
     let column = q(d.name)
     let cascade = if d.flag { " CASCADE" } else { "" }
+    let what: str = if d.kind == "v" { "VIEW" } else if d.kind == "m" { "MATERIALIZED VIEW" } else if d.kind == "f" { "FOREIGN TABLE" } else { "TABLE" }
+    let routine: str = if d.kind == "p" { "PROCEDURE" } else { "FUNCTION" }
+    let concurrently = if d.flag { " CONCURRENTLY" } else { "" }
     let sql = match d.op {
         .CreateSchema => "CREATE SCHEMA ${q(d.name)}"
         .RenameSchema => "ALTER SCHEMA ${q(d.name)} RENAME TO ${q(value)}"
         .DropSchema => "DROP SCHEMA ${q(d.name)}$cascade"
         .CreateTable => "CREATE TABLE $named (\n  $value\n)"
-        .RenameTable => "ALTER TABLE $named RENAME TO ${q(value)}"
-        .DropTable => "DROP TABLE $named$cascade"
+        .RenameTable => "ALTER $what $named RENAME TO ${q(value)}"
+        .DropTable => "DROP $what $named$cascade"
         .AddColumn => "ALTER TABLE $table ADD COLUMN $column $value"
         .RenameColumn => "ALTER TABLE $table RENAME COLUMN $column TO ${q(value)}"
         .ColumnType => "ALTER TABLE $table ALTER COLUMN $column TYPE $value"
@@ -134,6 +191,13 @@ pub fn Ddl.sql(d: app.Ddl) -> (str, str) {
         }
         .RenameIndex => "ALTER INDEX $named RENAME TO ${q(value)}"
         .DropIndex => "DROP INDEX $named$cascade"
+        .Truncate => "TRUNCATE TABLE $named$cascade"
+        .DropRoutine => "DROP $routine ${d.signature}$cascade"
+        .RenameRoutine => "ALTER $routine ${d.signature} RENAME TO ${q(value)}"
+        .Analyze => "ANALYZE $named"
+        .Vacuum => if d.flag { "VACUUM (ANALYZE) $named" } else { "VACUUM $named" }
+        .Reindex => "REINDEX TABLE$concurrently $named"
+        .RefreshView => "REFRESH MATERIALIZED VIEW$concurrently $named"
     }
     (move sql, "")
 }
@@ -142,7 +206,7 @@ pub fn Ddl.sql(d: app.Ddl) -> (str, str) {
 pub fn Ddl.touches(d: app.Ddl, rel: model.Relation) -> bool {
     match d.op {
         .RenameSchema | .DropSchema => rel.schema == d.name
-        .RenameTable | .DropTable => rel.schema == d.schema && rel.name == d.name
+        .RenameTable | .DropTable | .Truncate | .RefreshView => if d.oid.is_empty() || rel.oid.is_empty() { rel.schema == d.schema && rel.name == d.name } else { rel.oid == d.oid }
         .AddColumn | .RenameColumn | .ColumnType | .ColumnDefault | .ColumnNull | .DropColumn | .CreateIndex => rel.schema == d.schema && rel.name == d.table
         _ => false
     }
@@ -156,6 +220,10 @@ pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
         let t = w.tabs[w.active]
         d.schema = t.table.rel.schema.clone()
         d.table = t.table.rel.name.clone()
+        if op is .RenameTable || op is .DropTable {
+            d.oid = t.table.rel.oid.clone()
+            d.kind = t.table.rel.kind.clone()
+        }
         let col = t.grid.cursor.col
         if col < t.table.data.columns.len() && (op is .RenameColumn || op is .ColumnType || op is .ColumnDefault || op is .ColumnNull || op is .DropColumn) {
             d.name = t.table.data.columns[col].clone()
@@ -169,49 +237,107 @@ pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
     s.windows[i].dialog = .Ddl { ddl: move d }
 }
 
+/// The dialog for one object picked from a menu: nothing to fill in but a new name.
+pub fn ask_ddl(mut w: app.Win, op: app.DdlOp, on: app.DdlOn) {
+    let d = app.Ddl { op, fixed: true, oid: on.oid.clone(), schema: on.schema.clone(), name: on.name.clone(), kind: on.kind.clone(), signature: on.signature.clone() }
+    if op is .Vacuum { d.flag = true }
+    w.dialog = .Ddl { ddl: move d }
+}
+
+/// The server refuses it inside a transaction, so none is opened for it. Reindexing a
+/// partitioned table goes through its partitions one by one, each saved by itself.
+priv fn Ddl.stands_alone(d: app.Ddl, sql: str) -> bool { outside_transaction(sql) || (d.op is .Reindex && d.kind == "p") }
+
+/// Why it cannot run now, or empty.
+priv fn Ddl.refusal(d: app.Ddl, x: app.Ctx, w: app.Win) -> str {
+    let made = d.sql()
+    if !made.1.is_empty() { return made.1.clone() }
+    if !(w.conn is .Connected) { return "Not connected" }
+    if w.profile.read_only { return "This connection is read-only" }
+    if w.apply.is_some() { return "Wait for the changes being applied" }
+    if w.tabs.any({ t => t.kind is .Table && !t.table.staged.is_empty() && d.touches(t.table.rel) }) { return "Apply or discard the staged changes of the table first" }
+    // The server would refuse it, and the open transaction would be lost with it.
+    if d.stands_alone(made.0) && x.expects_tx(w) { return "This cannot run inside a transaction: commit or roll back first" }
+    ""
+}
+
+/// What the object is called in the statement, for the server to look up.
+priv fn Ddl.reference(d: app.Ddl) -> (str, str) {
+    match d.op {
+        .RenameSchema | .DropSchema => ("to_regnamespace", q(d.name))
+        .DropRoutine | .RenameRoutine => ("to_regprocedure", d.signature.clone())
+        _ => ("to_regclass", "${q(d.schema)}.${q(d.name)}")
+    }
+}
+
 pub fn run_ddl(mut x: app.Ctx, mut w: app.Win) {
     let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
     let d = move ddl
     let made = d.sql()
     let drops = d.drops() || !sqltext.find_hazards(made.0).is_empty()
-    let refusal = if !made.1.is_empty() {
-        made.1.clone()
-    } else if !(w.conn is .Connected) {
-        "Not connected"
-    } else if w.profile.read_only {
-        "This connection is read-only"
-    } else if w.apply.is_some() {
-        "Wait for the changes being applied"
-    } else if w.tabs.any({ t => t.kind is .Table && !t.table.staged.is_empty() && d.touches(t.table.rel) }) {
-        "Apply or discard the staged changes of the table first"
-    } else {
-        ""
-    }
+    let refusal = d.refusal(x, w)
+    // A dialog that names one object and shows its statement is the question already.
+    let asks = (drops && !d.fixed) || w.profile.production()
     if d.running {}
     else if !refusal.is_empty() {
         d.message = move refusal
-    } else if (drops || w.profile.production()) && !d.confirmed {
+    } else if asks && !d.confirmed {
         d.confirmed = true
         let where_ = if w.profile.production() { " on the PRODUCTION database ${w.profile.dbname}" } else { "" }
-        d.message = if drops { "This removes it and what it holds$where_. Press Run again to do it." } else { "This changes the schema$where_. Press Run again to do it." }
-    } else {
-        app.begin_if_manual(mut x, mut w, made.0)
-        // Parameters or not, this protocol takes one statement and no more.
-        let statement = dbcore.Statement { sql: made.0.clone(), params: .Some([]) }
-        let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone() }
-        d.job = app.send(mut x, w, w.session_key(), .User, move statement, move purpose)
+        let again = "Press ${d.run_label()} again to do it."
+        d.message = if d.op is .Truncate { "This removes every row$where_. $again" } else if drops { "This removes it and what it holds$where_. $again" } else if d.maintains() { "This runs$where_. $again" } else { "This changes the schema$where_. $again" }
+    } else if !d.oid.is_empty() {
+        // On the session, which sees what its own open transaction has done.
+        let (look, name) = d.reference()
+        let statement = dbcore.Statement { sql: "select pg_catalog.$look($$1::text)::oid::text", params: .Some([.Some(move name)]) }
+        d.job = app.send(mut x, w, w.session_key(), .Catalog, move statement, .DdlCheck)
         d.running = true
-        d.message = "Running…"
+        d.checking = true
+        d.message = "Checking…"
+    } else {
+        send_ddl(mut x, mut w, mut d)
     }
+    w.dialog = .Ddl { ddl: move d }
+}
+
+priv fn send_ddl(mut x: app.Ctx, mut w: app.Win, mut d: app.Ddl) {
+    let made = d.sql()
+    if !d.stands_alone(made.0) { app.begin_if_manual(mut x, mut w, made.0) }
+    // Parameters or not, this protocol takes one statement and no more.
+    let statement = dbcore.Statement { sql: made.0.clone(), params: .Some([]) }
+    let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone(), kind: d.kind.clone() }
+    d.job = app.send(mut x, w, w.session_key(), .User, move statement, move purpose)
+    d.running = true
+    d.message = "Running…"
+}
+
+/// Which object the statement's name means. Only for the one that was picked does it run.
+/// A dialog closed meanwhile has answered for itself: nothing runs.
+pub fn ddl_checked(mut x: app.Ctx, mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, message: str) {
+    if !(w.dialog is .Ddl { ddl } && ddl.running && ddl.job == job) {
+        w.status = "Nothing was run: its window was closed before the check was done"
+        return
+    }
+    let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
+    let d = move ddl
+    let found = if results.is_empty() || results[0].rows.is_empty() { "" } else { model.cell(results[0].rows[0], 0) }
+    let refusal = d.refusal(x, w)
+    d.running = false
+    d.checking = false
+    d.confirmed = false
+    if !message.is_empty() { d.message = message.clone() }
+    else if found != d.oid { d.message = "Nothing was done: ${d.name} was renamed, dropped or replaced since this was opened. Refresh and look again" }
+    else if !refusal.is_empty() { d.message = move refusal }
+    else { send_ddl(mut x, mut w, mut d) }
     w.dialog = .Ddl { ddl: move d }
 }
 
 /// The answer to statement `job`, which was `done`: close what no longer exists
 /// and read the catalog again. A tab holding staged changes is never closed or
 /// read again.
-pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message: str, unknown: str = "") {
+pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message: str, unknown: str = "", notices: str = "") {
     let mine = w.dialog is .Ddl { ddl } && ddl.running && ddl.job == job
-    let what = "${app.ddl_title(done.op)} ${if done.name.is_empty() { done.table } else { done.name }}"
+    let what = "${done.title()} ${if done.name.is_empty() { done.table } else { done.name }}"
     if !message.is_empty() {
         // The dialog goes with the connection.
         if !unknown.is_empty() { w.status = "$what: $unknown ($message)" }
@@ -229,7 +355,16 @@ pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message
         return
     }
     if mine { w.dialog = .Closed }
-    w.status = if w.tx is .Idle { "Done: $what" } else { "Done: $what. Commit to keep it, then refresh (cmd-R)" }
+    // A VACUUM that skipped the table for want of rights says so here and nowhere else.
+    let said: str = notices.trim().replace("\n", " ")
+    let aside = if said.is_empty() { "" } else { ". ${grid.display_text(said, 200)}" }
+    w.status = if w.tx is .Idle || done.maintains() { "Done: $what$aside" } else { "Done: $what. Commit to keep it, then refresh (cmd-R)$aside" }
+    if done.op is .Truncate | .RefreshView {
+        // CASCADE empties others as well, and what is shown of any may be old now.
+        reload_tables(mut x, mut w)
+        return
+    }
+    if done.maintains() { return }
     let gone = done.op is .RenameSchema || done.op is .DropSchema || done.op is .RenameTable || done.op is .DropTable
     let t: u64 = 0
     while t < w.tabs.len() {
@@ -246,16 +381,54 @@ pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message
         t += 1
     }
     app.refresh_catalog(mut x, mut w)
+    // The lists are read on another connection: once more when it is saved.
+    w.catalog_changed = !(w.tx is .Idle)
+}
+
+/// What the button that runs it says.
+pub fn Ddl.run_label(d: app.Ddl) -> str {
+    if !d.fixed { return "Run" }
+    match d.op {
+        .RenameSchema | .RenameTable | .RenameRoutine => "Rename"
+        .DropSchema | .DropTable | .DropRoutine => "Drop"
+        .Truncate => "Truncate"
+        .Analyze => "Analyze"
+        .Vacuum => "Vacuum"
+        .Reindex => "Reindex"
+        .RefreshView => "Refresh"
+        _ => "Run"
+    }
+}
+
+priv fn Ddl.consequence(d: app.Ddl) -> str {
+    match d.op {
+        .DropSchema => "The schema is removed. Unless CASCADE is ticked, only an empty one is."
+        .DropTable => if d.kind == "v" || d.kind == "f" { "Its definition is removed." } else { "It is removed with everything in it." }
+        .DropRoutine => "Its definition is removed."
+        .Truncate => "Every row is removed at once."
+        .Analyze => "Reads a sample of the rows for the planner's statistics."
+        .Vacuum => "Frees the room of deleted rows. It can take long on a large table."
+        .Reindex => "Builds its indexes anew. Without CONCURRENTLY, writing to it waits until that is done."
+        .RefreshView => "Runs its query again. Without CONCURRENTLY, reading it waits until that is done."
+        _ => "The statement below is what runs."
+    }
 }
 
 pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
     let labels = d.labels()
     let spec = ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }
-    app.dialog_head(mut v, app.ddl_title(d.op), "The statement below is what runs.", l)
-    if !labels.0.is_empty() { v.field("schema", labels.0, d.schema, spec, { move x => app.Act.DdlSchema { text: x } }) }
-    if !labels.1.is_empty() { v.field("table", labels.1, d.table, spec, { move x => app.Act.DdlTable { text: x } }) }
-    v.field("name", labels.2, d.name, spec, { move x => app.Act.DdlName { text: x } })
-    if !labels.3.is_empty() { v.field("value", labels.3, d.value, spec, { move x => app.Act.DdlValue { text: x } }) }
+    let full = if d.schema.is_empty() { d.name.clone() } else { "${d.schema}.${d.name}" }
+    if d.fixed { app.dialog_head(mut v, "${d.title()} $full${if d.drops() { "?" } else { "" }}", d.consequence(), l) }
+    else { app.dialog_head(mut v, d.title(), "The statement below is what runs.", l) }
+    if !d.fixed {
+        if !labels.0.is_empty() { v.field("schema", labels.0, d.schema, spec, { move x => app.Act.DdlSchema { text: x } }) }
+        if !labels.1.is_empty() { v.field("table", labels.1, d.table, spec, { move x => app.Act.DdlTable { text: x } }) }
+        v.field("name", labels.2, d.name, spec, { move x => app.Act.DdlName { text: x } })
+    }
+    if !labels.3.is_empty() {
+        v.field("value", labels.3, d.value, spec, { move x => app.Act.DdlValue { text: x } })
+        if d.fixed { v.on_key(.Enter, ui.Mods {}, app.Act.DdlRun) }
+    }
     if !labels.4.is_empty() {
         app.check(mut v, "flag", labels.4, d.flag, l, .DdlFlag)
     }
@@ -264,9 +437,10 @@ pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
     let preview = if made.1.is_empty() { made.0.clone() } else { "" }
     let lines = std.text.split(preview, "\n")
     for n in 0..lines.len() { app.text_line(mut v, "sql$n", lines[n].clone(), l.code) }
-    if !d.message.is_empty() { app.text_line(mut v, "message", d.message, l.bad) }
+    if !d.message.is_empty() { app.text_line(mut v, "message", d.message, if d.running { l.note } else { l.bad }) }
     app.dialog_actions(mut v) { mut v =>
-        app.button(mut v, "close", "Close", l.outline, .CloseDialog)
-        app.button(mut v, "run", "Run", if d.drops() { l.danger } else { l.primary }, .DdlRun)
+        app.button(mut v, "close", if d.running && !d.checking { "Hide" } else if d.fixed || d.checking { "Cancel" } else { "Close" }, l.outline, .CloseDialog)
+        if d.running { app.button(mut v, "stop", "Stop  ⌘.", l.outline, .Cancel) }
+        else { app.button(mut v, "run", d.run_label(), if d.drops() { l.danger } else { l.primary }, .DdlRun) }
     }
 }

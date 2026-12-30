@@ -542,7 +542,14 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
 }
 
 priv fn deliver(move events: Vec<dbcore.Event>, mut out: Vec<app.Msg>) {
-    for e in move events { out.push(app.Msg { win: 0, act: .Db { event: move e } }) }
+    for e in move events {
+        // To the window that asked, whose keyboard focus may follow; a log line to any.
+        let win = match e {
+            .Connected { key, .. } | .ConnectFailed { key, .. } | .Lost { key, .. } | .Unstopped { key, .. } | .Finished { key, .. } => app.key_window(key)
+            .Logged { .. } => 0
+        }
+        out.push(app.Msg { win, act: .Db { event: move e } })
+    }
 }
 
 /// Collects whatever the database has sent, without blocking.

@@ -979,6 +979,14 @@ priv fn rv_export(mut t: testkit.Harness, path: str) needs { pq.Libpq, std.sys.F
     t.pump()
 }
 
+/// Lets the dialog's look at which object it is about be answered, and no more.
+priv fn rv_checked(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let held = rv_hold(mut t)
+    let oid = ""
+    if t.s.app.windows[0].dialog is .Ddl { ddl } { oid = ddl.oid.clone() }
+    rv_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { columns: [dbcore.Column { name: "oid" }], rows: [[.Some(move oid)]], tag: "SELECT 1" }], tx: .Idle, notices: "", ms: 0 } })
+}
+
 test "[DDL-01] R30 a finishing schema change acts on what it named, not on the dialog open by then" {
     provide { pq.Libpq, std.sys.Host } {
         rv_seed("dbx_rv_ddl")
@@ -992,6 +1000,7 @@ test "[DDL-01] R30 a finishing schema change acts on what it named, not on the d
         rv_act(mut t, .OpenDdl { op: .DropTable })
         rv_act(mut t, .DdlRun)
         rv_act(mut t, .DdlRun)
+        rv_checked(mut t)
         let held = rv_hold(mut t)
         rv_act(mut t, .CloseDialog)
         rv_act(mut t, .SelectTab { index: 0 })
@@ -1009,6 +1018,7 @@ test "[DDL-01] R30 a finishing schema change acts on what it named, not on the d
         rv_act(mut t, .OpenDdl { op: .DropTable })
         rv_act(mut t, .DdlRun)
         rv_act(mut t, .DdlRun)
+        rv_checked(mut t)
         let second = rv_hold(mut t)
         rv_act(mut t, .CloseDialog)
         rv_act(mut t, .InsertRow)

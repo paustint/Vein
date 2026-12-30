@@ -351,7 +351,9 @@ priv fn react(s: grid.State, d: grid.Data, move e: ui.InputEvent) -> ui.Reply<gr
             if s.editing is .Some(edit) {
                 if s.hit(d, x, y) == (grid.Hit.Cell { row: edit.row, col: edit.col }) { return .Pass }
             }
-            .Send(.Pointer { phase: .Down, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks, right: button == .Right, shift: e.mods.shift, cmd: e.mods.cmd || e.mods.ctrl })
+            // ctrl-click is macOS's other secondary click. (On Linux Ctrl arrives as `cmd`.)
+            let right = button == .Right || e.mods.ctrl
+            .Send(.Pointer { phase: .Down, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks, right, shift: e.mods.shift, cmd: e.mods.cmd })
         }
         .Move => {
             if s.grab == .Idle {

@@ -104,7 +104,7 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
     let w = s.windows[i]
     let l = app.looks(mut v)
     // Whatever lies on top takes the shortcuts: a sheet hides the ones below it.
-    let modal = w.menu != .Closed || !(w.dialog is .Closed)
+    let modal = w.menu != .Closed || !(w.dialog is .Closed) || w.context.is_some()
     if !modal { shortcuts(w, mut v) }
     v.stack("all", ui.Box { h: .Fill }) { mut v =>
         if open_list(w) is .Some(close) {
@@ -137,6 +137,7 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
         if !(w.dialog is .Closed) { sheet(s, i, l, mut v) }
         if w.palette.is_some() || w.completion.is_some() { floating(s, i, l, mut v) }
         if w.menu != .Closed { bar_menu(s, i, l, mut v) }
+        if w.context.is_some() { app.context_menu(s, i, l, mut v) }
     }
 }
 
@@ -446,6 +447,18 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                         else { entry(mut v, "edit", .Pencil, "Edit connection", "", l, .EditConnection { open: true }) }
                     }
                     .Schemas => {
+                        if w.may_write() {
+                            let home = app.home_schema(w)
+                            v.row("new", ui.Box { h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.5, 0.0) }) { mut v => v.text("t", "New in $home", l.note) }
+                            entry(mut v, "new_table", .Table2, "Table", "", l, .NewObject { kind: .Table, schema: home.clone() })
+                            entry(mut v, "new_view", .Eye, "View", "", l, .NewObject { kind: .View, schema: home.clone() })
+                            entry(mut v, "new_matview", .Eye, "Materialized view", "", l, .NewObject { kind: .MatView, schema: home.clone() })
+                            entry(mut v, "new_function", .SquareFunction, "Function", "", l, .NewObject { kind: .Function, schema: home.clone() })
+                            entry(mut v, "new_procedure", .Terminal, "Procedure", "", l, .NewObject { kind: .Procedure, schema: home.clone() })
+                            divider(mut v, "d_new", l)
+                            entry(mut v, "new_schema", .Layers, "New schema…", "", l, .OpenDdl { op: .CreateSchema })
+                            divider(mut v, "d_schema", l)
+                        }
                         let hidden = s.ctx.prefs.hidden_count(w.profile.account())
                         entry(mut v, "hidden", if w.sidebar.show_hidden { .Check } else { .EyeOff }, "Show hidden ($hidden)", "", l, .ToggleShowHidden)
                         entry(mut v, "pinned", if w.sidebar.pinned_only { .Check } else { .Pin }, "Pinned only", "", l, .TogglePinnedOnly)
@@ -456,7 +469,7 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                             entry(mut v, "hide_all", .EyeOff, "Hide all that match", "", l, .HideMatching)
                         }
                         entry(mut v, "unhide", .Eye, "Unhide all", "", l, .UnhideAll)
-                        entry(mut v, "refresh", .RefreshCw, "Refresh", "⌘R", l, .Refresh)
+                        entry(mut v, "refresh", .RefreshCw, "Refresh schemas", "", l, .RefreshSchemas)
                     }
                     .Tabs => {
                         for n in 0..w.tabs.len() {
@@ -570,6 +583,7 @@ priv fn tab_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                 }
             }
             v.on_click(.SelectTab { index: n })
+            app.on_context(mut v, { => .Tab { tab: t.id } })
             v.describe_label(t.title)
             v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "")
         }

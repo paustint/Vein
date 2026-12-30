@@ -303,6 +303,45 @@ priv fn settle(mut h: host.Host, mut s: app.App) needs { pq.Libpq, std.sys.Fs, s
     }
 }
 
+/// The right-click menu of a `row`, `header`, `table`, `schema` or `function`, or of the
+/// schema list's `more` button; `drop` is the question a table's Drop asks.
+priv fn demo_menu(mut h: host.Host, mut s: app.App, of: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    if of == "more" {
+        apply(mut s, .Menu { menu: .Schemas })
+        return
+    }
+    let t = s.windows[0].active
+    let tab = s.windows[0].tabs[t].id
+    let rel = app.copy_relation(s.windows[0].tabs[t].table.rel)
+    let oid = ""
+    for n in s.windows[0].sidebar.schemas { if n.name == rel.schema { oid = n.oid.clone() } }
+    if of == "row" {
+        apply(mut s, .OpenContext { target: .Row { tab, row: 2, col: .Some(1), page: s.windows[0].tabs[t].table.loaded }, x: 620.0, y: 260.0 })
+        for _ in 0..3 { apply(mut s, .ContextKey { key: .Down }) }
+        apply(mut s, .ContextKey { key: .Right })
+    } else if of == "header" { apply(mut s, .OpenContext { target: .Header { tab, col: 1 }, x: 620.0, y: 150.0 }) }
+    else if of == "table" {
+        apply(mut s, .OpenContext { target: .Relation { rel: move rel }, x: 150.0, y: 300.0 })
+        for _ in 0..9 { apply(mut s, .ContextKey { key: .Down }) }
+        apply(mut s, .ContextKey { key: .Right })
+    } else if of == "schema" {
+        apply(mut s, .OpenContext { target: .Schema { oid: move oid, name: rel.schema.clone() }, x: 150.0, y: 260.0 })
+        apply(mut s, .ContextKey { key: .Down })
+        apply(mut s, .ContextKey { key: .Right })
+    } else if of == "function" {
+        apply(mut s, .ToggleObjects { schema: oid.clone(), kind: "Functions" })
+        settle(mut h, mut s)
+        for g in s.windows[0].sidebar.objects {
+            if g.items.is_empty() { continue }
+            let first = g.items[0].oid.clone()
+            apply(mut s, .OpenContext { target: .Object { schema: oid.clone(), kind: "Functions", oid: move first }, x: 150.0, y: 420.0 })
+            break
+        }
+    } else if of == "drop" {
+        apply(mut s, .AskDdl { op: .DropTable, on: app.DdlOn { oid: rel.oid.clone(), schema: rel.schema.clone(), name: rel.name.clone(), kind: rel.kind.clone() } })
+    }
+}
+
 /// For screenshots and manual testing: connect to `VEIN_URL`, then open `VEIN_TABLE`
 /// (`schema.table`) and a query tab running `VEIN_SQL`. `VEIN_PALETTE` leaves the
 /// command palette open with that text in it, and `VEIN_SHOW` one of the dialogs
@@ -382,6 +421,7 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
         apply(mut s, .ImportMap { col: 1 })
     }
     if what == "history" { apply(mut s, .QueryHistory) }
+    if what.starts_with("menu-") { demo_menu(mut h, mut s, what[5..what.len()]) }
     if what == "dump" { apply(mut s, .DumpDialog { restore: false }) }
     if what == "columns" { apply(mut s, .ColumnsDialog) }
     if what == "more" { apply(mut s, .Menu { menu: .More }) }

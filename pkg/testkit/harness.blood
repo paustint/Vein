@@ -22,6 +22,8 @@ pub struct Harness {
     pub picks: Option<str> = .None
     /// Leave statements running instead of waiting for them.
     pub hold: bool = false
+    /// The time of the last press made with `press_with`.
+    pub presses: u64 = 1_000_000_000
 }
 
 priv fn draw_session(t: testkit.Session, mut v: ui.View<app.Msg>) { app.draw(t.win, t.app, mut v) }
@@ -162,6 +164,36 @@ pub fn Harness.click(mut t: testkit.Harness, id: ui.Id) needs { pq.Libpq, std.sy
     }
     t.click_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
+
+/// `ui.engine.HostEvent.mods` of the right button, and of ctrl held on a Mac.
+pub const RIGHT_BUTTON: u32 = 65536
+pub const CTRL: u32 = 8
+
+/// A press and release as the window hands them over, with a button or keys held.
+pub fn Harness.press_with(mut t: testkit.Harness, x: f32, y: f32, mods: u32) needs { pq.Libpq, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let sh = ui.Window.headless(.Dark)
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        // Long enough after the last one not to be a double click.
+        t.presses += 1_000_000_000
+        let ev = ui.engine.HostEvent { kind, mods, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: t.presses }
+        assert sh.route_event_with(ev, mut t.w, mut t.s, draw_session, on_session)
+        t.pump()
+    }
+}
+
+/// Opens the menu of a control of the page.
+pub fn Harness.right_click(mut t: testkit.Harness, id: ui.Id, mods: u32 = testkit.RIGHT_BUTTON) needs { pq.Libpq, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let .Some(r) = t.w.rect_of(id) else {
+        let _ = dbg(t.screen())
+        assert false
+        return
+    }
+    t.press_with(r.x + r.w / 2.0, r.y + r.h / 2.0, mods)
+}
+
+/// An entry of the open right-click menu, or of its submenu.
+pub fn context(name: str) -> ui.Id { app.context_id().child(name) }
+pub fn submenu(name: str) -> ui.Id { app.submenu_id().child(name) }
 
 /// Clicks a field and types into it, as the user would.
 pub fn Harness.fill(mut t: testkit.Harness, field: ui.Id, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
