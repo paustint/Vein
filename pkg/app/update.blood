@@ -1487,7 +1487,7 @@ priv fn quit(mut s: app.App, i: u64, mut cmds: ui.Cmds<app.Msg>) {
         return
     }
     for k in 0..s.windows.len() {
-        if s.windows[k].unsaved() > 0 {
+        if s.windows[k].unsaved() > 0 || s.ctx.may_hold_tx(s.windows[k]) {
             // Asked in front of the user: the window with the work may be hidden.
             s.windows[i].dialog = .Leave { quit: true }
             return
@@ -1773,6 +1773,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 if asks_to_give_up(s.ctx, s.windows[i]) { s.windows[i].dialog = .GiveUp } else { give_up(mut s.ctx, mut s.windows[i]) }
                 return
             }
+            if s.ctx.may_hold_tx(s.windows[i]) {
+                s.windows[i].dialog = .GiveUp
+                return
+            }
             if s.windows[i].unsaved() > 0 && !(s.windows[i].tx is .Idle) {
                 s.windows[i].status = "Commit or roll back the open transaction first"
                 return
@@ -1782,7 +1786,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .NewWindow => { let _ = s.add_window() }
         .CloseWindow => {
             if s.windows[i].tabs.any({ t => t.query.saving > 0 }) { s.ctx.waiting.push(app.Closing.Window { win: s.windows[i].id }) }
-            else if s.windows[i].unsaved() > 0 { s.windows[i].dialog = .Leave { quit: false } }
+            else if s.windows[i].unsaved() > 0 || s.ctx.may_hold_tx(s.windows[i]) { s.windows[i].dialog = .Leave { quit: false } }
             else { remove_window(mut s, i, mut cmds) }
         }
         .Quit => quit(mut s, i, mut cmds)
@@ -2604,7 +2608,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             let dialog = std.mem.replace(mut s.windows[i].dialog, .Closed)
             match move dialog {
                 .Leave { quit } => confirmed_leave(mut s, i, quit, mut cmds)
-                .GiveUp => { if s.windows[i].unstopped.is_some() { give_up(mut s.ctx, mut s.windows[i]) } }
+                .GiveUp => {
+                    if s.windows[i].unstopped.is_some() { give_up(mut s.ctx, mut s.windows[i]) }
+                    else if s.ctx.may_hold_tx(s.windows[i]) { disconnect(mut s.ctx, mut s.windows[i]) }
+                }
                 .DiscardTab { tab, close } => {
                     if s.windows[i].find_tab(tab) is .Some(t) {
                         if close {

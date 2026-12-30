@@ -128,6 +128,9 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     let age = s.windows[k].tx_age()
                     app.text_line(mut v, "tx$k", "${other}A transaction is open $age and will be rolled back", l.soft)
                 }
+                if s.ctx.may_hold_tx(s.windows[k]) {
+                    app.text_line(mut v, "batch$k", "${other}Statements that open a transaction are still running", l.soft)
+                }
             }
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
@@ -136,9 +139,16 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         }
         .GiveUp => {
             let commit = match w.unstopped { .Some(u) => u.commit, .None => false }
-            dialog_head(mut v, if commit { "Disconnect before the commit has answered?" } else { "Disconnect and lose the transaction?" }, "", l)
-            app.text_line(mut v, "what", if commit { "It may go through or not: check the data afterwards." } else { "What the open transaction changed is not saved." }, l.soft)
-            if !commit { app.text_line(mut v, "server", "The statement may still be running on the server.", l.soft) }
+            if w.unstopped.is_none() {
+                // Statements still running, which opened a transaction of their own.
+                dialog_head(mut v, "Disconnect while these statements run?", "", l)
+                app.text_line(mut v, "what", "They open a transaction. What they have not committed is lost.", l.soft)
+                app.text_line(mut v, "server", "Check the data afterwards.", l.soft)
+            } else {
+                dialog_head(mut v, if commit { "Disconnect before the commit has answered?" } else { "Disconnect and lose the transaction?" }, "", l)
+                app.text_line(mut v, "what", if commit { "It may go through or not: check the data afterwards." } else { "What the open transaction changed is not saved." }, l.soft)
+                if !commit { app.text_line(mut v, "server", "The statement may still be running on the server.", l.soft) }
+            }
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep waiting", l.outline, .CloseDialog)
                 app.button(mut v, "discard", "Disconnect", l.danger, .DiscardAndClose)

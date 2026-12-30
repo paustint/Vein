@@ -14,8 +14,10 @@ pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Orig
     let opens: Option<bool> = .None
     let saves: Option<u64> = .None
     let commit = false
+    let opens_inside = false
     if !key.meta {
         let controls = sqltext.tx_controls(statement.sql)
+        opens_inside = controls.len() > 1 && controls.any({ c => c.kind == .Begin })
         let open = x.expects_tx(w)
         opens = app.tx_effect(controls)
         if app.last_save(controls, open) is .Some(last) {
@@ -26,7 +28,7 @@ pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Orig
         statement.in_tx = !(origin is .Data) && !app.leaves_tx_alone(controls) && open
         statement.no_cancel = sqltext.tx_only(controls)
     }
-    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta, opens, saves, commit, no_cancel: statement.no_cancel })
+    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta, opens, saves, commit, no_cancel: statement.no_cancel, opens_inside })
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Run { key, job, origin, statement: move statement } })
     job
 }
@@ -35,6 +37,11 @@ pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Orig
 pub fn Ctx.session_busy(c: app.Ctx, win: u64) -> bool {
     for p in c.pending { if p.win == win && !p.meta { return true } }
     false
+}
+
+/// Whether statements on their way may have a transaction open that leaving would lose.
+pub fn Ctx.may_hold_tx(c: app.Ctx, w: app.Win) -> bool {
+    !w.in_transaction() && c.pending.any({ p => p.win == w.id && !p.meta && p.opens_inside })
 }
 
 /// Whether the next statement of the window's session is meant to run inside a

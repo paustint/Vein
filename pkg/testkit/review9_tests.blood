@@ -270,7 +270,11 @@ test "[CONN-07] a write that lost its connection, or was left, is unknown; a rea
                 t.hold = true
                 r9_run(mut t, sql)
                 assert r9_until(mut t, { _ => r9_asleep("dbx_r9_write") == "1" })
-                if left { t.run_command("disconnect") } else { r9_kill("dbx_r9_write") }
+                if left {
+                    t.run_command("disconnect")
+                    // A batch that opens a transaction of its own is asked about first.
+                    if t.w.rect_of(r9_dialog("discard")).is_some() { t.click(r9_dialog("discard")) }
+                } else { r9_kill("dbx_r9_write") }
                 assert r9_until(mut t, { h => h.s.app.windows[0].conn is .Disconnected })
                 assert t.shows("UNKNOWN whether it was saved") == unknown
                 assert t.s.app.windows[0].tabs[0].query.message.starts_with(if unknown { "UNKNOWN" } else if left { "Stopped" } else { "ERROR" })
@@ -434,5 +438,33 @@ test "[IO-05] a restore that loses its connection is unknown only when it was co
         }
         assert r9_value("dbx_r9_restore", "select (select count(*) from slow) + (select count(*) from item)") == "0"
         r9_drop("dbx_r9_restore")
+    }
+}
+
+test "[SAFE-02] leaving while a batch holds a transaction of its own asks first" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_batch")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_r9_batch")
+        t.cmd('t')
+        t.hold = true
+        r9_run(mut t, "begin; insert into item values (1, 'mine'); select pg_sleep(3); commit")
+        assert r9_until(mut t, { _ => r9_asleep("dbx_r9_batch") == "1" })
+        t.run_command("close window")
+        assert t.shows("Statements that open a transaction are still running")
+        t.click(r9_dialog("close"))
+        t.run_command("disconnect")
+        assert t.shows("Disconnect while these statements run?")
+        t.click(r9_dialog("close"))
+        assert t.s.app.windows[0].conn is .Connected
+        t.run_command("disconnect")
+        t.click(r9_dialog("discard"))
+        assert t.s.app.windows[0].conn is .Disconnected
+        t.hold = false
+        assert r9_value("dbx_r9_batch", "select count(*)::text from item") == "0"
+        r9_drop("dbx_r9_batch")
     }
 }

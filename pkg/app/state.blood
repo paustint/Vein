@@ -402,6 +402,9 @@ pub struct Pending {
     pub commit: bool = false
     /// A Stop does not reach it.
     pub no_cancel: bool = false
+    /// Several statements, one of which opens a transaction: one may be open while
+    /// they run, though the window cannot tell yet.
+    pub opens_inside: bool = false
 }
 
 /// A statement that goes on in spite of Stop.
