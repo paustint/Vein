@@ -1,0 +1,201 @@
+/// Table and query tabs, the structure view and the record sidebar.
+namespace app
+
+pub fn table_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let w = s.windows[i]
+    let t = w.tabs[w.active]
+    let tab = t.id
+    app.bar(mut v, "actions", l.bar) { mut v =>
+        app.button(mut v, "prev", "< Prev", l.item, .PrevPage)
+        let from = t.table.query.page * t.table.query.page_size
+        let to = from + t.table.base.len()
+        let range = if t.table.loading { "loading…" } else if t.table.base.is_empty() { "no rows" } else { "rows ${from + 1}-$to" }
+        v.label(range)
+        app.button(mut v, "next", if t.table.has_more { "Next >" } else { "(end)" }, l.item, .NextPage)
+        app.button(mut v, "count", "Count", l.item, .CountRows)
+        app.button(mut v, "structure", if t.table.show_structure { "Data" } else { "Structure" }, l.item, .ToggleStructure)
+        app.button(mut v, "insert", "Insert row", l.item, .InsertRow)
+        app.button(mut v, "duplicate", "Duplicate", l.item, .DuplicateRow)
+        app.button(mut v, "delete", "Delete", l.item, .DeleteRows)
+        app.button(mut v, "null", "Set NULL", l.item, .SetNull)
+        app.button(mut v, "columns", "Columns", l.item, .ColumnsDialog)
+        app.button(mut v, "import", "Import", l.item, .ImportDialog)
+        app.button(mut v, "export", "Export", l.item, .ExportDialog)
+        if !t.table.staged.is_empty() {
+            let n = t.table.staged.count()
+            app.button(mut v, "review", "Apply $n… (cmd-S)", l.primary, .Review)
+            app.button(mut v, "discard", "Discard", l.item, .Discard)
+        }
+    }
+    app.bar(mut v, "filter", l.bar) { mut v =>
+        v.field("column", "column", t.table.filter_column, ui.FieldSpec { w: .Fixed(140.0), h: .Fixed(app.LINE_H) }, { move x => app.Act.FilterColumn { text: x } })
+        app.button(mut v, "op", t.table.filter_op.label(), l.item, .CycleFilterOp)
+        v.field("value", "value", t.table.filter_value, ui.FieldSpec { w: .Fixed(160.0), h: .Fixed(app.LINE_H) }, { move x => app.Act.FilterValue { text: x } })
+        v.on_key(.Enter, ui.Mods {}, app.Act.AddFilter)
+        app.button(mut v, "add", "Add filter", l.item, .AddFilter)
+        v.field("where", "WHERE … (up/down: history)", t.table.where_draft, ui.FieldSpec { h: .Fixed(app.LINE_H) }, { move x => app.Act.WhereText { text: x } })
+        v.on_key(.Enter, ui.Mods {}, app.Act.ApplyWhere)
+        v.on_key(.Up, ui.Mods {}, app.Act.HistoryStep { delta: 1 })
+        v.on_key(.Down, ui.Mods {}, app.Act.HistoryStep { delta: -1 })
+        app.button(mut v, "apply_where", "Apply", l.item, .ApplyWhere)
+        app.button(mut v, "history", "History", l.item, .HistoryDialog)
+    }
+    if !t.table.query.filters.is_empty() {
+        app.bar(mut v, "chips", l.bar) { mut v =>
+            for n in 0..t.table.query.filters.len() {
+                let f = t.table.query.filters[n]
+                app.button(mut v, "chip$n", "${f.column} ${f.op.label()} ${f.value}  x", l.on, .RemoveFilter { index: n })
+            }
+        }
+    }
+    let note = if !t.table.error.is_empty() {
+        t.table.error.clone()
+    } else {
+        let parts: Vec<str> = []
+        if t.table.data.read_only is .Some(reason) { parts.push(reason.clone()) }
+        if !t.table.notice.is_empty() { parts.push(t.table.notice.clone()) }
+        if !t.table.count.is_empty() { parts.push(t.table.count.clone()) }
+        let hidden = t.table.data.columns.len() - t.grid.visible_columns(t.table.data).len()
+        if hidden > 0 { parts.push("$hidden columns hidden") }
+        std.text.join(parts, "   ")
+    }
+    if !note.is_empty() { app.text_line(mut v, "note", note, if t.table.error.is_empty() { l.dim } else { l.bad }) }
+    if t.table.show_structure {
+        structure(t.table, l, mut v)
+    } else {
+        v.scope("g$tab", { move m: grid.Msg => app.Act.Grid { tab, msg: m } }) { mut c =>
+            grid.draw(t.grid, t.table.data, mut c)
+        }
+    }
+}
+
+priv fn structure(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
+    let .Some(meta) = t.meta else { return }
+    app.bar(mut v, "structure_bar", l.bar) { mut v =>
+        app.button(mut v, "ddl", "Copy DDL", l.item, .CopyDdl)
+        if t.parts_loading { v.label("loading…") }
+    }
+    v.scroll("structure", ui.Box { h: .Fill }) { mut v =>
+        app.text_line(mut v, "columns", "Columns", l.dim)
+        for n in 0..meta.columns.len() {
+            let c = meta.columns[n]
+            let key = if meta.key.contains(c.name) { "  KEY" } else { "" }
+            let nn = if c.not_null { "  NOT NULL" } else { "" }
+            let d = if c.default.is_empty() { "" } else if c.generated { "  generated ${c.default}" } else { "  default ${c.default}" }
+            app.text_line(mut v, "c$n", "  ${c.name}  ${c.type_name}$key$nn$d", l.item)
+        }
+        if !t.fks.is_empty() { app.text_line(mut v, "fks", "Foreign keys", l.dim) }
+        for n in 0..t.fks.len() {
+            let fk = t.fks[n]
+            let here = std.text.join([c.clone() for c in fk.columns], ", ")
+            let there = std.text.join([c.clone() for c in fk.targets], ", ")
+            app.text_line(mut v, "fk$n", "  ${fk.name}  ($here) references ${fk.schema}.${fk.table} ($there)", l.item)
+        }
+        let .Some(parts) = t.parts else { return }
+        let kinds: Vec<str> = ["index", "constraint", "referenced", "view"]
+        let titles: Vec<str> = ["Indexes", "Constraints", "Referenced by", "Definition"]
+        for g in 0..kinds.len() {
+            let first = true
+            for n in 0..parts.len() {
+                let p = parts[n]
+                if p.kind != kinds[g] { continue }
+                if first {
+                    app.text_line(mut v, "h$g", titles[g], l.dim)
+                    first = false
+                }
+                if p.kind == "view" {
+                    let body = p.definition.clone()
+                    let k: u64 = 0
+                    for line in body.lines() {
+                        app.text_line(mut v, "v$k", line.clone(), l.item)
+                        k += 1
+                    }
+                } else {
+                    app.text_line(mut v, "p$n", "  ${p.name}  ${p.definition}", l.item)
+                }
+            }
+        }
+    }
+}
+
+/// One row as a form (DATA-08).
+pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    v.col("record", ui.Box { w: .Fixed(300.0), h: .Fill, style: l.side }) { mut v =>
+        if w.active >= w.tabs.len() {
+            app.text_line(mut v, "none", "No row selected", l.dim)
+            return
+        }
+        let t = w.tabs[w.active]
+        let is_table = t.kind is .Table
+        let row = t.grid.cursor.row
+        let names = t.data_columns()
+        let total = if is_table { t.table.data.rows.len() } else { t.query.data.rows.len() }
+        if row >= total {
+            app.text_line(mut v, "none", "No row selected", l.dim)
+            return
+        }
+        let number = row + 1 + if is_table { t.table.data.row_offset } else { 0 }
+        app.text_line(mut v, "title", "Row $number (cmd-I closes)", l.dim)
+        v.scroll("fields", ui.Box { h: .Fill }) { mut v =>
+            for c in 0..names.len() {
+                let value = if is_table { t.table.data.value(row, c) } else { t.query.data.value(row, c) }
+                let tag = if value.is_none() { "  NULL" } else { "" }
+                app.text_line(mut v, "n$c", "${names[c]}$tag", l.dim)
+                let text = value ?? ""
+                if is_table && t.table.editable() && !text.contains("\n") && text.len() <= 2000 {
+                    // A new page makes new fields, so the keyboard does not stay on another row.
+                    let page = t.table.loaded
+                    v.field("f$c-$page", names[c], text, ui.FieldSpec { h: .Fixed(26.0) }, { move x => app.Act.RecordField { row, col: c, page, text: x } })
+                } else {
+                    app.text_line(mut v, "f$c", grid.display_text(text, 200), l.item)
+                }
+            }
+        }
+    }
+}
+
+pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let w = s.windows[i]
+    let t = w.tabs[w.active]
+    let tab = t.id
+    app.bar(mut v, "actions", l.bar) { mut v =>
+        app.button(mut v, "run", "Run (cmd-Enter)", l.primary, .RunStatement)
+        app.button(mut v, "run_all", "Run all", l.item, .RunAll)
+        if t.query.running { app.button(mut v, "cancel", "Cancel (cmd-.)", l.warn, .Cancel) }
+        app.button(mut v, "export", "Export", l.item, .ExportDialog)
+        if t.query.conflicted { app.button(mut v, "reload", "Reload from disk", l.warn, .ReloadScratch) }
+        v.label(if t.query.file.is_empty() { "unsaved" } else { t.query.file.clone() })
+    }
+    // The editor takes the top part; with no results yet it takes everything.
+    let editor_h: ui.Sizing = if t.query.data.columns.is_empty() { .Fill } else { .Fixed(v.height() * 0.4) }
+    v.col("editor_area", ui.Box { h: editor_h }) { mut v =>
+        v.scope("e$tab", { move m: editor.Msg => app.Act.Editor { tab, msg: m } }) { mut c =>
+            editor.draw(t.query.editor, t.query.spans.view_of(), mut c)
+        }
+    }
+    let failed = t.query.message.starts_with("ERROR")
+    // Offered names take the message's line, so nothing moves; an error stays.
+    let offering = app.shown_suggestion(w, t)
+    if offering { app.suggestion_bar(w, l, mut v) }
+    if !offering || failed { app.text_line(mut v, "message", t.query.message, if failed { l.bad } else { l.dim }) }
+    if !t.query.notices.is_empty() { app.text_line(mut v, "notices", t.query.notices.trim().clone(), l.dim) }
+    if t.query.results.len() > 1 {
+        app.bar(mut v, "results_bar", l.bar) { mut v =>
+            for n in 0..t.query.results.len() {
+                app.button(mut v, "res$n", "Result ${n + 1}", if n == t.query.shown { l.on } else { l.item }, .ShowResult { index: n })
+            }
+        }
+    }
+    if app.is_plan(t.query) {
+        v.scroll("plan", ui.Box { h: .Fill }) { mut v =>
+            for n in 0..t.query.data.rows.len() {
+                let line = match t.query.data.rows[n][0] { .Some(x) => x.clone(), .None => "" }
+                app.text_line(mut v, "p$n", line, l.item)
+            }
+        }
+    } else if !t.query.data.columns.is_empty() {
+        v.scope("g$tab", { move m: grid.Msg => app.Act.Grid { tab, msg: m } }) { mut c =>
+            grid.draw(t.grid, t.query.data, mut c)
+        }
+    }
+}

@@ -1,0 +1,131 @@
+/// Plain data shared by the pure model and the runtime. No FFI, no UI.
+namespace dbcore
+
+pub struct Column {
+    pub name: str
+    pub table_oid: u32 = 0
+    /// Attribute number within `table_oid`; 0 when the column is not a plain table column.
+    pub attnum: i32 = 0
+    pub type_oid: u32 = 0
+}
+
+pub struct PgError {
+    pub message: str
+    pub sqlstate: str = ""
+    /// 1-based character position in the statement, or 0.
+    pub position: u64 = 0
+    pub detail: str = ""
+    pub hint: str = ""
+}
+
+/// One statement's outcome.
+pub struct ResultSet {
+    pub columns: Vec<dbcore.Column> = []
+    pub rows: Vec<Vec<Option<str>>> = []
+    pub affected: i64 = 0
+    pub tag: str = ""
+    pub error: Option<dbcore.PgError> = .None
+    /// True when rows beyond the cap were discarded.
+    pub truncated: bool = false
+    /// Cells whose bytes are not UTF-8 (a SQL_ASCII database can hold any). Their
+    /// text in `rows` is a description of the bytes, never to be written anywhere.
+    pub invalid: Vec<dbcore.CellPos> = []
+}
+
+@derive(Copy, Eq)
+pub struct CellPos {
+    pub row: u64
+    pub col: u64
+}
+
+@derive(Copy, Eq)
+pub enum ExportFormat { Csv, Json, Sql }
+
+/// Where a statement's rows go instead of into memory.
+pub struct ExportTo {
+    pub path: str
+    pub format: dbcore.ExportFormat
+    pub replace: bool = false
+    /// The table named by SQL output.
+    pub schema: str = ""
+    pub table: str = "export"
+    /// Columns left out of SQL output, which the database fills itself.
+    pub skip: Vec<str> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum TxState { Idle, Active, InTransaction, Failed, Unknown }
+
+/// Who asked for a statement (LOG-01).
+@derive(Copy, Eq, Show)
+pub enum Origin { User, Catalog, Data, Edit, System }
+
+/// One connection the runtime keeps. A window has a session for user work and a
+/// metadata connection, so an open user transaction never blocks the sidebar.
+@derive(Copy, Eq, Hash)
+pub struct ConnKey {
+    pub window: u64
+    pub meta: bool = false
+}
+
+pub struct Statement {
+    pub sql: str
+    /// `.None` uses the simple protocol (several statements, no parameters).
+    pub params: Option<Vec<Option<str>>> = .None
+    pub row_cap: u64 = 0
+    pub export: Option<dbcore.ExportTo> = .None
+    /// Run so that the server refuses any write.
+    pub read_only: bool = false
+}
+
+/// What the model asks the runtime to do.
+pub enum Command {
+    Connect { key: dbcore.ConnKey, conninfo: str, label: str }
+    Disconnect { key: dbcore.ConnKey }
+    Run { key: dbcore.ConnKey, job: u64, origin: dbcore.Origin, statement: dbcore.Statement }
+    Cancel { key: dbcore.ConnKey }
+}
+
+/// What the runtime reports back.
+pub enum Event {
+    Connected { key: dbcore.ConnKey, server_version: i32 }
+    ConnectFailed { key: dbcore.ConnKey, message: str }
+    Lost { key: dbcore.ConnKey, message: str }
+    Finished { key: dbcore.ConnKey, job: u64, results: Vec<dbcore.ResultSet>, tx: dbcore.TxState, notices: str, ms: u64 }
+    Logged { entry: dbcore.LogEntry }
+}
+
+@derive(std.Json)
+pub struct LogEntry {
+    /// Unix time in milliseconds.
+    pub at_ms: u64 = 0
+    pub connection: str = ""
+    pub origin: str = ""
+    pub sql: str = ""
+    pub ms: u64 = 0
+    pub rows: u64 = 0
+    pub sqlstate: str = ""
+    pub error: str = ""
+    /// Values in `sql` were hidden: it is no longer the statement that ran.
+    pub redacted: bool = false
+}
+
+pub fn Origin.label(o: dbcore.Origin) -> str {
+    match o {
+        .User => "user"
+        .Catalog => "catalog"
+        .Data => "data"
+        .Edit => "edit"
+        .System => "system"
+    }
+}
+
+/// The first error among a query's results.
+pub fn first_error(results: Vec<dbcore.ResultSet>) -> Option<dbcore.PgError> {
+    for r in results {
+        if r.error is .Some(e) {
+            return .Some(dbcore.PgError { message: e.message.clone(), sqlstate: e.sqlstate.clone(), position: e.position, detail: e.detail.clone(), hint: e.hint.clone() })
+        }
+    }
+    .None
+}

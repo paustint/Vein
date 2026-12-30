@@ -1,0 +1,202 @@
+/// Guard rails and transactions.
+namespace testkit
+
+priv fn sf_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.item(id serial primary key, name text not null, price int);
+        insert into shop.item(name, price) select 'item-' || g, g from generate_series(1, 650) g;
+        """)
+}
+
+priv fn sf_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn sf_value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "NULL" }
+}
+
+priv fn sf_open(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table("item")
+}
+
+test "[SAFE-01] a read-only connection refuses writes and says why editing is off" {
+    provide { pq.Libpq, std.sys.Host } {
+        sf_seed("dbx_sf_ro")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.click(testkit.form("readonly"))
+        sf_open(mut t, "dbx_sf_ro")
+        assert t.shows("Read-only: this connection is read-only") && t.shows("Read-only connection")
+        t.edit_cell(0, 1, "nope")
+        t.click(testkit.action("insert"))
+        t.click(testkit.action("delete"))
+        assert t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        t.cmd('t')
+        t.type_text("delete from shop.item where id = 1")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("ERROR [25006]") && t.shows("read-only transaction")
+        assert sf_value("dbx_sf_ro", "select count(*) from shop.item") == "650"
+        sf_drop("dbx_sf_ro")
+    }
+}
+
+test "[SAFE-02] production is marked and changes wait for Commit" {
+    provide { pq.Libpq, std.sys.Host } {
+        sf_seed("dbx_sf_prod")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.click(testkit.form("env"))
+        t.click(testkit.form("env"))
+        sf_open(mut t, "dbx_sf_prod")
+        assert t.shows("PRODUCTION connection") && t.shows("Manual commit") && t.shows("TX: idle")
+        assert app.window_title(t.s.app.windows[0]).starts_with("PRODUCTION: ")
+        t.edit_cell(0, 1, "held back")
+        t.cmd('s')
+        t.cmd('s')
+        assert t.shows("Applied 1 changes (in the open transaction)") && t.shows("IN TRANSACTION")
+        assert sf_value("dbx_sf_prod", "select name from shop.item where id = 1") == "item-1"
+        t.click(testkit.status("commit"))
+        assert sf_value("dbx_sf_prod", "select name from shop.item where id = 1") == "held back"
+        // A statement typed by the user runs inside a transaction too.
+        t.cmd('t')
+        t.type_text("update shop.item set price = 0 where id = 2")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("writes to a PRODUCTION database")
+        t.click(testkit.in_body("dialog").child("actions").child("confirm"))
+        assert t.shows("IN TRANSACTION")
+        assert sf_value("dbx_sf_prod", "select price from shop.item where id = 2") == "2"
+        t.click(testkit.status("rollback"))
+        assert t.shows("TX: idle")
+        assert sf_value("dbx_sf_prod", "select price from shop.item where id = 2") == "2"
+        sf_drop("dbx_sf_prod")
+    }
+}
+
+test "[EDIT-07] the open transaction shows its age" {
+    provide { pq.Libpq, std.sys.Host } {
+        sf_seed("dbx_sf_age")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        sf_open(mut t, "dbx_sf_age")
+        t.click(testkit.status("manual"))
+        t.click(testkit.status("begin"))
+        assert t.shows("IN TRANSACTION 0s")
+        t.wait(42000)
+        assert t.shows("IN TRANSACTION 42s")
+        t.wait(150000)
+        assert t.shows("IN TRANSACTION 3m 12s")
+        t.click(testkit.status("rollback"))
+        t.wait(1000)
+        assert !t.shows("IN TRANSACTION") && t.shows("TX: idle")
+        sf_drop("dbx_sf_age")
+    }
+}
+
+test "[EDIT-04] a conflict names the row that changed" {
+    provide { pq.Libpq, std.sys.Host } {
+        sf_seed("dbx_sf_conflict")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        sf_open(mut t, "dbx_sf_conflict")
+        t.edit_cell(2, 1, "mine")
+        testkit.exec("dbx_sf_conflict", "update shop.item set name = 'theirs' where id = 3")
+        t.cmd('s')
+        t.cmd('s')
+        assert t.shows("Row id=3 was changed or deleted by someone else")
+        assert t.s.app.windows[0].tabs[0].table.data.row_marks.lookup(2) == .Some(.Conflict)
+        sf_drop("dbx_sf_conflict")
+    }
+}
+
+test "[EDIT-06] staged changes survive paging, sorting and filtering, then apply" {
+    provide { pq.Libpq, std.sys.Host } {
+        sf_seed("dbx_sf_staged")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        sf_open(mut t, "dbx_sf_staged")
+        t.edit_cell(0, 1, "first")
+        t.click(testkit.action("next"))
+        assert !t.shows("first") && t.shows("Apply 1… (cmd-S)")
+        t.edit_cell(0, 1, "second page")
+        t.click(testkit.action("prev"))
+        assert t.shows("first")
+        let (x, y) = t.cell(0, 0)
+        t.click_at(x, y - grid.ROW_H)
+        t.click_at(x, y - grid.ROW_H)
+        t.cmd('e')
+        t.type_text("id < 400")
+        t.key(.Enter)
+        assert t.shows("Apply 2… (cmd-S)")
+        t.run_command("clear filters")
+        t.run_command("clear sort")
+        assert t.shows("first")
+        t.cmd('s')
+        t.cmd('s')
+        assert sf_value("dbx_sf_staged", "select string_agg(name, ',' order by id) from shop.item where id in (1, 301)") == "first,second page"
+        sf_drop("dbx_sf_staged")
+    }
+}
+
+test "[EDIT-08] closing a window or quitting with unsaved work asks first" {
+    provide { pq.Libpq, std.sys.Host } {
+        sf_seed("dbx_sf_close")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        sf_open(mut t, "dbx_sf_close")
+        t.edit_cell(0, 1, "unsaved")
+        t.close_window()
+        assert t.shows("Close this window and lose this work?") && t.shows("shop.item: 1 staged changes")
+        t.click(testkit.in_body("dialog").child("actions").child("close"))
+        assert t.s.app.windows.len() == 1 && t.shows("unsaved")
+        t.run_command("begin transaction")
+        t.run_command("quit")
+        assert t.shows("Quit and lose this work?") && t.shows("A transaction is open")
+        t.key(.Escape)
+        assert t.s.app.windows[0].conn is .Connected && !t.shows("lose this work")
+        t.run_command("quit")
+        t.click(testkit.in_body("dialog").child("actions").child("discard"))
+        assert t.s.app.windows[0].conn is .Disconnected
+        sf_drop("dbx_sf_close")
+    }
+}
+
+test "[SQL-06] a running query can be cancelled" {
+    provide { pq.Libpq, std.sys.Host } {
+        sf_seed("dbx_sf_cancel")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_sf_cancel")
+        t.cmd('t')
+        t.type_text("select pg_sleep(30)")
+        t.hold = true
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("Running…") && t.shows("Cancel (cmd-.)")
+        t.hold = false
+        let started = std.perf.now_ns()
+        t.cmd('.')
+        assert t.shows("ERROR [57014]") && !t.shows("Cancel (cmd-.)")
+        assert std.perf.now_ns() - started < 10000000000
+        sf_drop("dbx_sf_cancel")
+    }
+}

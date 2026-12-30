@@ -1,0 +1,34 @@
+/// Helpers for tests against the local test server (never any other server).
+namespace testkit
+
+pub const HOST: str = "127.0.0.1"
+pub const PORT: u64 = 54329
+pub const PASSWORD: str = "testpw"
+
+pub fn profile(dbname: str) -> model.Profile {
+    model.Profile { name: "test", host: testkit.HOST, port: testkit.PORT, dbname: dbname.clone(), sslmode: "disable" }
+}
+
+pub fn conninfo(dbname: str) -> str { testkit.profile(dbname).conninfo(testkit.PASSWORD) }
+
+/// Runs setup SQL and panics on the first error.
+pub fn exec(dbname: str, sql: str) needs { pq.Libpq } {
+    let c = pq.connect_blocking(testkit.conninfo(dbname))
+    defer c.close()
+    let results = c.run(sql)
+    if dbcore.first_error(results) is .Some(e) {
+        let message = "test setup failed: ${e.message}"
+        let _ = dbg(message)
+        assert false
+    }
+}
+
+/// The result of one query.
+pub fn query(dbname: str, sql: str, params: Vec<Option<str>> = []) -> dbcore.ResultSet needs { pq.Libpq } {
+    let c = pq.connect_blocking(testkit.conninfo(dbname))
+    defer c.close()
+    if !c.send_params(sql, params) { return dbcore.ResultSet { error: .Some(dbcore.PgError { message: c.last_error() }) } }
+    let results = c.drain()
+    let .Ok(first) = try results.remove(0) else { return dbcore.ResultSet {} }
+    first
+}

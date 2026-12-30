@@ -1,0 +1,679 @@
+namespace host
+
+priv const MAX_FILE: u64 = 67_108_864
+
+pub struct Host {
+    pub driver: runtime.Driver
+    /// Holds connections.json and the statement log.
+    pub config_dir: str
+    /// Holds the user's .sql files (SQL-02).
+    pub scratch_dir: str
+    /// Programs started and not yet reported (IO-05).
+    priv jobs: Vec<ToolJob> = []
+    priv last_tool: u64 = 0
+    /// Folders searched for PostgreSQL programs, after `PATH`.
+    pub tool_dirs: Vec<str> = []
+    /// What `~` stands for in a path the user typed.
+    pub home: str = ""
+    /// Tabs whose chosen file name was taken: (window, tab, asked for, used).
+    priv renames: Vec<Rename> = []
+    /// Where each tab's conflicting text is being kept: (window, tab, file, copy).
+    priv copies: Vec<Rename> = []
+    /// Searches for a program still running.
+    priv finds: Vec<Find> = []
+    priv tunnels: Vec<host.Tunnel> = []
+    /// Tabs whose last save wrote nothing.
+    priv failed: Vec<Failed> = []
+    /// The words that start ssh; tests put a stand-in here.
+    pub ssh: Vec<str> = []
+}
+
+priv struct Rename {
+    win: u64
+    tab: u64
+    from: str
+    to: str
+}
+
+priv struct Failed {
+    win: u64
+    tab: u64
+}
+
+priv fn saved(mut h: host.Host, win: u64, tab: u64, mut out: Vec<app.Msg>) {
+    let i: u64 = 0
+    while i < h.failed.len() {
+        if h.failed[i].win == win && h.failed[i].tab == tab {
+            let _ = try h.failed.remove(i)
+            out.push(app.Msg { win, act: .ScratchSaved { tab } })
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv struct Find {
+    win: u64
+    name: str
+    prefix: str
+}
+
+priv struct ToolJob {
+    win: u64
+    /// Files `.out` and `.status` next to this path.
+    prefix: str
+    run: u64
+}
+
+pub fn open(config_dir: str, scratch_dir: str) -> host.Host needs { std.sys.Fs, std.sys.Env } {
+    make_dirs(config_dir)
+    make_dirs(scratch_dir)
+    let tool_dirs: Vec<str> = ["/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin", "/opt/homebrew/bin", "/usr/local/bin", "/Applications/Postgres.app/Contents/Versions/latest/bin"]
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    host.Host { driver: runtime.new_driver("$config_dir/log.jsonl"), config_dir: config_dir.clone(), scratch_dir: scratch_dir.clone(), tool_dirs: move tool_dirs, home: move home }
+}
+
+priv fn make_dirs(path: str) needs { std.sys.Fs } {
+    for i in 1..path.len() {
+        if path.byte(i) == '/' {
+            let parent = path[0..i].clone()
+            let _ = try std.sys.Fs.create_dir(parent)
+        }
+    }
+    let _ = try std.sys.Fs.create_dir(path)
+}
+
+priv fn read(path: str) -> Option<str> needs { std.sys.Fs } {
+    let data: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
+    match data {
+        .Some(b) => match try std.text.from_utf8(b.view_of().to_vec()) { .Ok(s) => .Some(s), .Err(_) => .None }
+        .None => .None
+    }
+}
+
+priv fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let r = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())
+    r is .Ok(_)
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    found.is_some()
+}
+
+/// `path`, or `path-2`, `path-3`, ... : the first that nothing has.
+priv fn unused_path(path: str) -> str needs { std.sys.Fs } {
+    let candidate = path.clone()
+    let n: u64 = 2
+    while exists(candidate) {
+        candidate = "$path-$n"
+        n += 1
+    }
+    candidate
+}
+
+/// Saved connections. A damaged or unreadable file is set aside, never overwritten.
+pub fn Host.load_profiles(h: host.Host) -> Vec<model.Profile> needs { std.sys.Fs } {
+    let path = "${h.config_dir}/connections.json"
+    if !exists(path) { return [] }
+    if read(path) is .Some(text) {
+        if model.decode_profiles(text) is .Some(p) { return p.clone() }
+    }
+    set_aside(path)
+    []
+}
+
+/// Arrangements per connection. A damaged or unreadable file is set aside, never overwritten.
+pub fn Host.load_prefs(h: host.Host) -> model.Prefs needs { std.sys.Fs } {
+    let path = "${h.config_dir}/prefs.json"
+    if !exists(path) { return model.Prefs {} }
+    if read(path) is .Some(text) {
+        if model.decode_prefs(text) is .Some(p) { return p }
+    }
+    set_aside(path)
+    model.Prefs {}
+}
+
+priv fn set_aside(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.rename(path, unused_path("$path.damaged"))
+}
+
+priv fn expand(h: host.Host, path: str) -> str {
+    if path.starts_with("~/") && !h.home.is_empty() {
+        let rest = path[1..path.len()].clone()
+        return "${h.home}$rest"
+    }
+    path.clone()
+}
+
+priv fn safe_name(name: str) -> bool { !name.is_empty() && !name.contains("/") && !name.starts_with(".") }
+
+/// Folders deeper than this, and entries past the limit, are not listed.
+priv const MAX_DEPTH: u64 = 4
+priv const MAX_LISTED: u64 = 2000
+
+/// The `.sql` files and folders under the scratch folder. Links are not followed.
+priv fn walk(dir: str, prefix: str, depth: u64, mut files: Vec<str>, mut folders: Vec<str>) needs { std.sys.Fs } {
+    let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let .Some(list) = entries else { return }
+    for e in list {
+        if !safe_name(e.name) || files.len() + folders.len() >= MAX_LISTED { continue }
+        let name = "$prefix${e.name}"
+        if e.kind is .Dir {
+            folders.push(name.clone())
+            if depth < MAX_DEPTH { walk("$dir/${e.name}", "$name/", depth + 1, mut files, mut folders) }
+        } else if e.name.ends_with(".sql") {
+            files.push(move name)
+        }
+    }
+}
+
+priv fn list_scratch(h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let folders: Vec<str> = []
+    walk(h.scratch_dir, "", 1, mut files, mut folders)
+    files.sort()
+    folders.sort()
+    out.push(app.Msg { win: 0, act: .ScratchFolders { folders: move folders } })
+    out.push(app.Msg { win: 0, act: .ScratchListed { files: move files } })
+}
+
+/// Where a tab's file lives: a relative path is a scratch file, an absolute or
+/// `~/` one a `.sql` file elsewhere. `.None` for names that must not be touched.
+priv fn path_of(h: host.Host, file: str) -> Option<str> {
+    if app.is_path(file) {
+        if !file.ends_with(".sql") { return .None }
+        return .Some(expand(h, file))
+    }
+    if !app.safe_parts(file) { return .None }
+    .Some("${h.scratch_dir}/$file")
+}
+
+/// The file's content differs from `text` as an editor would hold it.
+priv fn differs(disk: str, text: str) -> bool {
+    disk != text && editor.State.new(disk).text() != text
+}
+
+/// The first scratch name like `query-N.sql` that no file has.
+priv fn free_name(h: host.Host, folder: str) -> str needs { std.sys.Fs } {
+    let n: u64 = 1
+    while exists("${h.scratch_dir}/${folder}query-$n.sql") { n += 1 }
+    "${folder}query-$n.sql"
+}
+
+priv fn find_entry(list: Vec<Rename>, win: u64, tab: u64, from: str) -> Option<str> {
+    for r in list { if r.win == win && r.tab == tab && r.from == from { return .Some(r.to.clone()) } }
+    .None
+}
+
+/// Drops this tab's entries for `file`, or all those for other files.
+priv fn forget(mut list: Vec<Rename>, win: u64, tab: u64, file: str, matching: bool) {
+    let i: u64 = 0
+    while i < list.len() {
+        let ours = list[i].win == win && list[i].tab == tab
+        if ours && (if matching { list[i].from == file } else { list[i].to == file }) { let _ = try list.remove(i) } else { i += 1 }
+    }
+}
+
+/// Writes a tab's text. `base` is what the tab held before this change: a file
+/// holding anything else was changed by someone else and is left alone (SQL-03),
+/// as is one that cannot be read, or that already has a new tab's name.
+priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str, text: str, fresh: bool, mut out: Vec<app.Msg>) needs { std.sys.Fs, std.sys.Env } {
+    // Saves queued before the app heard of a new name still carry the old one.
+    let name = find_entry(h.renames, win, tab, file) ?? file.clone()
+    // Once the app uses the new name, the old one may mean another file again.
+    forget(mut h.renames, win, tab, file, false)
+    if fresh && exists("${h.scratch_dir}/$name") {
+        name = free_name(h, app.folder_of(name))
+        h.renames.push(Rename { win, tab, from: file.clone(), to: name.clone() })
+        out.push(app.Msg { win, act: .ScratchNamed { tab, file: name.clone() } })
+    }
+    let .Some(path) = path_of(h, name) else { return }
+    if exists(path) {
+        let changed = match read(path) {
+            .Some(disk) => differs(disk, base) && differs(disk, text)
+            .None => true
+        }
+        if changed {
+            // Keep both: the file stays as the other program left it, ours goes beside it.
+            let copy = find_entry(h.copies, win, tab, path) ?? ""
+            if copy.is_empty() {
+                copy = unused_path("$path.conflict")
+                h.copies.push(Rename { win, tab, from: path.clone(), to: copy.clone() })
+            }
+            let done = write(copy, text)
+            let shown = std.text.split(copy, "/")
+            let last = shown[shown.len() - 1].clone()
+            let reason = if done { "$name changed on disk or cannot be read; your text is being saved to $last" } else { "Could not save $name or a copy of it" }
+            if done { saved(mut h, win, tab, mut out) } else { h.failed.push(Failed { win, tab }) }
+            out.push(app.Msg { win, act: .ScratchConflict { tab, reason: move reason, lost: !done } })
+            return
+        }
+    }
+    // The conflict, if there was one, is over: the next one gets a copy of its own.
+    forget(mut h.copies, win, tab, path, true)
+    // A scratch file's folder may have been removed meanwhile.
+    let folder = app.folder_of(name)
+    if !app.is_path(name) && !folder.is_empty() { make_dirs("${h.scratch_dir}/${folder[0..folder.len() - 1]}") }
+    if write(path, text) {
+        saved(mut h, win, tab, mut out)
+    } else {
+        h.failed.push(Failed { win, tab })
+        out.push(app.Msg { win, act: .ScratchConflict { tab, reason: "Could not save $name", lost: true } })
+    }
+}
+
+priv fn check_scratch(h: host.Host, win: u64, tab: u64, file: str, text: str, mut out: Vec<app.Msg>) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = path_of(h, file) else { return }
+    if read(path) is .Some(disk) && differs(disk, text) {
+        out.push(app.Msg { win, act: .ScratchReloaded { tab, text: disk.clone() } })
+    }
+}
+
+priv fn rename_scratch(h: host.Host, win: u64, from: str, to: str, mut out: Vec<app.Msg>) needs { std.sys.Fs, std.sys.Env } {
+    if !app.safe_parts(from) || !app.safe_parts(to) { return }
+    let target = "${h.scratch_dir}/$to"
+    let done = false
+    let folder = app.folder_of(to)
+    if !folder.is_empty() { make_dirs("${h.scratch_dir}/${folder[0..folder.len() - 1]}") }
+    if !exists(target) {
+        let r = try std.sys.Fs.rename("${h.scratch_dir}/$from", target)
+        done = r is .Ok(_)
+    }
+    if done { out.push(app.Msg { win, act: .ScratchRenamed { from: from.clone(), to: to.clone() } }) }
+    else { out.push(app.Msg { win, act: .Status { text: "Could not rename $from to $to" } }) }
+}
+
+priv fn delete_scratch(h: host.Host, win: u64, file: str, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+    if !app.safe_parts(file) { return }
+    let r = try std.sys.Fs.remove("${h.scratch_dir}/$file")
+    if r is .Ok(_) { out.push(app.Msg { win, act: .ScratchDeleted { file: file.clone() } }) }
+    else { out.push(app.Msg { win, act: .Status { text: "Could not delete $file" } }) }
+}
+
+priv fn make_folder(h: host.Host, win: u64, name: str, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+    if !app.safe_parts(name) { return }
+    let path = "${h.scratch_dir}/$name"
+    make_dirs(path)
+    if !exists(path) { out.push(app.Msg { win, act: .Status { text: "Could not create the folder $name" } }) }
+    list_scratch(h, mut out)
+}
+
+priv fn rename_folder(h: host.Host, win: u64, from: str, to: str, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+    if !app.safe_parts(from) || !app.safe_parts(to) || to.starts_with("$from/") { return }
+    let target = "${h.scratch_dir}/$to"
+    let done = false
+    if !exists(target) {
+        let parent = app.folder_of(to)
+        if !parent.is_empty() { make_dirs("${h.scratch_dir}/${parent[0..parent.len() - 1]}") }
+        let r = try std.sys.Fs.rename("${h.scratch_dir}/$from", target)
+        done = r is .Ok(_)
+    }
+    if done { out.push(app.Msg { win, act: .FolderRenamed { from: from.clone(), to: to.clone() } }) }
+    else { out.push(app.Msg { win, act: .Status { text: "Could not rename the folder $from to $to" } }) }
+}
+
+priv fn delete_folder(h: host.Host, win: u64, name: str, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+    if !app.safe_parts(name) { return }
+    // `remove` refuses a folder that holds anything.
+    let r = try std.sys.Fs.remove("${h.scratch_dir}/$name")
+    if r is .Err(_) {
+        out.push(app.Msg { win, act: .Status { text: "Only an empty folder can be deleted: $name" } })
+        list_scratch(h, mut out)
+    } else {
+        out.push(app.Msg { win, act: .FolderDeleted { name: name.clone() } })
+    }
+}
+
+priv const HISTORY_MOST: u64 = 2000
+
+/// The statements the user ran, newest first and each once, from the log files.
+priv fn query_log(h: host.Host) -> Vec<dbcore.LogEntry> needs { std.sys.Fs } {
+    let lines: Vec<str> = []
+    for path in ["${h.config_dir}/log.jsonl.1", "${h.config_dir}/log.jsonl"] {
+        if read(path) is .Some(text) {
+            for line in text.lines() { lines.push(line.clone()) }
+        }
+    }
+    let out: Vec<dbcore.LogEntry> = []
+    let seen: Set<str> = Set.new()
+    let k = lines.len()
+    while k > 0 && out.len() < HISTORY_MOST {
+        k -= 1
+        let parsed: Option<dbcore.LogEntry> = try std.json.decode<dbcore.LogEntry>(lines[k])
+        let .Some(e) = parsed else { continue }
+        if e.origin != "user" { continue }
+        let word = std.text.ascii_lower_str(e.sql.trim().clone())
+        if word == "begin" || word == "commit" || word == "rollback" || !seen.insert(e.sql.clone()) { continue }
+        out.push(dbcore.LogEntry { at_ms: e.at_ms, connection: e.connection.clone(), origin: e.origin.clone(), sql: e.sql.clone(), ms: e.ms, rows: e.rows, sqlstate: e.sqlstate.clone(), error: e.error.clone(), redacted: e.redacted })
+    }
+    out
+}
+
+/// The last saved windows and tabs; empty when there are none to read.
+pub fn Host.load_session(h: host.Host) -> str needs { std.sys.Fs } {
+    read("${h.config_dir}/session.json") ?? ""
+}
+
+priv fn catalog_path(h: host.Host, account: str) -> str {
+    let safe = std.bytes.Bytes.new()
+    let text = std.bytes.of_str(account)
+    for i in 0..text.len() {
+        let c = text[i]
+        let keep = (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 46u8 || c == 45u8
+        safe.push_byte(if keep { c } else { 95u8 })
+    }
+    let name = safe.to_str() ?? "database"
+    "${h.config_dir}/catalog-$name.json"
+}
+
+/// Runs one effect. Messages for the app go to `out`; effects only the platform can do go to `platform`.
+pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.Msg>, mut platform: Vec<app.Effect>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    match move effect {
+        .Db { command } => {
+            // `~` in an export path is the shell's doing, and no shell reads it.
+            let command = expand_export(h, move command)
+            let events: Vec<dbcore.Event> = []
+            h.driver.execute(move command, mut events)
+            deliver(move events, mut out)
+        }
+        .SaveProfiles { json } => {
+            if !write("${h.config_dir}/connections.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save connections" } }) }
+        }
+        .SaveScratch { win, tab, file, base, text, fresh } => save_scratch(mut h, win, tab, file, base, text, fresh, mut out)
+        .CheckScratch { win, tab, file, text } => check_scratch(h, win, tab, file, text, mut out)
+        .RenameScratch { win, from, to } => rename_scratch(h, win, from, to, mut out)
+        .DeleteScratch { win, file } => delete_scratch(h, win, file, mut out)
+        .ListScratch => list_scratch(h, mut out)
+        .OpenTunnel { win, tunnel, ssh, host: target, port } => {
+            let problem = open_tunnel(mut h, win, tunnel, ssh, target, port)
+            if !problem.is_empty() { out.push(app.Msg { win, act: .TunnelFailed { tunnel, message: move problem } }) }
+        }
+        .CloseTunnel { tunnel } => close_tunnel(mut h, tunnel)
+        .LoadCatalog { win, account } => {
+            // A missing or damaged cache only means there is nothing to show yet.
+            if read(catalog_path(h, account)) is .Some(text) {
+                let parsed: Option<model.CatalogCache> = try std.json.decode<model.CatalogCache>(text)
+                if parsed is .Some(cache) && cache.account == account { out.push(app.Msg { win, act: .CatalogLoaded { cache: cache.with_schemas(account, [model.Schema { oid: c.oid.clone(), name: c.name.clone(), system: c.system } for c in cache.schemas]) } }) }
+            }
+        }
+        .SaveCatalog { account, json } => { let _ = write(catalog_path(h, account), json) }
+        .SaveSession { json } => {
+            if !write("${h.config_dir}/session.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save the open windows" } }) }
+        }
+        .RestoreScratch { win, tab, file } => {
+            let text: Option<str> = match path_of(h, file) { .Some(path) => read(path), .None => .None }
+            out.push(app.Msg { win, act: .ScratchRestored { tab, text: move text } })
+        }
+        .LoadQueryLog { win } => out.push(app.Msg { win, act: .QueryLogLoaded { entries: query_log(h) } })
+        .MakeFolder { win, name } => make_folder(h, win, name, mut out)
+        .RenameFolder { win, from, to } => rename_folder(h, win, from, to, mut out)
+        .DeleteFolder { win, name } => delete_folder(h, win, name, mut out)
+        .OpenScratch { win, file } => {
+            let .Some(path) = path_of(h, file) else {
+                out.push(app.Msg { win, act: .Status { text: "Could not open $file: only .sql files" } })
+                return
+            }
+            if read(path) is .Some(text) {
+                out.push(app.Msg { win, act: .ScratchLoaded { file: file.clone(), text: text.clone() } })
+            } else {
+                out.push(app.Msg { win, act: .Status { text: "Could not read $file" } })
+            }
+        }
+        .SavePrefs { json } => {
+            if !write("${h.config_dir}/prefs.json", json) { out.push(app.Msg { win: 0, act: .Status { text: "Could not save preferences" } }) }
+        }
+        .FindTool { win, name } => {
+            if !find_tool(mut h, win, name) { out.push(app.Msg { win, act: .ToolFound { name: name.clone(), path: "", version: "" } }) }
+        }
+        .RunTool { win, run, program, args, password, env, creates, replace } => {
+            if !creates.is_empty() && !replace && exists(expand(h, creates)) {
+                out.push(app.Msg { win, act: .DumpExists { run } })
+                return
+            }
+            if !start_tool(mut h, win, run, program, expand_args(h, args), password, env) {
+                out.push(app.Msg { win, act: .ToolDone { run, ok: false, output: "Could not start $program" } })
+            }
+        }
+        .ReadImport { win, tab, path } => {
+            match read(expand(h, path)) {
+                .Some(text) => out.push(app.Msg { win, act: .ImportLoaded { tab, text: text.clone() } })
+                .None => out.push(app.Msg { win, act: .ImportFailed { reason: "Could not read $path as UTF-8 text" } })
+            }
+        }
+        .WriteExport { win, tab, path, text, replace, note } => {
+            let target = expand(h, path)
+            if !replace && exists(target) {
+                out.push(app.Msg { win, act: .ExportExists { tab, path: path.clone() } })
+                return
+            }
+            let done = write(target, text)
+            out.push(app.Msg { win, act: .Status { text: if done { "Exported $note to $path" } else { "Could not write $path" } } })
+        }
+        other => platform.push(move other)
+    }
+}
+
+priv fn deliver(move events: Vec<dbcore.Event>, mut out: Vec<app.Msg>) {
+    for e in move events { out.push(app.Msg { win: 0, act: .Db { event: move e } }) }
+}
+
+/// Collects whatever the database has sent, without blocking.
+pub fn Host.tick(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+    collect_tools(mut h, mut out)
+    watch_tunnels(mut h, mut out)
+    let events: Vec<dbcore.Event> = []
+    h.driver.tick(mut events)
+    deliver(move events, mut out)
+}
+
+/// Blocks until the database is idle. For tests and tools.
+pub fn Host.settle(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+    let events: Vec<dbcore.Event> = []
+    h.driver.run_until_idle(mut events)
+    deliver(move events, mut out)
+}
+
+pub fn Host.shutdown(mut h: host.Host) needs { pq.Libpq, std.sys.Fs } {
+
+    for id in [t.id for t in h.tunnels] { close_tunnel(mut h, id) }
+    h.driver.shutdown()
+}
+
+priv fn expand_export(h: host.Host, move command: dbcore.Command) -> dbcore.Command {
+    match move command {
+        .Run { key, job, origin, statement } => {
+            let s = move statement
+            if s.export is .Some(to) {
+                let next = dbcore.ExportTo { path: expand(h, to.path), format: to.format, replace: to.replace, schema: to.schema.clone(), table: to.table.clone(), skip: [c.clone() for c in to.skip] }
+                s.export = .Some(move next)
+            }
+            .Run { key, job, origin, statement: move s }
+        }
+        other => other
+    }
+}
+
+/// `~/` is the shell's doing, and no shell reads these.
+priv fn expand_args(h: host.Host, args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in args {
+        if a.starts_with("--file=") {
+            let path = expand(h, a[7..a.len()].clone())
+            out.push("--file=$path")
+        } else {
+            out.push(expand(h, a))
+        }
+    }
+    out
+}
+
+/// Starts a shell script in the background; `$$1` onwards are `words`. Its output
+/// and exit status land in files next to `prefix`, which `tick` collects.
+priv fn start_script(prefix: str, script: str, words: Vec<str>, move env: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let _ = try std.sys.Fs.remove("$prefix.status")
+    let cmd = std.sys.command("/bin/sh")
+    let wrapped = "($script >\"$$0.out\" 2>&1; echo $$? >\"$$0.tmp\"; mv \"$$0.tmp\" \"$$0.status\") </dev/null >/dev/null 2>&1 &"
+    let all: Vec<str> = ["-c", move wrapped, prefix.clone()]
+    for w in words { all.push(w.clone()) }
+    cmd.args = move all
+    cmd.env = .Some(move env)
+    cmd.timeout_ns = 10000000000
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    ran.is_some()
+}
+
+priv fn base_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for key in ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    env
+}
+
+/// Looks for the first `name` on `PATH` or in the usual folders that answers
+/// `--version`, without waiting for it. False when there is nothing to try.
+priv fn find_tool(mut h: host.Host, win: u64, name: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dirs: Vec<str> = []
+    if std.sys.Env.var_non_empty("PATH") is .Some(path) {
+        for d in std.text.split(path, ":") { if !d.is_empty() { dirs.push(d.clone()) } }
+    }
+    for d in h.tool_dirs { dirs.push(d.clone()) }
+    let candidates: Vec<str> = []
+    for d in dirs {
+        let candidate = "$d/$name"
+        if exists(candidate) { candidates.push(move candidate) }
+    }
+    if candidates.is_empty() { return false }
+    h.last_tool += 1
+    let prefix = "${h.config_dir}/find-${h.last_tool}"
+    // Prints the path, then the version line.
+    let script = "for c in \"$$@\"; do if v=$$(\"$$c\" --version 2>/dev/null); then printf '%s\\n%s\\n' \"$$c\" \"$$v\"; break; fi; done"
+    if !start_script(prefix, script, candidates, base_env()) { return false }
+    h.finds.push(Find { win, name: name.clone(), prefix: move prefix })
+    true
+}
+
+/// Runs a program in the background. The arguments are passed as they are, never
+/// through a shell's parser, and the password only in the environment.
+priv fn start_tool(mut h: host.Host, win: u64, run: u64, program: str, args: Vec<str>, password: str, extra: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    h.last_tool += 1
+    let prefix = "${h.config_dir}/tool-${h.last_tool}"
+    let env = base_env()
+    for e in extra { env.push(e.clone()) }
+    if !password.is_empty() { env.push("PGPASSWORD=$password") }
+    let words: Vec<str> = [program.clone()]
+    for a in args { words.push(a.clone()) }
+    if !start_script(prefix, "\"$$@\"", words, move env) { return false }
+    h.jobs.push(ToolJob { win, prefix: move prefix, run })
+    true
+}
+
+/// True while a program is running: the caller must `tick` on a timer.
+pub fn Host.busy(h: host.Host) -> bool {
+    !h.jobs.is_empty() || !h.finds.is_empty() || h.tunnels.any({ t => !t.ready })
+}
+
+priv fn open_tunnel(mut h: host.Host, win: u64, id: u64, dest: str, target: str, port: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let refusal = host.tunnel_refusal(dest, target)
+    if !refusal.is_empty() { return move refusal }
+    let prefix = "${h.config_dir}/ssh-$id-${std.sys.Process.pid()}"
+    // A port picked at random; ssh refuses to start when it is taken.
+    let local = 20000 + (std.perf.now_ns() / 1000) % 40000
+    let cmd = std.sys.command("/bin/sh")
+    let wrapped = "(${host.TUNNEL_SCRIPT}) </dev/null >/dev/null 2>&1 &"
+    let words: Vec<str> = ["-c", move wrapped, prefix.clone(), "${std.sys.Process.pid()}"]
+    if h.ssh.is_empty() { words.push("ssh") }
+    for w in h.ssh { words.push(w.clone()) }
+    for a in host.tunnel_args(dest, local, target, port) { words.push(a.clone()) }
+    cmd.args = move words
+    let env = base_env()
+    if std.sys.Env.var_non_empty("SSH_AUTH_SOCK") is .Some(sock) { env.push("SSH_AUTH_SOCK=$sock") }
+    cmd.env = .Some(move env)
+    cmd.timeout_ns = 10000000000
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if ran.is_none() { return "Could not start ssh" }
+    h.tunnels.push(host.Tunnel { id, win, prefix: move prefix, port: local, since_ns: std.perf.now_ns() })
+    ""
+}
+
+priv fn close_tunnel(mut h: host.Host, id: u64) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < h.tunnels.len() {
+        if h.tunnels[i].id == id {
+            let _ = write("${h.tunnels[i].prefix}.stop", "")
+            let _ = try std.sys.Fs.remove("${h.tunnels[i].prefix}.status")
+            let _ = try h.tunnels.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn watch_tunnels(mut h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < h.tunnels.len() {
+        let id = h.tunnels[i].id
+        let win = h.tunnels[i].win
+        if h.tunnels[i].ready {
+            i += 1
+            continue
+        }
+        let prefix = h.tunnels[i].prefix.clone()
+        let said = read("$prefix.out") ?? ""
+        let gone = exists("$prefix.status")
+        let late = (std.perf.now_ns() - h.tunnels[i].since_ns) / 1000000 > host.TUNNEL_WAIT_MS
+        // Not "Entering interactive session": a jump host's own ssh says that
+        // before ours is listening.
+        if said.contains("Local forwarding listening on 127.0.0.1 port ${h.tunnels[i].port}.") && !gone {
+            h.tunnels[i].ready = true
+            out.push(app.Msg { win, act: .TunnelReady { tunnel: id, port: h.tunnels[i].port } })
+            i += 1
+        } else if gone || late {
+            let message = if gone { host.tunnel_failure(said) } else { "ssh did not connect in time" }
+            out.push(app.Msg { win, act: .TunnelFailed { tunnel: id, message: move message } })
+            let _ = try std.sys.Fs.remove("$prefix.out")
+            close_tunnel(mut h, id)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// The exit status and output of a finished script, removing its files.
+priv fn collect(prefix: str) -> Option<(bool, str)> needs { std.sys.Fs } {
+    let .Some(status) = read("$prefix.status") else { return .None }
+    let output = read("$prefix.out") ?? ""
+    let _ = try std.sys.Fs.remove("$prefix.status")
+    let _ = try std.sys.Fs.remove("$prefix.out")
+    .Some((status.trim() == "0", move output))
+}
+
+priv fn collect_tools(mut h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < h.jobs.len() {
+        let .Some(done) = collect(h.jobs[i].prefix) else {
+            i += 1
+            continue
+        }
+        out.push(app.Msg { win: h.jobs[i].win, act: .ToolDone { run: h.jobs[i].run, ok: done.0, output: done.1.clone() } })
+        let _ = try h.jobs.remove(i)
+    }
+    let k: u64 = 0
+    while k < h.finds.len() {
+        let .Some(done) = collect(h.finds[k].prefix) else {
+            k += 1
+            continue
+        }
+        let found = done.1.trim().clone()
+        let path = ""
+        let version = ""
+        let end: Option<u64> = try found.find("\n")
+        if end is .Some(at) {
+            path = found[0..at].clone()
+            version = found[at + 1..found.len()].trim().clone()
+        }
+        out.push(app.Msg { win: h.finds[k].win, act: .ToolFound { name: h.finds[k].name.clone(), path: move path, version: move version } })
+        let _ = try h.finds.remove(k)
+    }
+}

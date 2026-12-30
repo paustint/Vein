@@ -1,0 +1,247 @@
+namespace grid
+
+/// `text` on one line: newlines and tabs shown as symbols. A value longer than `max` characters
+/// keeps `max - 1` of them and an ellipsis. Costs O(`max`) however long the value is.
+pub fn display_text(text: str, max: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    // Where the last kept character starts, in `out`.
+    let last: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '\r' { continue }
+        if (b & 192) != 128 {
+            if n >= max {
+                out.truncate(last)
+                out.push_str("…")
+                break
+            }
+            last = out.len()
+            n += 1
+        }
+        if b == '\n' {
+            out.push_str("↵")
+        } else if b == '\t' {
+            out.push_str("→")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? "?"
+}
+
+/// Characters of the cell font that fit a column `w` points wide.
+priv fn fit(w: f32) -> u64 {
+    let n = ((w - CELL_PAD * 2.0) / CHAR_W).to_u64()
+    if n < 1 { 1 } else { n }
+}
+
+// Cell styles are interned once per frame: background x (value, NULL) x (plain, cursor).
+priv const BG_PLAIN: u64 = 0
+priv const BG_SELECTED: u64 = 1
+priv const BG_EDITED: u64 = 2
+priv const BG_DELETED: u64 = 3
+priv const BG_INSERTED: u64 = 4
+priv const BG_CONFLICT: u64 = 5
+priv const BGS: u64 = 6
+
+priv fn backdrop(kind: u64) -> ui.Color {
+    if kind == BG_SELECTED { return ui.Color.from_rgb(0x2b4a7a, 1.0) }
+    if kind == BG_EDITED { return ui.Color.from_rgb(0x5c4a14, 1.0) }
+    if kind == BG_DELETED { return ui.Color.from_rgb(0x5c1f24, 1.0) }
+    if kind == BG_INSERTED { return ui.Color.from_rgb(0x1d4d2b, 1.0) }
+    if kind == BG_CONFLICT { return ui.Color.from_rgb(0x8a2d78, 1.0) }
+    ui.Color.from_rgb(0x1c1d21, 1.0)
+}
+
+priv fn mark_bg(m: Option<grid.Mark>, selected: bool) -> u64 {
+    if m is .Some(k) {
+        return match k {
+            .Edited => BG_EDITED
+            .Deleted => BG_DELETED
+            .Inserted => BG_INSERTED
+            .Conflict => BG_CONFLICT
+        }
+    }
+    if selected { BG_SELECTED } else { BG_PLAIN }
+}
+
+priv fn cell_look(bg: ui.Color, ink: ui.Color, line: ui.Color) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(CELL_PAD, 4.0)
+        bg: .Some(bg)
+        color: .Some(ink)
+        border_w: 1.0
+        border: .Some(line)
+        font: ui.Font.sized(12.0, ui.FACE_MONO)
+        skip_text_measure: true
+        clip_children: true
+    }
+}
+
+/// Declares the grid as one focusable container named `grid` in the current scope. Only the rows
+/// and columns that can be seen are declared. Call it in the scope whose `Id` is `s.id`.
+pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
+    let win_w = v.width()
+    let win_h = v.height()
+    let ink = ui.Color.from_rgb(0xe6e6e6, 1.0)
+    let faint = ui.Color.from_rgb(0x808289, 1.0)
+    let line = ui.Color.from_rgb(0x34363d, 1.0)
+    let accent = ui.Color.from_rgb(0x6ea8ff, 1.0)
+    let chrome = ui.Color.from_rgb(0x26282e, 1.0)
+    let looks: Vec<ui.StyleId> = Vec.with_capacity(BGS * 4)
+    for k in 0..BGS {
+        looks.push(v.style(cell_look(backdrop(k), ink, line)))
+        looks.push(v.style(cell_look(backdrop(k), faint, line)))
+        looks.push(v.style(cell_look(backdrop(k), ink, accent)))
+        looks.push(v.style(cell_look(backdrop(k), faint, accent)))
+    }
+    let head = v.style(cell_look(chrome, ink, line))
+    let num = v.style(cell_look(chrome, faint, line))
+    let root = v.style(ui.Style { bg: .Some(backdrop(BG_PLAIN)), clip_children: true })
+
+    let vis = s.visible_columns(d)
+    let gutter = s.gutter(d)
+    let cols: Vec<u64> = []
+    let widths: Vec<f32> = []
+    let keys: Vec<str> = []
+    let used = gutter
+    let p = std.num.min(s.left, if vis.is_empty() { 0 } else { vis.len() - 1 })
+    while p < vis.len() && used < win_w {
+        let col = vis[p]
+        let w = s.width(d, col)
+        cols.push(col)
+        widths.push(w)
+        keys.push("c$col")
+        used += w
+        p += 1
+    }
+    // Enough rows for the whole window: the container clips what its own height does not show.
+    let fits = std.num.max(((win_h - HEADER_H) / ROW_H).to_u64() + 1, 1)
+    let top = std.num.min(s.top, if d.rows.is_empty() { 0 } else { d.rows.len() - 1 })
+    let end = std.num.min(top + fits, d.rows.len())
+    let selected_rows_lo = std.num.min(s.anchor.row, s.cursor.row)
+    let selected_rows_hi = std.num.max(s.anchor.row, s.cursor.row)
+    let col_lo = std.num.min(s.anchor.col, s.cursor.col)
+    let col_hi = std.num.max(s.anchor.col, s.cursor.col)
+
+    v.col("grid", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(HEADER_H) }) { mut v =>
+            v.text_box("corner", "#", .Fixed(gutter), .Fixed(HEADER_H), num)
+            for i in 0..cols.len() {
+                let col = cols[i]
+                let title = display_text(d.columns[col], fit(widths[i]))
+                for k in d.sort {
+                    if k.col == col { title.push(if k.desc { " ▼" } else { " ▲" }) }
+                }
+                v.text_box(keys[i], title, .Fixed(widths[i]), .Fixed(HEADER_H), head)
+            }
+        }
+        for r in top..end {
+            let in_rows = s.kind == .All || (r >= selected_rows_lo && r <= selected_rows_hi)
+            v.row_ix(r, ui.Box { h: .Fixed(ROW_H) }) { mut v =>
+                let row_mark = if d.row_marks.len() > 0 { d.row_marks.lookup(r) } else { Option<grid.Mark>.None }
+                let number = "${d.row_offset + r + 1}"
+                if row_mark is .Some(m) {
+                    number.push(match m {
+                        .Edited => " •"
+                        .Deleted => " −"
+                        .Inserted => " +"
+                        .Conflict => " !"
+                    })
+                }
+                let whole = in_rows && s.kind != .Cells
+                let num_style = if row_mark is .Some(_) || whole { looks[mark_bg(row_mark, whole) * 4 + 1] } else { num }
+                v.text_box("n", number, .Fixed(gutter), .Fixed(ROW_H), num_style)
+                for i in 0..cols.len() {
+                    let col = cols[i]
+                    let w = widths[i]
+                    if s.editing is .Some(e) && e.row == r && e.col == col {
+                        v.col_ix(col, ui.Box { w: .Fixed(w), h: .Fixed(ROW_H) }) { mut v =>
+                            editor(e.draft, e.original is .None && !e.dirty, w, mut v)
+                        }
+                    } else {
+                        let selected = in_rows && (s.kind != .Cells || (col >= col_lo && col <= col_hi))
+                        let at_cursor = s.kind == .Cells && r == s.cursor.row && col == s.cursor.col
+                        let is_null = true
+                        let text = "NULL"
+                        if col < d.rows[r].len() {
+                            if d.rows[r][col] is .Some(t) {
+                                is_null = false
+                                text = display_text(t, fit(w))
+                            }
+                        }
+                        let bg = mark_bg(mark_of(d, r, col), selected)
+                        let look = bg * 4 + (if is_null { 1 } else { 0 }) + (if at_cursor { 2 } else { 0 })
+                        v.text_box(keys[i], text, .Fixed(w), .Fixed(ROW_H), looks[look])
+                    }
+                }
+            }
+        }
+        if d.rows.is_empty() { v.text("empty", "No rows", num) }
+    }
+    v.on_input({ move e => react(s, d, move e) })
+}
+
+priv fn editor(draft: str, was_null: bool, w: f32, mut v: ui.View<grid.Msg>) {
+    let spec = ui.FieldSpec { w: .Fixed(std.num.max(w - 26.0, 22.0)), h: .Fixed(ROW_H) }
+    v.row("edit", ui.Box { h: .Fixed(ROW_H) }) { mut v =>
+        v.col("value", ui.Box { w: .Fixed(std.num.max(w - 26.0, 22.0)) }) { mut v =>
+            v.field("editor", if was_null { "Cell value (NULL)" } else { "Cell value" }, draft, spec, { move t => grid.Msg.Draft { text: t } })
+            v.on_key(.Enter, ui.Mods {}, grid.Msg.CommitEdit { advance: false })
+            v.on_key(.Tab, ui.Mods {}, grid.Msg.CommitEdit { advance: true })
+            v.on_key(.Escape, ui.Mods {}, grid.Msg.CancelEdit)
+            v.on_key(.Backspace, ui.Mods { cmd: true }, grid.Msg.SetNull)
+        }
+        v.button("null", "∅", grid.Msg.SetNull)
+    }
+}
+
+priv fn react(s: grid.State, d: grid.Data, move e: ui.InputEvent) -> ui.Reply<grid.Msg> {
+    let x = e.x
+    let y = e.y
+    let w = e.rect.w
+    let h = e.rect.h
+    match e.kind {
+        .Down { button, clicks } => {
+            if button == .Middle { return .Pass }
+            // A press inside the open editor belongs to the field.
+            if s.editing is .Some(edit) {
+                if s.hit(d, x, y) == (grid.Hit.Cell { row: edit.row, col: edit.col }) { return .Pass }
+            }
+            .Send(.Pointer { phase: .Down, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks, right: button == .Right, shift: e.mods.shift })
+        }
+        .Move => {
+            if s.grab == .Idle { return .Pass }
+            .Send(.Pointer { phase: .Move, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks: 0, right: false, shift: e.mods.shift })
+        }
+        .Up { .. } => {
+            if s.grab == .Idle { return .Pass }
+            .Send(.Pointer { phase: .Up, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks: 0, right: false, shift: e.mods.shift })
+        }
+        .Cancel => {
+            if s.grab == .Idle { return .Pass }
+            .Send(.Pointer { phase: .Cancel, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks: 0, right: false, shift: false })
+        }
+        .Wheel { dx, dy, .. } => {
+            // Shift turns a vertical mouse wheel sideways.
+            if e.mods.shift && dx == 0.0 { return .Send(.Wheel { dx: dy, dy: 0.0, w, h }) }
+            .Send(.Wheel { dx, dy, w, h })
+        }
+        .Key { key, .. } => {
+            if s.editing is .Some(_) { return .Pass }
+            let cmd = e.mods.cmd || e.mods.ctrl
+            let wanted = match key {
+                // cmd-Enter belongs to the application (run).
+                .Enter => !cmd
+                .Up | .Down | .Left | .Right | .PageUp | .PageDown | .Home | .End | .Tab | .Delete | .Backspace => true
+                .Escape => s.kind != .Cells || s.anchor != s.cursor
+                .Char { ch } => cmd && (ch == 'a' || ch == 'A' || ch == 'c' || ch == 'C')
+                _ => false
+            }
+            if !wanted { return .Pass }
+            .Send(.Key { key, shift: e.mods.shift, cmd, w, h })
+        }
+        _ => .Pass
+    }
+}

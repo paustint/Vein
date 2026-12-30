@@ -1,0 +1,294 @@
+/// Finding and narrowing: schema list, palette, columns, filters, sort, history.
+namespace testkit
+
+priv fn br_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.item(id serial primary key, name text not null, price int, note text);
+        insert into shop.item(name, price, note) select 'item-' || g, g % 5, case when g % 3 = 0 then 'third' end from generate_series(1, 400) g;
+        create schema billing;
+        create table billing.invoice(id int primary key);
+        do $$$$ begin for i in 1..30 loop execute format('create schema tenant_%s', lpad(i::text, 3, '0')); end loop; end $$$$;
+        create table tenant_007.ledger(id int primary key);
+        """)
+}
+
+priv fn br_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn br_open(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table("item")
+}
+
+priv fn br_listed(t: testkit.Harness) -> Vec<str> {
+    let w = t.s.app.windows[t.window()]
+    [w.sidebar.schemas[r.at].name.clone() for r in app.listed_schemas(t.s.app, t.window())]
+}
+
+priv fn br_tab(t: testkit.Harness) -> u64 { t.s.app.windows[t.window()].active }
+
+priv fn br_rows(t: testkit.Harness) -> u64 { t.s.app.windows[t.window()].tabs[br_tab(t)].table.base.len() }
+
+test "[CAT-05] filter the schema list, pin and hide schemas, and keep that per connection" {
+    provide { pq.Libpq, std.sys.Host } {
+        br_seed("dbx_br_schema")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        t.connect("dbx_br_schema")
+        t.cmd('l')
+        t.type_text("tenant_00")
+        assert br_listed(t).len() == 9 && !t.shows("> billing") && t.shows("> tenant_009")
+        // Keyboard: down twice, pin, then expand.
+        t.key(.Down)
+        t.key(.Down)
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.key(.Escape)
+        assert br_listed(t)[0] == "tenant_003"
+        t.click(t.schema_row("billing", "pin"))
+        assert br_listed(t)[0] == "billing" && br_listed(t)[1] == "tenant_003"
+        t.click(t.schema_row("public", "hide"))
+        assert !br_listed(t).contains("public") && t.shows("Hidden (1)")
+        // Narrow, then hide everything that matched at once.
+        t.fill(testkit.filter_field(), "tenant_*9")
+        assert br_listed(t).len() == 3
+        t.click(testkit.root().child("cols").child("side").child("options").child("hide_all"))
+        assert !br_listed(t).contains("tenant_019") && br_listed(t).contains("tenant_018")
+        t.close()
+
+        // A new run of the program remembers it, for this connection only.
+        let u = testkit.start(root)
+        defer u.close()
+        u.connect("dbx_br_schema")
+        assert br_listed(u)[0] == "billing" && br_listed(u)[1] == "tenant_003" && !br_listed(u).contains("public") && !br_listed(u).contains("tenant_029")
+        u.click(testkit.root().child("cols").child("side").child("options").child("hidden"))
+        assert br_listed(u).contains("public") && u.shows("public (hidden)")
+        u.click(testkit.status("disconnect"))
+        u.connect("postgres")
+        assert br_listed(u).contains("public")
+        br_drop("dbx_br_schema")
+    }
+}
+
+test "[WIN-03] cmd-P finds tables on the server, schemas, scratch files and commands by keyboard" {
+    provide { pq.Libpq, std.sys.Host } {
+        br_seed("dbx_br_palette")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch")?
+        std.sys.write_text("$root/scratch/monthly-report.sql", "select 42 as answer")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_br_palette")
+        assert t.s.app.windows[0].sidebar.open.is_empty()
+        t.cmd('p')
+        t.type_text("ledg")
+        assert t.shows("tenant_007.ledger")
+        t.key(.Enter)
+        assert t.s.app.windows[0].palette.is_none()
+        assert t.s.app.windows[0].tabs[0].title == "tenant_007.ledger"
+        t.run_command("monthly")
+        assert t.shows("select 42 as answer")
+        t.run_command("billin")
+        assert t.shows("v billing") && t.shows("invoice")
+        t.cmd('p')
+        t.type_text("statement log")
+        t.key(.Down)
+        t.key(.Up)
+        t.key(.Escape)
+        assert t.s.app.windows[0].palette.is_none() && !t.s.app.windows[0].show_log
+        t.run_command("show or hide the statement log")
+        assert t.s.app.windows[0].show_log
+        br_drop("dbx_br_palette")
+    }
+}
+
+test "[WIN-04] a session without the mouse: tabs, transactions, copy special, record sidebar" {
+    provide { pq.Libpq, std.sys.Host } {
+        br_seed("dbx_br_keys")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_br_keys")
+        t.cmd('p')
+        t.type_text("item")
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[0].title == "shop.item"
+        t.run_command("focus results grid")
+        t.key(.Down)
+        t.key(.Right)
+        t.chord('c')
+        assert t.shows("Copy selection as")
+        t.key(.Char { ch: '7' })
+        assert t.clipboard.contains("\"name\" = 'item-2'")
+        t.cmd('t')
+        assert t.s.app.windows[0].tabs.len() == 2
+        t.chord('[')
+        assert t.s.app.windows[0].active == 0
+        t.chord(']')
+        assert t.s.app.windows[0].active == 1
+        t.run_command("begin transaction")
+        assert t.shows("IN TRANSACTION")
+        t.run_command("rollback")
+        assert t.shows("TX: idle")
+        t.cmd('w')
+        t.run_command("record sidebar")
+        assert t.shows("Row 2 (cmd-I closes)")
+        t.run_command("disconnect")
+        assert t.s.app.windows[0].conn is .Disconnected
+        br_drop("dbx_br_keys")
+    }
+}
+
+test "[DATA-06] find a column, hide and show it" {
+    provide { pq.Libpq, std.sys.Host } {
+        br_seed("dbx_br_cols")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        br_open(mut t, "dbx_br_cols")
+        t.cmd('f')
+        t.type_text("pri")
+        t.key(.Backspace, ui.Mods { cmd: true })
+        let tab = t.s.app.windows[0].tabs[0]
+        assert tab.column_hidden(2) && t.shows("[ ] price")
+        t.key(.Escape)
+        assert t.shows("1 columns hidden")
+        t.click(testkit.action("columns"))
+        t.click(testkit.in_body("dialog").child("col2"))
+        assert !t.s.app.windows[0].tabs[0].column_hidden(2)
+        t.click(testkit.in_body("dialog").child("col3"))
+        t.fill(app.columns_field_id(), "note")
+        t.key(.Enter)
+        let after = t.s.app.windows[0].tabs[0]
+        assert after.grid.cursor.col == 3 && !after.column_hidden(3)
+        br_drop("dbx_br_cols")
+    }
+}
+
+test "[DATA-04] filter by a cell's value, exclude it, filter by several, and by NULL" {
+    provide { pq.Libpq, std.sys.Host } {
+        br_seed("dbx_br_filter")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        br_open(mut t, "dbx_br_filter")
+        let (x, y) = t.cell(1, 2)
+        t.click_at(x, y)
+        t.cmd('k')
+        assert t.shows("price = 2") && br_rows(t) == 80
+        t.run_command("clear filters")
+        assert br_rows(t) == 300
+        t.click_at(x, y)
+        t.chord('k')
+        assert t.shows("price != 2")
+        t.run_command("clear filters")
+        let (sx, sy) = t.cell(5, 2)
+        t.click_at(sx, sy)
+        t.key(.Down, ui.Mods { shift: true })
+        t.cmd('k')
+        assert t.shows("price in 1,2") && br_rows(t) == 160
+        t.run_command("clear filters")
+        let (nx, ny) = t.cell(0, 3)
+        t.click_at(nx, ny)
+        t.cmd('k')
+        assert t.shows("note is null") && br_rows(t) == 267
+        br_drop("dbx_br_filter")
+    }
+}
+
+test "[DATA-05] WHERE runs, is remembered per table, and comes back with the arrows" {
+    provide { pq.Libpq, std.sys.Host } {
+        br_seed("dbx_br_where")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        br_open(mut t, "dbx_br_where")
+        t.cmd('e')
+        t.type_text("id <= 3")
+        t.key(.Enter)
+        assert br_rows(t) == 3
+        t.fill(app.where_field_id(), "id <= 5")
+        t.key(.Enter)
+        assert br_rows(t) == 5
+        t.key(.Up)
+        assert t.s.app.windows[0].tabs[0].table.where_draft == "id <= 5"
+        t.key(.Up)
+        assert t.s.app.windows[0].tabs[0].table.where_draft == "id <= 3"
+        t.key(.Enter)
+        assert br_rows(t) == 3
+        t.click(testkit.in_body("filter").child("history"))
+        assert t.shows("Earlier WHERE clauses for shop.item")
+        t.key(.Down)
+        t.key(.Enter)
+        assert br_rows(t) == 5
+        assert std.sys.Fs.read_text("$root/config/prefs.json")?.contains("id <= 3")
+        br_drop("dbx_br_where")
+    }
+}
+
+test "[DATA-03] sort by a column, then add a second with shift-click" {
+    provide { pq.Libpq, std.sys.Host } {
+        br_seed("dbx_br_sort")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        br_open(mut t, "dbx_br_sort")
+        let (x, y) = t.cell(0, 2)
+        let header = y - grid.ROW_H
+        t.click_at(x, header)
+        t.click_at(x, header)
+        let (ix, _) = t.cell(0, 0)
+        t.send(.Key { key: .Char { ch: 'x' }, mods: ui.Mods { shift: true } })
+        t.click_at(ix, y)
+        t.run_command("add this column to the sort")
+        let q = t.s.app.windows[0].tabs[0].table.query
+        assert q.sort.len() == 2 && q.sort[0].column == "price" && q.sort[0].descending && q.sort[1].column == "id"
+        assert t.s.app.windows[0].tabs[0].table.base[0][0] == .Some("4")
+        t.run_command("add this column to the sort")
+        assert t.s.app.windows[0].tabs[0].table.base[0][0] == .Some("399")
+        t.run_command("clear sort")
+        assert t.s.app.windows[0].tabs[0].table.query.sort.is_empty()
+        br_drop("dbx_br_sort")
+    }
+}
+
+priv fn br_tab_to(mut t: testkit.Harness, id: ui.Id) -> bool needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for _ in 0..200 {
+        if ui.Scene.focused(t.w) == id { return true }
+        t.key(.Tab)
+    }
+    false
+}
+
+test "[WIN-04] saved connections and dialog buttons are reached with Tab and Enter" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("name"), "local")
+        t.click(testkit.form("actions").child("save"))
+        let row = testkit.root().child("connect").child("saved").index(0)
+        assert br_tab_to(mut t, row.child("duplicate"))
+        t.key(.Enter)
+        assert t.s.app.profiles.len() == 2
+        assert br_tab_to(mut t, row.child("forget"))
+        t.key(.Enter)
+        assert t.shows("Delete the saved connection")
+        assert br_tab_to(mut t, testkit.in_body("dialog").child("actions").child("confirm")) || br_tab_to(mut t, testkit.root().child("body").child("dialog").child("actions").child("confirm"))
+        t.key(.Enter)
+        assert t.s.app.profiles.len() == 1
+    }
+}

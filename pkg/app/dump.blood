@@ -1,0 +1,184 @@
+/// pg_dump, pg_restore and psql, shown exactly as they will run (IO-05).
+namespace app
+
+@derive(Copy, Eq)
+pub enum DumpContent { Everything, SchemaOnly, DataOnly }
+
+pub struct Dump {
+    pub restore: bool = false
+    /// Both empty dumps the whole database; an empty table dumps the schema.
+    pub schema: str = ""
+    pub table: str = ""
+    pub path: str = ""
+    /// pg_dump's custom format, for pg_restore, instead of plain SQL.
+    pub custom: bool = false
+    pub content: app.DumpContent = .Everything
+    /// The program found, and its `--version` line.
+    pub tool: str = ""
+    pub version: str = ""
+    pub searched: bool = false
+    pub running: bool = false
+    pub output: str = ""
+    /// Told apart from an earlier run that is still finishing.
+    pub run: u64 = 0
+    /// What the next press of Run confirms: writing to production, or over a file.
+    pub confirmed: bool = false
+    pub replace: bool = false
+}
+
+pub fn Dump.program(d: app.Dump) -> str {
+    if !d.restore { return "pg_dump" }
+    if d.path.ends_with(".sql") { "psql" } else { "pg_restore" }
+}
+
+pub fn Dump.content_label(d: app.Dump) -> str {
+    match d.content { .Everything => "Schema and data", .SchemaOnly => "Schema only", .DataOnly => "Data only" }
+}
+
+/// A `--dbname` with `=` or a URI prefix is read as a whole connection string, which
+/// could send the password elsewhere; quote such a name as one.
+priv fn database_arg(name: str) -> str {
+    if !name.contains("=") && !name.starts_with("postgres://") && !name.starts_with("postgresql://") { return name.clone() }
+    let escaped = name.replace("\\", "\\\\").replace("'", "\\'")
+    "dbname='$escaped'"
+}
+
+/// The arguments, without the program. The password is never one of them.
+pub fn dump_args(d: app.Dump, p: model.Profile) -> Vec<str> {
+    let out: Vec<str> = ["--host=${p.host}", "--port=${p.port}", "--username=${p.user}", "--dbname=${database_arg(p.dbname)}", "--no-password"]
+    let program = d.program()
+    let path = d.path.trim().clone()
+    if program == "psql" {
+        out.push("--no-psqlrc")
+        out.push("--set=ON_ERROR_STOP=1")
+        out.push("--single-transaction")
+        out.push("--file=$path")
+    } else if program == "pg_restore" {
+        out.push("--single-transaction")
+        out.push("--exit-on-error")
+        out.push(path)
+    } else {
+        out.push(if d.custom { "--format=custom" } else { "--format=plain" })
+        match d.content {
+            .Everything => {}
+            .SchemaOnly => out.push("--schema-only")
+            .DataOnly => out.push("--data-only")
+        }
+        if !d.table.is_empty() {
+            let schema = sqltext.quote_ident(d.schema) ?? "\"\""
+            let table = sqltext.quote_ident(d.table) ?? "\"\""
+            out.push("--table=$schema.$table")
+        } else if !d.schema.is_empty() {
+            let schema = sqltext.quote_ident(d.schema) ?? "\"\""
+            out.push("--schema=$schema")
+        }
+        out.push("--file=$path")
+    }
+    out
+}
+
+priv fn shell_word(a: str) -> str {
+    // Keep `~/` meaning the home folder when the command is pasted.
+    if a.starts_with("~/") { return "~/${shell_word(a[2..a.len()].clone())}" }
+    if a.starts_with("--file=~/") { return "--file=\"$$HOME\"/${shell_word(a[9..a.len()].clone())}" }
+    let plain = !a.is_empty()
+    for i in 0..a.len() {
+        let c = a.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '/' || c == '=' || c == ':') { plain = false }
+    }
+    if plain { return a.clone() }
+    let inner = a.replace("'", "'\\''")
+    "'$inner'"
+}
+
+/// The exact command, quoted so that it can be pasted into a shell.
+pub fn dump_command(d: app.Dump, p: model.Profile) -> str {
+    let program = if d.tool.is_empty() { d.program() } else { d.tool.clone() }
+    let words: Vec<str> = [shell_word(program)]
+    for a in app.dump_args(d, p) { words.push(shell_word(a)) }
+    let text = std.text.join(words, " ")
+    let address = if p.ssh.is_empty() { "" } else { "PGHOSTADDR=127.0.0.1 " }
+    "${address}PGSSLMODE=${p.sslmode} $text"
+}
+
+/// A warning when the program is older than the server.
+pub fn version_warning(d: app.Dump, server_version: i32) -> str {
+    let major: u64 = 0
+    for word in std.text.split(d.version, " ") {
+        let w = word.clone()
+        if w.is_empty() || w.byte(0) < '0' || w.byte(0) > '9' { continue }
+        let n: u64 = 0
+        while n < w.len() && w.byte(n) >= '0' && w.byte(n) <= '9' { n += 1 }
+        major = std.num.parse_u64(w[0..n].clone()) catch { _ => 0 }
+        break
+    }
+    let server = std.num.max(server_version, 0).to_u64() / 10000
+    if major == 0 || major >= server { return "" }
+    "${d.program()} $major is older than the server ($server); it may refuse to run"
+}
+
+pub fn open_dump(mut x: app.Ctx, mut w: app.Win, restore: bool, schema: str = "", table: str = "") {
+    let name = if !table.is_empty() { table.clone() } else if !schema.is_empty() { schema.clone() } else { w.profile.dbname.clone() }
+    let dump = app.Dump { restore, schema: schema.clone(), table: table.clone(), path: if restore { "" } else { "~/$name.sql" } }
+    x.outbox.push(app.Effect.FindTool { win: w.id, name: dump.program() })
+    w.dialog = .Dump { dump: move dump }
+}
+
+/// Applies a change to the open dump dialog. While a program runs, only `answer`
+/// changes are taken.
+pub fn edit_dump(mut x: app.Ctx, mut w: app.Win, body: |mut app.Dump| -> (), answer: bool = false) {
+    let dialog = std.mem.replace(mut w.dialog, .Closed)
+    match move dialog {
+        .Dump { dump } => {
+            let d = move dump
+            let before = d.program()
+            if !d.running || answer { body(mut d) }
+            if d.program() != before {
+                d.tool = ""
+                d.version = ""
+                d.searched = false
+                x.outbox.push(app.Effect.FindTool { win: w.id, name: d.program() })
+            }
+            w.dialog = .Dump { dump: move d }
+        }
+        other => w.dialog = move other
+    }
+}
+
+pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {
+    let profile = w.tool_profile()
+    let no_tunnel = !profile.ssh.is_empty() && w.tunnel_port == 0
+    let read_only = w.profile.read_only
+    let outbox: Vec<app.Effect> = []
+    let id = w.id
+    let run = x.new_job()
+    app.edit_dump(mut x, mut w, { mut d => {
+        if !d.searched {
+            d.output = "Still looking for ${d.program()}"
+        } else if d.tool.is_empty() {
+            d.output = "${d.program()} was not found"
+        } else if d.path.trim().is_empty() {
+            d.output = "Enter a file path"
+        } else if no_tunnel {
+            d.output = "Connect first: the SSH tunnel is not open"
+        } else if d.restore && read_only {
+            d.output = "This connection is read-only"
+        } else if d.restore && profile.production() && !d.confirmed {
+            d.confirmed = true
+            d.output = "This writes to the PRODUCTION database ${profile.dbname}. Press Restore again to run it."
+        } else {
+            d.running = true
+            d.output = "Running…"
+            d.run = run
+            let env: Vec<str> = ["PGSSLMODE=${profile.sslmode}"]
+            if !profile.sslrootcert.is_empty() { env.push("PGSSLROOTCERT=${profile.sslrootcert}") }
+            // The port is the tunnel's; the name is still the server's, for TLS.
+            if !profile.ssh.is_empty() { env.push("PGHOSTADDR=127.0.0.1") }
+            let creates = if d.restore { "" } else { d.path.trim().clone() }
+            outbox.push(app.Effect.RunTool { win: id, run, program: d.tool.clone(), args: app.dump_args(d, profile), password: password.clone(), env: move env, creates: move creates, replace: d.replace })
+            d.confirmed = false
+            d.replace = false
+        }
+    } })
+    for e in move outbox { x.outbox.push(move e) }
+}

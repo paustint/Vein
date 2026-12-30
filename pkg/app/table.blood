@@ -1,0 +1,399 @@
+/// Table tabs: loading pages, staging edits, applying, copy, import, export.
+namespace app
+
+priv fn copy_rows(rows: Vec<Vec<Option<str>>>) -> Vec<Vec<Option<str>>> {
+    [r.clone() for r in rows]
+}
+
+priv fn column_names(t: app.TableTab) -> Vec<str> { [c.clone() for c in t.data.columns] }
+
+priv fn column_index(columns: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..columns.len() { if columns[i] == name { return .Some(i) } }
+    .None
+}
+
+pub const NOT_TEXT: str = "not UTF-8 text"
+
+pub fn bad_at(bad: Vec<dbcore.CellPos>, row: u64, col: u64) -> bool {
+    for p in bad { if p.row == row && p.col == col { return true } }
+    false
+}
+
+/// Whether any of the selected cells, or of `more` columns in the same rows, is
+/// not text.
+pub fn bad_within(bad: Vec<dbcore.CellPos>, selection: grid.Selection, more: Vec<u64>) -> bool {
+    for p in bad {
+        if p.row >= selection.first_row && p.row <= selection.last_row && (selection.cols.contains(p.col) || more.contains(p.col)) { return true }
+    }
+    false
+}
+
+pub fn TableTab.key_columns(t: app.TableTab) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(meta) = t.meta else { return out }
+    for k in meta.key { if column_index(t.data.columns, k) is .Some(c) { out.push(c) } }
+    out
+}
+
+/// Whether the key that names this row cannot be written back.
+pub fn TableTab.key_is_bad(t: app.TableTab, row: u64) -> bool {
+    for c in t.key_columns() { if app.bad_at(t.bad, row, c) { return true } }
+    false
+}
+
+/// Key values of a row of the page on screen.
+priv fn key_of(t: app.TableTab, row: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(meta) = t.meta else { return out }
+    for k in meta.key {
+        if column_index(t.data.columns, k) is .Some(c) {
+            if row < t.base.len() && c < t.base[row].len() {
+                out.push(match t.base[row][c] { .Some(v) => v.clone(), .None => "" })
+            }
+        }
+    }
+    out
+}
+
+priv fn row_ref(t: app.TableTab, row: u64) -> model.RowRef {
+    model.RowRef { key: key_of(t, row), xmin: if row < t.xmins.len() { t.xmins[row].clone() } else { "" } }
+}
+
+pub fn TableTab.editable(t: app.TableTab) -> bool {
+    if t.locked || t.applying { return false }
+    match t.meta { .Some(m) => model.editable(t.rel, m), .None => false }
+}
+
+/// Rebuilds what the grid shows: server values with staged changes on top.
+pub fn TableTab.refresh(mut t: app.TableTab) {
+    let rows = copy_rows(t.base)
+    let cell_marks: Map<grid.CellRef, grid.Mark> = []
+    let row_marks: Map<u64, grid.Mark> = []
+    if !t.staged.rows.is_empty() {
+        for r in 0..rows.len() {
+            if t.staged.find(key_of(t, r)) is .Some(i) {
+                if t.staged.rows[i].delete { let _ = row_marks.insert(r, .Deleted) }
+                for edit in t.staged.rows[i].cells {
+                    if column_index(t.data.columns, edit.column) is .Some(c) {
+                        rows[r][c] = edit.value.clone()
+                        let _ = cell_marks.insert(grid.CellRef { row: r, col: c }, .Edited)
+                    }
+                }
+            }
+        }
+    }
+    for cells in t.staged.inserts {
+        let row: Vec<Option<str>> = []
+        for name in t.data.columns {
+            let value: Option<str> = .None
+            for c in cells { if c.column == name { value = c.value.clone() } }
+            row.push(move value)
+        }
+        let _ = row_marks.insert(rows.len(), .Inserted)
+        rows.push(move row)
+    }
+    if !t.conflict.is_empty() {
+        for r in 0..t.base.len() {
+            let key = key_of(t, r)
+            if std.text.join(key, "\t") == std.text.join(t.conflict, "\t") { let _ = row_marks.insert(r, .Conflict) }
+        }
+    }
+    t.data.rows = move rows
+    t.data.cell_marks = move cell_marks
+    t.data.row_marks = move row_marks
+    t.data.row_offset = t.query.page * t.query.page_size
+    t.data.sort = []
+    for s in t.query.sort {
+        if column_index(t.data.columns, s.column) is .Some(c) { t.data.sort.push(grid.SortKey { col: c, desc: s.descending }) }
+    }
+    t.data.read_only = if t.applying {
+        .Some("Applying changes…")
+    } else if t.locked {
+        .Some("Read-only: this connection is read-only")
+    } else {
+        match t.meta {
+            .Some(m) => if model.editable(t.rel, m) { .None } else { .Some(model.read_only_reason(t.rel, m)) }
+            .None => .Some("Loading…")
+        }
+    }
+}
+
+/// Whether the WHERE in force is one nobody has asked for in this run.
+pub fn TableTab.guarded(t: app.TableTab) -> bool {
+    !t.restored_where.is_empty() && t.query.raw_where == t.restored_where
+}
+
+/// Fetches the current page on the session connection, so it sees the open transaction.
+pub fn load_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    let .Some(meta) = w.tabs[i].table.meta else { return }
+    // A read queued between the apply's statements would run in its transaction.
+    if w.apply.is_some() {
+        w.tabs[i].table.deferred = true
+        return
+    }
+    let sql = model.page_sql(w.tabs[i].table.rel, meta, w.tabs[i].table.query)
+    let job = app.bound(mut x, w, .Data, move sql, .Page { tab: w.tabs[i].id }, w.tabs[i].table.guarded())
+    w.tabs[i].table.loading = true
+    w.tabs[i].table.load_job = job
+}
+
+/// Starts over from the first page, after a sort or filter change.
+pub fn restart(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    w.tabs[i].table.query.page = 0
+    w.tabs[i].table.query.after = []
+    w.tabs[i].table.count = ""
+    w.tabs[i].table.count_job = 0
+    w.tabs[i].grid.rewind()
+    app.load_page(mut x, mut w, i)
+}
+
+pub fn page_arrived(mut t: app.TableTab, result: dbcore.ResultSet) {
+    t.loading = false
+    if result.error is .Some(e) {
+        t.error = e.message.clone()
+        return
+    }
+    t.error = ""
+    // The statement fetched `xmin` whenever the table itself allows editing.
+    let hidden: u64 = match t.meta { .Some(m) => if model.editable(t.rel, m) { 1 } else { 0 }, .None => 0 }
+    let take = std.num.min(result.rows.len(), t.query.page_size)
+    t.has_more = result.rows.len() > t.query.page_size
+    let columns: Vec<str> = []
+    for c in hidden..result.columns.len() { columns.push(result.columns[c].name.clone()) }
+    let base: Vec<Vec<Option<str>>> = []
+    let xmins: Vec<str> = []
+    for r in 0..take {
+        if hidden == 1 { xmins.push(match result.rows[r][0] { .Some(v) => v.clone(), .None => "" }) }
+        let row: Vec<Option<str>> = []
+        for c in hidden..result.rows[r].len() { row.push(result.rows[r][c].clone()) }
+        base.push(move row)
+    }
+    t.bad = [dbcore.CellPos { row: p.row, col: p.col - hidden } for p in result.invalid if p.row < take && p.col >= hidden]
+    if !t.bad.is_empty() { t.notice = "Some values are ${app.NOT_TEXT} and are shown as bytes: they cannot be edited, copied or exported" }
+    t.data.columns = move columns
+    t.base = move base
+    t.xmins = move xmins
+    let types: Vec<dbcore.Column> = []
+    for c in hidden..result.columns.len() {
+        let col = result.columns[c]
+        types.push(dbcore.Column { name: col.name.clone(), type_oid: col.type_oid })
+    }
+    t.columns_result = .Some(dbcore.ResultSet { columns: move types })
+    if t.filter_column.is_empty() && !t.data.columns.is_empty() { t.filter_column = t.data.columns[0].clone() }
+    t.refresh()
+}
+
+pub fn next_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    if !w.tabs[i].table.has_more || w.tabs[i].table.loading { return }
+    let last = w.tabs[i].table.base.len()
+    if last == 0 { return }
+    if w.tabs[i].table.key_is_bad(last - 1) {
+        w.tabs[i].table.notice = "Cannot page on: the last row's key is ${app.NOT_TEXT}. Sort by another column or raise the page size"
+        return
+    }
+    let key = key_of(w.tabs[i].table, last - 1)
+    w.tabs[i].table.query.after.push(move key)
+    w.tabs[i].table.query.page += 1
+    w.tabs[i].grid.rewind()
+    app.load_page(mut x, mut w, i)
+}
+
+pub fn prev_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    if w.tabs[i].table.query.page == 0 || w.tabs[i].table.loading { return }
+    let _ = try w.tabs[i].table.query.after.pop()
+    w.tabs[i].table.query.page -= 1
+    w.tabs[i].grid.rewind()
+    app.load_page(mut x, mut w, i)
+}
+
+/// Records a committed cell edit.
+pub fn stage_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
+    if col >= t.data.columns.len() { return }
+    if t.applying {
+        t.notice = "Wait for the changes being applied"
+        return
+    }
+    let name = t.data.columns[col].clone()
+    if t.meta is .Some(m) {
+        for c in m.columns {
+            if c.name == name && c.generated {
+                t.notice = "$name is generated by the database and cannot be edited"
+                return
+            }
+        }
+    }
+    if app.bad_at(t.bad, row, col) || t.key_is_bad(row) {
+        let what = if app.bad_at(t.bad, row, col) { "this value" } else { "this row's key" }
+        t.notice = "Not editable: $what is ${app.NOT_TEXT}"
+        return
+    }
+    if row < t.base.len() {
+        let original = t.base[row][col].clone()
+        t.staged.set(row_ref(t, row), name, value.clone(), original)
+    } else {
+        let n = row - t.base.len()
+        if n >= t.staged.inserts.len() { return }
+        let cells: Vec<model.CellEdit> = []
+        for c in t.staged.inserts[n] {
+            if c.column != name { cells.push(model.CellEdit { column: c.column.clone(), value: c.value.clone() }) }
+        }
+        cells.push(model.CellEdit { column: move name, value: value.clone() })
+        t.staged.inserts[n] = move cells
+    }
+    t.notice = ""
+    t.refresh()
+}
+
+pub fn delete_rows(mut t: app.TableTab, first: u64, last: u64) {
+    if !t.editable() { return }
+    // Highest first, so removing a new row does not shift the ones still to visit.
+    let row = last + 1
+    while row > first {
+        row -= 1
+        if row < t.base.len() && t.key_is_bad(row) {
+            t.notice = "Not deleted: the row's key is ${app.NOT_TEXT}"
+        } else if row < t.base.len() {
+            t.staged.toggle_delete(row_ref(t, row))
+        } else if row - t.base.len() < t.staged.inserts.len() {
+            t.staged.remove_insert(row - t.base.len())
+        }
+    }
+    t.refresh()
+}
+
+/// A new row. Columns with a default, and key columns, are left for the database.
+pub fn add_row(mut t: app.TableTab, from: Option<u64>) {
+    if !t.editable() { return }
+    let .Some(meta) = t.meta else { return }
+    let cells: Vec<model.CellEdit> = []
+    if from is .Some(row) {
+        for p in t.bad {
+            if p.row == row {
+                t.notice = "Not duplicated: the row holds a value that is ${app.NOT_TEXT}"
+                return
+            }
+        }
+        for c in meta.columns {
+            if c.generated || (c.has_default && meta.key.contains(c.name)) { continue }
+            if column_index(t.data.columns, c.name) is .Some(col) {
+                if row < t.data.rows.len() { cells.push(model.CellEdit { column: c.name.clone(), value: t.data.rows[row][col].clone() }) }
+            }
+        }
+    }
+    t.staged.push_insert(move cells, "")
+    t.refresh()
+}
+
+pub fn column_kind(type_oid: u32) -> sqltext.ColumnKind { sqltext.kind_of_oid(type_oid) }
+
+/// The selected cells in the asked format (IO-01, IO-02).
+pub fn copy_text(format: app.CopyFormat, rel: model.Relation, meta: Option<model.TableMeta>, columns: Vec<str>, types: Vec<dbcore.Column>, rows: Vec<Vec<Option<str>>>, selection: grid.Selection) -> str {
+    let names: Vec<str> = []
+    let kinds: Vec<sqltext.ColumnKind> = []
+    // The selection may be older than the data: keep only what still exists.
+    let selected: Vec<u64> = [c for c in selection.cols if c < columns.len()]
+    if selected.is_empty() { return "" }
+    for r in rows { if r.len() != columns.len() { return "" } }
+    for c in selected {
+        names.push(columns[c].clone())
+        kinds.push(if c < types.len() { app.column_kind(types[c].type_oid) } else { sqltext.ColumnKind.Text })
+    }
+    let picked: Vec<Vec<Option<str>>> = []
+    for r in selection.first_row..=selection.last_row {
+        if r >= rows.len() { break }
+        picked.push([rows[r][c].clone() for c in selected])
+    }
+    if picked.is_empty() { return "" }
+    // A single cell is copied as its bare value.
+    if format is .Tsv && picked.len() == 1 && names.len() == 1 {
+        return match picked[0][0] { .Some(v) => v.clone(), .None => "" }
+    }
+    let table = sqltext.TableRef { schema: rel.schema.clone(), name: rel.name.clone() }
+    match format {
+        .Tsv => sqltext.copy_tsv(names, picked, selection.whole_rows)
+        .Csv => sqltext.copy_csv(names, picked, true)
+        .Json => sqltext.copy_json(names, kinds, picked)
+        .Markdown => sqltext.copy_markdown(names, kinds, picked)
+        .Insert => sqltext.copy_insert(table, names, kinds, picked) catch { _ => "" }
+        .Update => {
+            let keys: Vec<str> = []
+            if meta is .Some(m) { for k in m.key { keys.push(k.clone()) } }
+            // The key must be part of the copied columns, selected or not.
+            let all_names: Vec<str> = []
+            let all_kinds: Vec<sqltext.ColumnKind> = []
+            let cols: Vec<u64> = []
+            for k in keys { if column_index(columns, k) is .Some(c) && !selected.contains(c) { cols.push(c) } }
+            for c in selected { cols.push(c) }
+            for c in cols {
+                all_names.push(columns[c].clone())
+                all_kinds.push(if c < types.len() { app.column_kind(types[c].type_oid) } else { sqltext.ColumnKind.Text })
+            }
+            let full: Vec<Vec<Option<str>>> = []
+            for r in selection.first_row..=selection.last_row {
+                if r >= rows.len() { break }
+                full.push([rows[r][c].clone() for c in cols])
+            }
+            sqltext.copy_update(table, all_names, all_kinds, full, keys) catch { _ => "-- UPDATE needs a primary key" }
+        }
+        .InList => sqltext.copy_in_list(kinds, picked, 0) catch { _ => "" }
+        .Where => sqltext.copy_where(names, kinds, picked) catch { _ => "" }
+    }
+}
+
+pub fn TableTab.copy_selection(t: app.TableTab, format: app.CopyFormat, selection: grid.Selection) -> str {
+    let types: Vec<dbcore.Column> = []
+    if t.columns_result is .Some(r) {
+        for c in r.columns { types.push(dbcore.Column { name: c.name.clone(), type_oid: c.type_oid }) }
+    }
+    app.copy_text(format, t.rel, t.meta_keys(), t.data.columns, types, t.data.rows, selection)
+}
+
+priv fn TableTab.meta_keys(t: app.TableTab) -> Option<model.TableMeta> {
+    match t.meta {
+        .Some(m) => .Some(model.TableMeta { key: [k.clone() for k in m.key] })
+        .None => .None
+    }
+}
+
+/// Every row matching the filters, for export to a file (IO-03).
+pub fn export_sql(t: app.TableTab) -> model.Sql {
+    let q = model.Query {
+        filters: [model.Filter { column: f.column.clone(), op: f.op, value: f.value.clone() } for f in t.query.filters]
+        raw_where: t.query.raw_where.clone()
+        sort: [model.Sort { column: s.column.clone(), descending: s.descending } for s in t.query.sort]
+        page_size: 0
+    }
+    // No key columns means no xmin column in the output.
+    model.page_sql(t.rel, model.TableMeta {}, q)
+}
+
+/// A result that is all here, as a file of the given format.
+pub fn export_text(result: dbcore.ResultSet, format: dbcore.ExportFormat) -> str {
+    let names = [c.name.clone() for c in result.columns]
+    let kinds = [app.column_kind(c.type_oid) for c in result.columns]
+    match format {
+        .Json => sqltext.copy_json(names, kinds, result.rows)
+        .Csv => sqltext.copy_csv(names, result.rows, true)
+        .Sql => sqltext.copy_insert(sqltext.TableRef { schema: "", name: "export" }, names, kinds, result.rows) catch { _ => "" }
+    }
+}
+
+/// The statement that produced the results on screen, when it can be run again for
+/// an export: a single read sent on its own. One of a batch may rest on what ran
+/// before it (`set search_path`, `begin`). `.None` otherwise.
+pub fn rerunnable(q: app.QueryTab) -> Option<str> {
+    let statements = sqltext.split_statements(q.results_sql)
+    if statements.len() != 1 || q.results.len() != 1 { return .None }
+    let s = statements[0]
+    let sql = q.results_sql[s.start..s.end].clone()
+    let first = ""
+    for t in sqltext.tokenize(sql) {
+        if t.kind is .Comment { continue }
+        let word = sql[t.start..t.end].clone()
+        if word == "(" { continue }
+        first = std.text.ascii_lower_str(word)
+        break
+    }
+    if !(first == "select" || first == "with" || first == "table" || first == "values") || sqltext.writes(sql) { return .None }
+    .Some(move sql)
+}

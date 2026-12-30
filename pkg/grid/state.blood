@@ -1,0 +1,317 @@
+namespace grid
+
+pub const ROW_H: f32 = 24.0
+pub const HEADER_H: f32 = 26.0
+/// Advance of one character of the 12 pt monospace cell font.
+pub const CHAR_W: f32 = 7.3
+pub const CELL_PAD: f32 = 6.0
+pub const MIN_COL_W: f32 = 48.0
+pub const MAX_AUTO_COL_W: f32 = 360.0
+pub const MAX_COL_W: f32 = 1200.0
+/// Half width of the header's resize handle.
+pub const EDGE: f32 = 4.0
+/// `NearEnd` fires when this few loaded rows remain below the view.
+pub const NEAR_END_ROWS: u64 = 50
+/// Longer values open in the caller's viewer instead of the one-line editor.
+pub const MAX_INLINE_BYTES: u64 = 2000
+
+priv const SAMPLE_ROWS: u64 = 40
+priv const MAX_SAMPLE_CHARS: u64 = 48
+
+@derive(Copy, Eq, Show)
+pub enum SelKind {
+    Cells
+    Rows
+    All
+}
+
+/// What the pointer is dragging.
+@derive(Copy, Eq, Show)
+pub enum Grab {
+    Idle
+    Cells
+    Rows
+    Header { col: u64 }
+    Resize { col: u64, x0: f32, w0: f32 }
+}
+
+/// The inline edit in progress.
+pub struct Editing {
+    pub row: u64
+    pub col: u64
+    pub draft: str
+    pub original: Option<str>
+    pub dirty: bool = false
+}
+
+/// View state of one grid. Holds no table data.
+pub struct State {
+    /// `Id` of the scope `grid.draw` is called in (`ui.Id.root()` at the top level); used to
+    /// move keyboard focus to the grid and its editor.
+    pub id: ui.Id
+    pub cursor: grid.CellRef = grid.CellRef {}
+    pub anchor: grid.CellRef = grid.CellRef {}
+    pub kind: grid.SelKind = grid.SelKind.Cells
+    /// First drawn row.
+    pub top: u64 = 0
+    /// First drawn column, as a position among the visible (not hidden) columns.
+    pub left: u64 = 0
+    pub acc_x: f32 = 0.0
+    pub acc_y: f32 = 0.0
+    /// Last known size of the grid, learned from input events or `Msg.Viewport`.
+    pub view_w: f32 = 800.0
+    pub view_h: f32 = 600.0
+    pub widths: Map<str, f32> = []
+    pub hidden: Set<str> = []
+    /// Columns the user moved, by key, left to right; empty for the data's order.
+    pub order: Vec<str> = []
+    pub editing: Option<grid.Editing> = .None
+    pub grab: grid.Grab = grid.Grab.Idle
+    pub near_end_at: u64 = 0
+}
+
+pub fn State.new(id: ui.Id) -> grid.State { grid.State { id } }
+
+/// Back to the top with nothing selected or being edited, keeping widths and hidden columns.
+/// Call it when the rows are replaced by another page, sort or filter.
+pub fn State.rewind(mut s: grid.State) {
+    s.cursor = grid.CellRef { row: 0, col: s.cursor.col }
+    s.anchor = s.cursor
+    s.kind = .Cells
+    s.top = 0
+    s.acc_x = 0.0
+    s.acc_y = 0.0
+    s.editing = .None
+    s.grab = .Idle
+    s.near_end_at = 0
+}
+
+/// Also forgets the column setup, for a different table or query.
+pub fn State.reset(mut s: grid.State) {
+    s.rewind()
+    s.cursor = grid.CellRef {}
+    s.anchor = grid.CellRef {}
+    s.left = 0
+    s.widths = []
+    s.hidden = []
+    s.order = []
+}
+
+/// The `Id` of the grid's focusable container.
+pub fn State.grid_id(s: grid.State) -> ui.Id { s.id.child("grid") }
+
+/// The `Id` the editor field has while `(row, col)` is being edited.
+pub fn State.editor_id(s: grid.State, row: u64, col: u64) -> ui.Id {
+    s.grid_id().index(row).index(col).child("edit").child("value").child("editor")
+}
+
+/// The selected block: inclusive rows and the visible data columns, left to right.
+@derive(Eq, Show)
+pub struct Selection {
+    pub first_row: u64
+    pub last_row: u64
+    pub cols: Vec<u64>
+    pub whole_rows: bool
+}
+
+/// Where a context menu was requested.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Cell { row: u64, col: u64 }
+    Row { row: u64 }
+    Column { col: u64 }
+    Table
+}
+
+/// What the grid asks its parent to do. The grid never changes data itself.
+@derive(Eq, Show)
+pub enum Effect {
+    EditCommitted { row: u64, col: u64, value: Option<str> }
+    EditRefused { reason: str }
+    /// The value is multi-line or too long for the one-line editor.
+    ViewRequested { row: u64, col: u64 }
+    SortRequested { col: u64, additive: bool }
+    CopyRequested { selection: grid.Selection, special: bool }
+    ContextRequested { target: grid.Target, x: f32, y: f32 }
+    DeleteRowsRequested { first: u64, last: u64 }
+    NearEnd { loaded: u64 }
+    /// Move keyboard focus here (`grid.apply_focus` does it).
+    Focus { id: ui.Id }
+    ColumnResized { col: u64, width: f32 }
+    /// Columns were dragged or moved into a new order.
+    ColumnsArranged
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    Down
+    Move
+    Up
+    Cancel
+}
+
+pub enum Msg {
+    /// `x`, `y` are relative to the grid; `ox`, `oy` is the grid's origin and `w`, `h` its size.
+    Pointer { phase: grid.Phase, x: f32, y: f32, ox: f32, oy: f32, w: f32, h: f32, clicks: u32, right: bool, shift: bool }
+    Wheel { dx: f32, dy: f32, w: f32, h: f32 }
+    Key { key: ui.KeyIn, shift: bool, cmd: bool, w: f32, h: f32 }
+    Draft { text: str }
+    CommitEdit { advance: bool }
+    CancelEdit
+    SetNull
+    HideColumn { col: u64 }
+    /// Moves a column one visible place left or right.
+    MoveColumn { col: u64, delta: i64 }
+    /// Makes a column wider, or narrower when `delta` is negative.
+    ResizeColumn { col: u64, delta: f32 }
+    ShowColumn { col: u64 }
+    ShowAllColumns
+    /// Jumps to the next column whose name contains `query`, unhiding it if needed.
+    FindColumn { query: str }
+    SelectAll
+    Viewport { w: f32, h: f32 }
+}
+
+// Column bookkeeping. Widths and hidden columns are keyed by name so they survive reloads.
+
+priv fn col_key(d: grid.Data, col: u64) -> str {
+    let n: u64 = 0
+    for i in 0..col {
+        if d.columns[i] == d.columns[col] { n += 1 }
+    }
+    if n == 0 { d.columns[col].clone() } else { "${d.columns[col]}\t$n" }
+}
+
+/// Data indexes of the columns that are not hidden.
+pub fn State.visible_columns(s: grid.State, d: grid.Data) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(d.columns.len())
+    for c in s.arranged_columns(d) {
+        if s.hidden.len() == 0 || !s.hidden.contains(col_key(d, c)) { out.push(c) }
+    }
+    out
+}
+
+/// Every column in the order shown: the moved ones first, as arranged, then any
+/// the arrangement does not know.
+priv fn State.arranged_columns(s: grid.State, d: grid.Data) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(d.columns.len())
+    if s.order.is_empty() {
+        for c in 0..d.columns.len() { out.push(c) }
+        return out
+    }
+    let at: Map<str, u64> = []
+    for c in 0..d.columns.len() { at.insert(col_key(d, c), c) }
+    let taken: Set<u64> = Set.new()
+    for key in s.order {
+        if at.lookup(key) is .Some(c) && taken.insert(c) { out.push(c) }
+    }
+    for c in 0..d.columns.len() { if !taken.contains(c) { out.push(c) } }
+    out
+}
+
+/// Puts column `col` where column `onto` is, shifting the ones between.
+pub fn State.move_column(mut s: grid.State, d: grid.Data, col: u64, onto: u64) -> bool {
+    if col == onto || col >= d.columns.len() || onto >= d.columns.len() { return false }
+    let all = s.arranged_columns(d)
+    let from: u64 = 0
+    let to: u64 = 0
+    for i in 0..all.len() {
+        if all[i] == col { from = i }
+        if all[i] == onto { to = i }
+    }
+    let _ = try all.remove(from)
+    let next: Vec<str> = []
+    for i in 0..all.len() {
+        // Moving right lands after the target, moving left before it.
+        if all[i] == onto && from > to { next.push(col_key(d, col)) }
+        next.push(col_key(d, all[i]))
+        if all[i] == onto && from < to { next.push(col_key(d, col)) }
+    }
+    s.order = move next
+    true
+}
+
+/// The widths the user set, as column key and width.
+pub fn State.set_widths(s: grid.State) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    for key in s.widths.keys_view() {
+        if s.widths.lookup(key) is .Some(w) { out.push((key.clone(), w)) }
+    }
+    out
+}
+
+priv fn char_count(t: str, cap: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.len() {
+        if (t.byte(i) & 192) != 128 {
+            n += 1
+            if n >= cap { break }
+        }
+    }
+    n
+}
+
+/// The width of column `col`: the user's, or one fitted to the header and a sample of the rows.
+pub fn State.width(s: grid.State, d: grid.Data, col: u64) -> f32 {
+    if s.widths.len() > 0 {
+        if s.widths.lookup(col_key(d, col)) is .Some(w) { return w }
+    }
+    let most = char_count(d.columns[col], MAX_SAMPLE_CHARS) + 3
+    let n = std.num.min(d.rows.len(), SAMPLE_ROWS)
+    // Spread the sample over all rows, first and last included: ids grow down a page.
+    for i in 0..n {
+        let r = if n < 2 { 0 } else { i * (d.rows.len() - 1) / (n - 1) }
+        let len: u64 = 4
+        if col < d.rows[r].len() {
+            if d.rows[r][col] is .Some(t) { len = char_count(t, MAX_SAMPLE_CHARS) }
+        }
+        if len > most { most = len }
+    }
+    std.num.min(std.num.max(most.to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0 + 2.0, MIN_COL_W), MAX_AUTO_COL_W)
+}
+
+/// Width of the row-number gutter.
+pub fn State.gutter(s: grid.State, d: grid.Data) -> f32 {
+    let digits: u64 = 1
+    let n = d.row_offset + d.rows.len()
+    while n >= 10 {
+        n = n / 10
+        digits += 1
+    }
+    std.num.max((digits + 2).to_f64().to_f32() * CHAR_W + CELL_PAD * 2.0, 44.0)
+}
+
+/// Whole rows that fit under the header.
+pub fn State.page_rows(s: grid.State) -> u64 {
+    let n = ((s.view_h - HEADER_H) / ROW_H).to_u64()
+    if n < 1 { 1 } else { n }
+}
+
+/// The selected block, or `.None` when there are no cells.
+pub fn State.selection(s: grid.State, d: grid.Data) -> Option<grid.Selection> {
+    let vis = s.visible_columns(d)
+    if d.rows.is_empty() || vis.is_empty() { return .None }
+    let last = d.rows.len() - 1
+    let a = std.num.min(s.anchor.row, last)
+    let b = std.num.min(s.cursor.row, last)
+    match s.kind {
+        .All => .Some(grid.Selection { first_row: 0, last_row: last, cols: move vis, whole_rows: true })
+        .Rows => .Some(grid.Selection { first_row: std.num.min(a, b), last_row: std.num.max(a, b), cols: move vis, whole_rows: true })
+        .Cells => {
+            let pa = position(vis, s.anchor.col)
+            let pb = position(vis, s.cursor.col)
+            let cols: Vec<u64> = []
+            for p in std.num.min(pa, pb)..=std.num.max(pa, pb) { cols.push(vis[p]) }
+            .Some(grid.Selection { first_row: std.num.min(a, b), last_row: std.num.max(a, b), cols: move cols, whole_rows: false })
+        }
+    }
+}
+
+/// Position of data column `col` in `vis`, or of the nearest visible column after it.
+priv fn position(vis: Vec<u64>, col: u64) -> u64 {
+    for i in 0..vis.len() { if vis[i] == col { return i } }
+    for i in 0..vis.len() {
+        if vis[i] >= col { return i }
+    }
+    if vis.is_empty() { 0 } else { vis.len() - 1 }
+}

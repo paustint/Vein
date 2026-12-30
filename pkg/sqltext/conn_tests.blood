@@ -1,0 +1,119 @@
+namespace sqltext
+
+fn url_fault(url: str) -> str {
+    try {
+        parse_postgres_url(url)?
+        "ok"
+    } catch {
+        UrlError { fault } => match fault {
+            .BadScheme => "scheme",
+            .BadEscape => "escape",
+            .BadHost => "host",
+            .BadPort => "port",
+            .BadParameter => "parameter",
+            .MultipleHosts => "hosts",
+        },
+    }
+}
+
+fn params_text(p: ConnParams) -> str {
+    let out: Vec<str> = []
+    for kv in p.params { out.push("${kv.key}=${kv.value}") }
+    std.text.join(out, "&")
+}
+
+fn port_number(p: ConnParams) -> u64 {
+    if p.port is .Some(v) { v.to_u64() } else { 0 }
+}
+
+fn password_of(p: ConnParams) -> str {
+    if p.password is .Some(v) { v.clone() } else { "<none>" }
+}
+
+test "[CONN-02] parses a full URL" {
+    let p = parse_postgres_url("  postgres://ann%40x:p%3Aw%2F@db.example.com:6432/shop%20db?sslmode=verify-full&sslrootcert=%2Fetc%2Fca.pem\n")?
+    assert p.user == "ann@x"
+    assert password_of(p) == "p:w/"
+    assert p.host == "db.example.com"
+    assert port_number(p) == 6432
+    assert p.dbname == "shop db"
+    assert params_text(p) == "sslmode=verify-full&sslrootcert=/etc/ca.pem"
+}
+
+test "[CONN-02] parses partial, IPv6, socket and overriding forms" {
+    let bare = parse_postgres_url("postgresql://")?
+    assert bare.host == "" && bare.user == "" && bare.dbname == "" && port_number(bare) == 0 && password_of(bare) == "<none>"
+    let v6 = parse_postgres_url("postgres://u@[::1]:5433/d")?
+    assert v6.host == "::1" && port_number(v6) == 5433 && password_of(v6) == "<none>"
+    let socket = parse_postgres_url("postgres://%2Fvar%2Frun%2Fpostgresql/d")?
+    assert socket.host == "/var/run/postgresql"
+    let query = parse_postgres_url("postgres:///d?host=/tmp&port=5555&user=me&password=s&dbname=e&ssl=true")?
+    assert query.host == "/tmp" && port_number(query) == 5555 && query.user == "me" && password_of(query) == "s" && query.dbname == "e"
+    assert params_text(query) == "sslmode=require"
+    let at = parse_postgres_url("postgres://u:a@b@h")?
+    assert password_of(at) == "a@b" && at.host == "h"
+    let no_db = parse_postgres_url("postgres://h?application_name=x")?
+    assert no_db.host == "h" && no_db.dbname == "" && params_text(no_db) == "application_name=x"
+}
+
+test "[CONN-02] rejects bad URLs" {
+    assert url_fault("mysql://h") == "scheme"
+    assert url_fault("h:5432") == "scheme"
+    assert url_fault("postgres://h:x/d") == "port"
+    assert url_fault("postgres://h:70000") == "port"
+    assert url_fault("postgres://h:0") == "port"
+    assert url_fault("postgres://[::1") == "host"
+    assert url_fault("postgres://[::1]x") == "host"
+    assert url_fault("postgres://a,b/d") == "hosts"
+    assert url_fault("postgres://h/%zz") == "escape"
+    assert url_fault("postgres://h/%4") == "escape"
+    assert url_fault("postgres://h/%00") == "escape"
+    assert url_fault("postgres://h/%ff") == "escape"
+    assert url_fault("postgres://h?sslmode") == "parameter"
+    assert url_fault("postgres://h?a%20b=1") == "parameter"
+}
+
+test "[CONN-02] formatted URLs omit every secret" {
+    let p = parse_postgres_url("postgres://u:hunter2@[fe80::1%25en0]:5432/d%2Fe?sslmode=require&sslpassword=zzz")?
+    let url = format_postgres_url(p)
+    assert url == "postgresql://u@[fe80::1%25en0]:5432/d%2Fe?sslmode=require"
+    assert !url.contains("hunter2") && !url.contains("zzz")
+}
+
+test "[CONN-02] format then parse preserves everything but the password" (seed: u64, mut t: std.Tape) {
+    for trial in 0..100 {
+        let p = ConnParams {
+            host: gen_text(mut t, 6).replace(",", ".")
+            user: gen_text(mut t, 6)
+            password: .Some("secret")
+            dbname: gen_text(mut t, 6)
+        }
+        if t.pick(2) == 1 { p.port = .Some(5432) }
+        p.params.push(ConnParam { key: "application_name", value: gen_text(mut t, 6) })
+        let q = parse_postgres_url(format_postgres_url(p))?
+        assert q.host == p.host
+        assert q.user == p.user
+        assert q.dbname == p.dbname
+        assert port_number(q) == port_number(p)
+        assert params_text(q) == params_text(p)
+        assert password_of(q) == "<none>"
+    }
+}
+
+test "[CONN-02] conninfo quotes and escapes every value" {
+    let p = ConnParams { host: "h", port: .Some(5432), user: "o'b", password: .Some("a\\b c"), dbname: "x=y sslmode=disable" }
+    p.params.push(ConnParam { key: "sslmode", value: "" })
+    assert conninfo_string(p)? == "host='h' port='5432' user='o\\'b' password='a\\\\b c' dbname='x=y sslmode=disable' sslmode=''"
+    assert conninfo_redacted(p)? == "host='h' port='5432' user='o\\'b' password='***' dbname='x=y sslmode=disable' sslmode=''"
+    assert conninfo_string(ConnParams {})? == ""
+}
+
+test "[CONN-02] conninfo refuses NUL and injected keys" {
+    let nul = ConnParams { dbname: "a\0" }
+    let refused1: Option<str> = try conninfo_string(nul)
+    assert refused1 is .None
+    let bad = ConnParams {}
+    bad.params.push(ConnParam { key: "a='1' host", value: "x" })
+    let refused2: Option<str> = try conninfo_string(bad)
+    assert refused2 is .None
+}

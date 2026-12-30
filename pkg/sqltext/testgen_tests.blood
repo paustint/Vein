@@ -1,0 +1,62 @@
+namespace sqltext
+
+/// Characters that stress every quoting and lexing rule.
+fn gen_text(mut t: std.Tape, max: u64) -> str {
+    let pieces: [str; 24] = ["a", "B", "1", " ", "'", "\"", "\\", ",", ";", "\n", "\r", "\t", r"$", r"$$", "-", "/", "*", "(", ")", "é", "日", "%", "=", "|"]
+    let s = ""
+    let n = t.pick(max + 1)
+    for i in 0..n { s.push(pieces[t.pick(24)]) }
+    s
+}
+
+fn gen_rows(mut t: std.Tape, width: u64, max: u64) -> Vec<Vec<Option<str>>> {
+    let rows: Vec<Vec<Option<str>>> = []
+    let n = t.pick(max + 1)
+    for r in 0..n {
+        let row: Vec<Option<str>> = []
+        for c in 0..width {
+            if t.pick(4) == 0 {
+                row.push(.None)
+            } else {
+                row.push(.Some(gen_text(mut t, 5)))
+            }
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+fn gen_columns(mut t: std.Tape) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = t.pick(4) + 1
+    for i in 0..n {
+        let tail = gen_text(mut t, 3)
+        out.push("c$i$tail")
+    }
+    out
+}
+
+fn same_rows(a: Vec<Vec<Option<str>>>, b: Vec<Vec<Option<str>>>) -> bool {
+    if a.len() != b.len() { return false }
+    for r in 0..a.len() {
+        if a[r].len() != b[r].len() { return false }
+        for c in 0..a[r].len() {
+            if a[r][c] != b[r][c] { return false }
+        }
+    }
+    true
+}
+
+fn same_strs(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn row1(a: str) -> Vec<Option<str>> {
+    let r: Vec<Option<str>> = []
+    r.push(.Some(a.clone()))
+    r
+}

@@ -1,0 +1,11 @@
+namespace edpoc
+
+test "read on-screen text back from the semantic tree" {
+    let s = Editor { doc: ui.doc.Document.new("select visible_word from t", ui.doc.HistoryLimit {}), caret: 0 }
+    let w = ui.Scene.open<Msg>(256, 800.0, 600.0)
+    paint(mut w, s)
+    let bytes = w.a11y.curr.name_bytes()
+    let text = std.text.from_utf8(bytes.to_vec()) catch { std.Malformed { .. } => "?" }
+    let _ = dbg(text.clone())
+    assert text.contains("visible_word")
+}

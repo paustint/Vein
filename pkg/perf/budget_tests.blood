@@ -1,0 +1,251 @@
+/// The PERF budgets of docs/spec/PRODUCT.md, measured through the same UI events a person causes.
+namespace perf
+
+priv fn require_bigcat() needs { pq.Libpq } {
+    let r = testkit.query(perf.BIG, "select count(*)::text from pg_namespace where nspname like 'tenant\\_%'")
+    assert r.error.is_none() && !r.rows.is_empty()
+    let found = match r.rows[0][0] { .Some(s) => s.clone(), .None => "" }
+    if found != "300" {
+        let _ = dbg("bigcat is missing: run scripts/pg-test.sh seed-big")
+        assert false
+    }
+}
+
+/// Fills the connection form without connecting, so that only connecting is timed.
+priv fn fill_form(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.fill(testkit.form("port"), "54329")
+    t.fill(testkit.form("host"), testkit.HOST)
+    t.fill(testkit.form("password"), testkit.PASSWORD)
+    t.fill(testkit.form("dbname"), db)
+    t.fill(testkit.form("sslmode"), "disable")
+}
+
+/// Connects the way `dbx.main`'s loop does: while a connection is being set up it only looks at
+/// the socket every `timer_ms`; a query in flight wakes it when the answer arrives.
+/// Returns the time until the sidebar has its schemas.
+priv fn connect_like_the_app(dir: str, timer_ms: u64) -> u64 needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let h = host.open("$dir/config", "$dir/scratch")
+    defer h.shutdown()
+    let s = app.App.new([])
+    let form = app.form_of(testkit.profile(perf.BIG))
+    form.password = testkit.PASSWORD
+    s.windows[0].form = move form
+    let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+    let t0 = std.perf.now_ns()
+    app.update(mut s, app.Msg { win: 1, act: .Connect }, mut cmds)
+    while s.windows[0].sidebar.schemas.is_empty() {
+        assert perf.since_us(t0) < 20_000_000
+        let msgs: Vec<app.Msg> = []
+        let platform: Vec<app.Effect> = []
+        let effects = s.take_effects()
+        for e in move effects { h.perform(move e, mut msgs, mut platform) }
+        h.tick(mut msgs)
+        if msgs.is_empty() && s.ctx.outbox.is_empty() {
+            std.sys.Clock.sleep(if h.driver.needs_timer() { std.time.millis(timer_ms.to_i64()) } else { std.time.millis(1) })
+            continue
+        }
+        for m in move msgs {
+            let c: ui.Cmds<app.Msg> = ui.Cmds.new()
+            app.update(mut s, move m, mut c)
+        }
+    }
+    perf.since_us(t0)
+}
+
+test "[PERF-01] connect to a usable sidebar, 300 schemas" {
+    provide { pq.Libpq, std.sys.Host } {
+        require_bigcat()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let samples: Vec<u64> = []
+        for _ in 0..7 {
+            let t = testkit.start(root)
+            defer t.close()
+            fill_form(mut t, perf.BIG)
+            let t0 = std.perf.now_ns()
+            t.click(testkit.form("actions").child("connect"))
+            samples.push(perf.since_us(t0))
+            assert t.shows("> tenant_001")
+        }
+        perf.budget("PERF-01 connect to sidebar (database waited on directly, with redraws)", samples, 300)
+        // The shipped event loop adds its 20 ms connection timer on top; 1 ms shows what it costs.
+        let timed: Vec<u64> = []
+        for _ in 0..7 { timed.push(connect_like_the_app(root, 20)) }
+        perf.budget("PERF-01 connect with dbx.main's 20 ms connect timer (no drawing)", timed, 300)
+        let quick: Vec<u64> = []
+        for _ in 0..7 { quick.push(connect_like_the_app(root, 1)) }
+        perf.budget("PERF-01 the same with a 1 ms timer (no drawing)", quick, 300)
+    }
+}
+
+test "[PERF-02] expanding a schema shows its tables in under 100 ms" {
+    provide { pq.Libpq, std.sys.Host } {
+        require_bigcat()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect(perf.BIG)
+        let samples: Vec<u64> = []
+        for _ in 0..7 {
+            let t0 = std.perf.now_ns()
+            t.click_schema("tenant_001")
+            samples.push(perf.since_us(t0))
+            assert t.shows("v tenant_001") && t.shows("t20")
+            t.click_schema("tenant_001")
+            assert !t.shows("v tenant_001")
+        }
+        perf.budget("PERF-02 expand schema", samples, 100)
+    }
+}
+
+test "[PERF-02] table search answers in under 150 ms" {
+    provide { pq.Libpq, std.sys.Host } {
+        require_bigcat()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect(perf.BIG)
+        // One letter matching all 6000 tables, a common name, schema.table, and no match.
+        for term in ["t", "t07", "tenant_250.t1", "nothing_here"] {
+            let samples: Vec<u64> = []
+            for _ in 0..5 {
+                // Empty the field, so that committing the term really searches again.
+                t.click(app.search_field_id())
+                t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+                t.key(.Backspace)
+                assert t.s.app.windows[0].sidebar.search.is_empty() && t.s.app.windows[0].sidebar.matches.is_empty()
+                let t0 = std.perf.now_ns()
+                t.type_text(term)
+                samples.push(perf.since_us(t0))
+                let found = t.s.app.windows[0].sidebar.matches.len()
+                assert if term == "nothing_here" { found == 0 } else { found > 0 }
+            }
+            perf.budget("PERF-02 search '$term'", samples, 150)
+        }
+    }
+}
+
+test "[PERF-03] a grid scroll frame builds in under 4 ms" {
+    provide { pq.Libpq, std.sys.Host } {
+        require_bigcat()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect(perf.BIG)
+        t.click_schema("tenant_001")
+        t.click_table("t01")
+        assert t.shows("rows 1-300")
+        let .Some(r) = t.w.rect_of(t.grid_id()) else {
+            assert false
+            return
+        }
+        let x = r.x + r.w / 2.0
+        let y = r.y + r.h / 2.0
+        let samples: Vec<u64> = []
+        let redraws: Vec<u64> = []
+        let lowest: u64 = 0
+        for i in 0..120 {
+            let dy: f32 = if i < 80 { -72.0 } else { 72.0 }
+            let t0 = std.perf.now_ns()
+            t.send(.Wheel { x, y, dy, precise: true })
+            samples.push(perf.since_us(t0))
+            lowest = std.num.max(lowest, t.s.app.windows[0].tabs[0].grid.top)
+            let t1 = std.perf.now_ns()
+            t.paint()
+            redraws.push(perf.since_us(t1))
+        }
+        assert lowest > 100
+        perf.budget("PERF-03 scroll event to built frame (update + draw + layout, 1200x800, expanded sidebar)", samples, 4)
+        perf.budget("PERF-03 frame rebuild alone", redraws, 4)
+    }
+}
+
+test "[PERF-04] a 300-row table page opens in under 200 ms" {
+    provide { pq.Libpq, std.sys.Host } {
+        require_bigcat()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect(perf.BIG)
+        t.click_schema("tenant_001")
+        let samples: Vec<u64> = []
+        for _ in 0..7 {
+            let t0 = std.perf.now_ns()
+            t.click_table("t01")
+            samples.push(perf.since_us(t0))
+            assert t.shows("rows 1-300") && t.shows("row 1")
+            t.cmd('w')
+            assert t.s.app.windows[0].tabs.is_empty()
+        }
+        perf.budget("PERF-04 open a 300-row page of a 100k-row table", samples, 200)
+        // What one open costs on the server side.
+        let before = t.s.app.log.len()
+        t.click_table("t01")
+        for k in before..t.s.app.log.len() {
+            let e = t.s.app.log[k]
+            perf.note("PERF-04 statement ${e.ms} ms, ${e.rows} rows, ${e.origin}: ${grid.display_text(e.sql, 60)}")
+        }
+    }
+}
+
+/// The catalog statements a fresh connection to `db` sends.
+priv fn catalog_on_connect(dir: str, db: str) -> Vec<str> needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let t = testkit.start(dir)
+    defer t.close()
+    t.connect(db)
+    assert t.shows("postgres@127.0.0.1:54329/$db") && !t.s.app.windows[0].sidebar.schemas.is_empty()
+    let out: Vec<str> = []
+    for e in t.s.app.log { out.push(e.sql.clone()) }
+    out
+}
+
+test "[PERF-05] catalog queries on connect do not grow with the number of schemas" {
+    provide { pq.Libpq, std.sys.Host } {
+        require_bigcat()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let big = catalog_on_connect(root, perf.BIG)
+        let small = catalog_on_connect(root, perf.SMALL)
+        perf.note("PERF-05 statements on connect: ${big.len()} with 300 schemas, ${small.len()} with the '${perf.SMALL}' database")
+        assert big == small
+        assert big == [model.SCHEMAS_SQL]
+    }
+}
+
+/// Three windows on `bigcat`, each with a 300-row table open.
+test "[PERF-06] three windows with a table each stay under 200 MB and leave nothing to poll" {
+    provide { pq.Libpq, std.sys.Host } {
+        require_bigcat()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        let before = perf.rss_kb()
+        for win in 1..4 {
+            if win > 1 {
+                t.cmd('n')
+                t.s.win = win
+                t.paint()
+            }
+            t.connect(perf.BIG)
+            t.click_schema("tenant_001")
+            t.click_table("t01")
+            assert t.shows("rows 1-300")
+        }
+        assert t.s.app.windows.len() == 3
+        // Idle: no connect timer and no socket to watch, so the event loop sleeps.
+        assert t.host.driver.idle() && !t.host.driver.needs_timer() && t.host.driver.watched().is_empty()
+        assert t.s.app.ctx.outbox.is_empty()
+        if perf.rss_kb() is .Some(after) {
+            let start = before ?? 0
+            perf.note("PERF-06 headless test process: ${start / 1024} MB before, ${after / 1024} MB with 3 windows (no GPU, fonts or glyph cache)")
+            assert after < 200 * 1024
+        }
+    }
+}

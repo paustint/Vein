@@ -1,0 +1,129 @@
+# Product spec
+
+A fast, native-feeling PostgreSQL client for macOS, written in Blood. Postgres only.
+Linux is a development/test host and a nice-to-have target.
+
+**Principles**
+1. Never pay for what you did not open (catalog, rows, counts).
+2. Nothing writes to the database without a visible, previewable action.
+3. Transaction state is always on screen.
+4. Files are files: scratch SQL is plain `.sql` in a folder the user chose.
+5. Few settings, good defaults.
+
+Each requirement has an ID. **P0** = first daily-usable release, **P1** = next, **P2** = later.
+A requirement is done only when a test named with its ID passes (see ../TESTING.md).
+
+## Connections (CONN)
+| ID | P | Requirement |
+|---|---|---|
+| CONN-01 | P0 | Create, edit, duplicate, delete saved connections; folders, search, colour, environment tag (dev/staging/prod) |
+| CONN-02 | P0 | Paste a `postgres://` URL to fill the form; copy a connection as URL (password omitted) |
+| CONN-03 | P0 | Password in macOS Keychain, never in the config file or logs |
+| CONN-04 | P0 | SSL modes and root cert as libpq supports them; connection errors shown verbatim with SQLSTATE |
+| CONN-05 | P1 | SSH tunnel using system `ssh` (respects ~/.ssh/config, agent, jump hosts) |
+| CONN-06 | P1 | Startup SQL per connection |
+| CONN-07 | P0 | Connect and disconnect never freeze the UI; lost connection is shown and can be reconnected |
+
+## Windows and navigation (WIN)
+| ID | P | Requirement |
+|---|---|---|
+| WIN-01 | P0 | Multiple windows, each bound to one connection + database with its own session |
+| WIN-02 | P0 | In-window tabs (table, query) |
+| WIN-03 | P0 | Command palette / quick open (cmd-P) over tables, schemas, scratch files, commands |
+| WIN-04 | P0 | Every action reachable by keyboard |
+| WIN-05 | P1 | Restore windows and tabs after restart |
+
+## Catalog browsing (CAT)
+| ID | P | Requirement |
+|---|---|---|
+| CAT-01 | P0 | On connect load schema names only |
+| CAT-02 | P0 | Load a schema's relations only when it is expanded |
+| CAT-03 | P0 | Load columns/indexes/constraints only when a table is opened |
+| CAT-04 | P0 | Search tables across all schemas with one bounded server-side query, independent of what is loaded |
+| CAT-05 | P0 | Filter the schema list; pin and hide schemas per connection |
+| CAT-06 | P1 | On-disk catalog cache shown instantly, refreshed in background; manual refresh |
+| CAT-07 | P1 | Structure view: columns, indexes, constraints, foreign keys, DDL |
+| CAT-08 | P2 | Views, functions, sequences, types, extensions in the tree |
+
+## Table data (DATA)
+| ID | P | Requirement |
+|---|---|---|
+| DATA-01 | P0 | Virtualized grid with row and column scrolling |
+| DATA-02 | P0 | Paging (default 300 rows): keyset on a unique key, OFFSET otherwise; never an automatic count(*) |
+| DATA-03 | P0 | Sort by column(s), server side |
+| DATA-04 | P0 | Quick filter per column (equals, contains, null, in list) and filter from a cell's value |
+| DATA-05 | P0 | Free-form WHERE box with history |
+| DATA-06 | P0 | Show/hide and find columns |
+| DATA-07 | P0 | NULL visibly distinct from empty string; large/JSON values open in a viewer |
+| DATA-08 | P1 | Record sidebar (one row as a form) |
+| DATA-09 | P1 | Follow a foreign key |
+| DATA-10 | P1 | Resize and reorder columns, remembered per table |
+
+## Editing and transactions (EDIT)
+| ID | P | Requirement |
+|---|---|---|
+| EDIT-01 | P0 | Inline edit, insert, duplicate, delete rows as STAGED changes, highlighted |
+| EDIT-02 | P0 | Preview the exact SQL before applying |
+| EDIT-03 | P0 | Apply in one transaction (cmd-S); any mismatch rolls back everything |
+| EDIT-04 | P0 | Optimistic concurrency with `xmin`; a conflict names the row |
+| EDIT-05 | P0 | No primary key or non-null unique key means read-only, with the reason shown |
+| EDIT-06 | P0 | Staged changes survive paging, sorting and filtering |
+| EDIT-07 | P0 | Manual-commit mode with Commit/Rollback; state (idle / in tx / failed) and age always visible |
+| EDIT-08 | P0 | Closing a window or quitting with staged changes or an open transaction asks first |
+
+## SQL and scratch files (SQL)
+| ID | P | Requirement |
+|---|---|---|
+| SQL-01 | P0 | New scratch tab instantly; autosaved to a real `.sql` file in a user-chosen folder |
+| SQL-02 | P0 | Sidebar of scratch files with folders; rename, delete, open any external `.sql` |
+| SQL-03 | P0 | Pick up external edits; never silently overwrite a newer file |
+| SQL-04 | P0 | Editor: selection, clipboard, undo/redo, line numbers, keyword highlighting |
+| SQL-05 | P0 | Run statement at cursor or selection (cmd-Enter); multiple results |
+| SQL-06 | P0 | Cancel a running query |
+| SQL-07 | P0 | Row cap on ad-hoc results without rewriting the user's SQL |
+| SQL-08 | P0 | Errors point at the offending position |
+| SQL-09 | P1 | Schema-aware autocomplete from loaded catalog |
+| SQL-10 | P1 | EXPLAIN view; formatter |
+
+## Logging (LOG)
+| ID | P | Requirement |
+|---|---|---|
+| LOG-01 | P0 | Every statement sent is logged: time, connection, origin (user / app catalog / edit), duration, rows, error |
+| LOG-02 | P0 | Log panel with filter by origin; log also written to a JSONL file with rotation |
+| LOG-03 | P1 | Searchable query history; reopen into a scratch tab |
+
+## Copy, export, import (IO)
+| ID | P | Requirement |
+|---|---|---|
+| IO-01 | P0 | Copy selection as TSV, CSV, JSON |
+| IO-02 | P0 | Copy special: INSERT, UPDATE, IN (...) list, WHERE clause, Markdown |
+| IO-03 | P1 | Export table/query (with current filter) to CSV, JSON, SQL, streamed |
+| IO-04 | P1 | Import CSV and JSON: preview, column mapping, NULL vs empty control, one transaction, error with line number |
+| IO-05 | P1 | pg_dump / pg_restore wrapper with version check, showing the exact command |
+
+## Safety (SAFE)
+| ID | P | Requirement |
+|---|---|---|
+| SAFE-01 | P0 | Read-only connection flag (`default_transaction_read_only`; editing UI disabled). A guard rail, not a security boundary |
+| SAFE-02 | P0 | Prod connections are visibly coloured and default to manual commit |
+| SAFE-03 | P0 | Confirm UPDATE/DELETE without WHERE and destructive DDL on prod |
+
+## DDL UI (DDL), least important
+| ID | P | Requirement |
+|---|---|---|
+| DDL-01 | P2 | Create/alter/drop schema, table, column, index with SQL preview |
+
+## Performance budgets (PERF)
+Measured on the 300-schema / 6000-table fixture, release build, local server.
+
+| ID | P | Budget |
+|---|---|---|
+| PERF-01 | P0 | Connect to usable sidebar < 300 ms |
+| PERF-02 | P0 | Expand schema < 100 ms; table search < 150 ms |
+| PERF-03 | P0 | Grid scroll frame build < 4 ms |
+| PERF-04 | P0 | Open a 300-row table page < 200 ms |
+| PERF-05 | P0 | Catalog queries issued on connect do not grow with schema count |
+| PERF-06 | P1 | Idle memory < 200 MB with 3 windows; idle CPU ~0 |
+
+## Not doing (for now)
+Other databases, ER diagrams, user/role admin, AI features, sync, plugins.

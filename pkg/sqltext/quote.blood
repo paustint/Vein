@@ -1,0 +1,56 @@
+namespace sqltext
+
+/// Postgres text cannot contain NUL; `at` is the byte offset of the first one.
+@derive(Copy, Eq)
+pub struct NulByte { pub at: u64 }
+
+pub fn check_nul(s: str) fails { NulByte } {
+    for i in 0..s.len() {
+        if s.byte(i) == 0 { fail NulByte { at: i } }
+    }
+}
+
+/// Always double-quotes, so keywords and mixed case survive.
+pub fn quote_ident(name: str) -> str fails { NulByte } {
+    check_nul(name)?
+    let out = std.bytes.Bytes.with_capacity(name.len() + 2)
+    out.push_byte('"')
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '"' { out.push_byte('"') }
+        out.push_byte(c)
+    }
+    out.push_byte('"')
+    utf8_text(out)
+}
+
+/// A string literal that means the same with `standard_conforming_strings` on or off:
+/// plain `'..'` without backslashes, `E'..'` with them (as PQescapeLiteral does).
+pub fn quote_literal(value: str) -> str fails { NulByte } {
+    check_nul(value)?
+    let escape = value.contains("\\")
+    let out = std.bytes.Bytes.with_capacity(value.len() + 3)
+    if escape { out.push_byte('E') }
+    out.push_byte('\'')
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '\'' { out.push_byte('\'') }
+        if c == '\\' { out.push_byte('\\') }
+        out.push_byte(c)
+    }
+    out.push_byte('\'')
+    utf8_text(out)
+}
+
+/// Schema-qualified, quoted name. An empty schema leaves the name unqualified.
+pub fn quote_qualified(schema: str, name: str) -> str fails { NulByte } {
+    if schema.is_empty() { return quote_ident(name)? }
+    let s = quote_ident(schema)?
+    let n = quote_ident(name)?
+    "$s.$n"
+}
+
+/// Bytes assembled from whole UTF-8 sequences of valid input.
+fn utf8_text(b: std.bytes.Bytes) -> str {
+    b.to_str() ?? ""
+}

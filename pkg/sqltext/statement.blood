@@ -1,0 +1,215 @@
+namespace sqltext
+
+/// One statement: from its first token that is not a comment through its `;`
+/// (or its last such token when unterminated).
+@derive(Copy, Eq)
+pub struct Statement {
+    pub start: u64
+    pub end: u64
+}
+
+@derive(Copy, Eq)
+pub enum Hazard {
+    UpdateWithoutWhere
+    DeleteWithoutWhere
+    Drop
+    Truncate
+    AlterDrop
+}
+
+@derive(Copy, Eq)
+pub struct HazardFinding {
+    pub hazard: Hazard
+    pub statement: Statement
+}
+
+/// A code token of one statement: lowercased text for words and punctuation, empty
+/// for strings, numbers and quoted identifiers so they can never look like SQL.
+priv struct Word {
+    text: str
+    start: u64
+    end: u64
+    depth: u64
+}
+
+/// Splits at top-level `;`. Semicolons inside parentheses (`CREATE RULE`) and inside
+/// `BEGIN ATOMIC .. END` routine bodies do not split. Comment-only and empty
+/// statements are dropped.
+pub fn split_statements(sql: str) -> Vec<Statement> {
+    let out: Vec<Statement> = []
+    for words in statement_words(sql) {
+        out.push(Statement { start: words[0].start, end: words[words.len() - 1].end })
+    }
+    out
+}
+
+/// The statement to run for a caret at byte offset `cursor`: the one containing it,
+/// else the one that ended earlier on the same line, else the next, else the last.
+pub fn statement_at(sql: str, cursor: u64) -> Option<Statement> {
+    let prev: Option<Statement> = .None
+    for s in split_statements(sql) {
+        if s.end <= cursor {
+            prev = .Some(s)
+        } else if s.start <= cursor {
+            return .Some(s)
+        } else {
+            if prev is .Some(p) && !newline_between(sql, p.end, cursor) { return .Some(p) }
+            return .Some(s)
+        }
+    }
+    prev
+}
+
+priv fn newline_between(sql: str, a: u64, b: u64) -> bool {
+    let stop = if b < sql.len() { b } else { sql.len() }
+    let i = a
+    while i < stop {
+        if sql.byte(i) == '\n' { return true }
+        i += 1
+    }
+    false
+}
+
+/// Statements that need confirmation on a production connection. Text inside strings,
+/// dollar quotes, comments and quoted identifiers is never considered. A guard rail:
+/// it cannot see what a function or `DO` block executes.
+pub fn find_hazards(sql: str) -> Vec<HazardFinding> {
+    let out: Vec<HazardFinding> = []
+    for words in statement_words(sql) {
+        let statement = Statement { start: words[0].start, end: words[words.len() - 1].end }
+        // Plain EXPLAIN does not execute.
+        if words[0].text == "explain" && !has_analyze(words) { continue }
+        let first: view str = words[0].text
+        if first == "drop" { out.push(HazardFinding { hazard: .Drop, statement }) }
+        if first == "truncate" { out.push(HazardFinding { hazard: .Truncate, statement }) }
+        if first == "alter" && alter_drops(words) {
+            out.push(HazardFinding { hazard: .AlterDrop, statement })
+        }
+        for i in 0..words.len() {
+            if words[i].text == "delete" && word_is(words, i + 1, "from") && !has_at_depth(words, i, "where") {
+                out.push(HazardFinding { hazard: .DeleteWithoutWhere, statement })
+            }
+            if words[i].text == "update" && is_update_command(words, i) && !has_at_depth(words, i, "where") {
+                out.push(HazardFinding { hazard: .UpdateWithoutWhere, statement })
+            }
+        }
+    }
+    out
+}
+
+/// Whether any statement may change something, judged by its words: strings,
+/// comments and quoted names are not considered, and nor is what a function does.
+pub fn writes(sql: str) -> bool {
+    let reads: Vec<str> = ["select", "show", "explain", "with", "begin", "commit", "rollback", "set", "table", "values"]
+    for words in statement_words(sql) {
+        let first = ""
+        for w in words {
+            // A statement may open with brackets.
+            if w.text != "(" {
+                first = w.text.clone()
+                break
+            }
+        }
+        // Words that are not SQL at all (a lone string or name) change nothing.
+        if first.is_empty() || first == ";" { continue }
+        if !reads.contains(first) { return true }
+        if first == "explain" && !has_analyze(words) { continue }
+        for i in 0..words.len() {
+            let text: view str = words[i].text
+            if text == "insert" || text == "delete" || text == "merge" || text == "into" { return true }
+            if first == "explain" && (text == "create" || text == "execute" || text == "declare" || text == "refresh") { return true }
+            // `for update` and `for no key update` only lock.
+            if text == "update" && !(i > 0 && (word_is(words, i - 1, "for") || word_is(words, i - 1, "key"))) { return true }
+        }
+    }
+    false
+}
+
+priv fn word_is(words: Vec<Word>, i: u64, text: str) -> bool {
+    i < words.len() && words[i].text == text
+}
+
+priv fn has_analyze(words: Vec<Word>) -> bool {
+    for w in words {
+        if w.text == "analyze" || w.text == "analyse" { return true }
+    }
+    false
+}
+
+/// `ALTER .. DROP` that removes something holding data or rules; dropping a default,
+/// NOT NULL, identity or generation expression does not count.
+priv fn alter_drops(words: Vec<Word>) -> bool {
+    for i in 0..words.len() {
+        if words[i].text == "drop" && words[i].depth == 0 {
+            let harmless = word_is(words, i + 1, "default") || word_is(words, i + 1, "not") || word_is(words, i + 1, "identity") || word_is(words, i + 1, "expression")
+            if !harmless { return true }
+        }
+    }
+    false
+}
+
+/// Excludes `FOR UPDATE`, `ON UPDATE SET NULL`, `ON CONFLICT DO UPDATE`, MERGE's
+/// `THEN UPDATE` and privilege lists.
+priv fn is_update_command(words: Vec<Word>, i: u64) -> bool {
+    if i > 0 {
+        let before: view str = words[i - 1].text
+        if before == "for" || before == "on" || before == "do" || before == "then" || before == "key" { return false }
+    }
+    has_at_depth(words, i, "set")
+}
+
+/// Is `text` later in the same parenthesis level as `words[from]`?
+priv fn has_at_depth(words: Vec<Word>, from: u64, text: str) -> bool {
+    let depth = words[from].depth
+    let i = from + 1
+    while i < words.len() && words[i].depth >= depth {
+        if words[i].depth == depth && words[i].text == text { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn statement_words(sql: str) -> Vec<Vec<Word>> {
+    let out: Vec<Vec<Word>> = []
+    let current: Vec<Word> = []
+    let parens: u64 = 0
+    let blocks: u64 = 0
+    for t in tokenize(sql) {
+        if t.kind is .Comment { continue }
+        let text = word_text(sql, t)
+        if text == ")" && parens > 0 { parens -= 1 }
+        if (t.kind is .Keyword) && defines_routine(current) {
+            // A parameter may be named `begin`; a body never opens inside parentheses.
+            if (text == "begin" && parens == 0) || (text == "case" && blocks > 0) { blocks += 1 }
+            if text == "end" && blocks > 0 { blocks -= 1 }
+        }
+        let ends = text == ";" && parens == 0 && blocks == 0
+        let opens = text == "("
+        // A lone `;` is an empty statement.
+        if !(ends && current.is_empty()) {
+            current.push(Word { text, start: t.start, end: t.end, depth: parens })
+        }
+        if opens { parens += 1 }
+        if ends && !current.is_empty() {
+            out.push(std.mem.take(mut current))
+            parens = 0
+        }
+    }
+    if !current.is_empty() { out.push(move current) }
+    out
+}
+
+priv fn word_text(sql: str, t: Token) -> str {
+    if t.kind is .Keyword | .Ident | .Punct {
+        if sql.byte(t.start) == '"' { return "" }
+        lower_word(sql, t.start, t.end)
+    } else {
+        ""
+    }
+}
+
+priv fn defines_routine(words: Vec<Word>) -> bool {
+    if !word_is(words, 0, "create") { return false }
+    let i: u64 = if word_is(words, 1, "or") { 3 } else { 1 }
+    word_is(words, i, "function") || word_is(words, i, "procedure")
+}

@@ -1,0 +1,138 @@
+/// The schema list: filter, pins, hidden schemas and keyboard movement (CAT-05).
+namespace app
+
+pub struct SchemaRow {
+    /// Position in `sidebar.schemas`.
+    pub at: u64
+    pub pinned: bool
+    pub hidden: bool
+}
+
+pub fn schema_field_id() -> ui.Id { ui.key("win").child("all").child("page").child("cols").child("side").child("filter") }
+
+/// The schemas the sidebar lists, in order: pinned first, each group by name.
+pub fn listed_schemas(s: app.App, i: u64) -> Vec<app.SchemaRow> {
+    let w = s.windows[i]
+    let side = w.sidebar
+    let key = w.profile.account()
+    let term = std.text.ascii_lower_str(side.search.trim().clone())
+    let pinned: Vec<app.SchemaRow> = []
+    let rest: Vec<app.SchemaRow> = []
+    for n in 0..side.schemas.len() {
+        let schema = side.schemas[n]
+        if schema.system && !side.show_system { continue }
+        if !model.schema_matches(schema.name, side.filter) { continue }
+        if !term.is_empty() && !std.text.ascii_lower_str(schema.name).contains(term) { continue }
+        let hidden = s.ctx.prefs.is_hidden(key, schema.name)
+        if hidden && !side.show_hidden { continue }
+        let pin = s.ctx.prefs.is_pinned(key, schema.name)
+        if side.pinned_only && !pin { continue }
+        let row = app.SchemaRow { at: n, pinned: pin, hidden }
+        if pin { pinned.push(move row) } else { rest.push(move row) }
+    }
+    for r in rest { pinned.push(app.SchemaRow { at: r.at, pinned: r.pinned, hidden: r.hidden }) }
+    pinned
+}
+
+pub fn save_prefs(mut x: app.Ctx) {
+    x.outbox.push(app.Effect.SavePrefs { json: model.encode_prefs(x.prefs) })
+}
+
+pub fn set_filter(mut w: app.Win, text: str) {
+    w.sidebar.filter = text.clone()
+    w.sidebar.top = 0
+    w.sidebar.cursor = if text.trim().is_empty() { .None } else { .Some(0) }
+}
+
+priv fn cursor_schema(s: app.App, i: u64) -> Option<str> {
+    let rows = app.listed_schemas(s, i)
+    let c = s.windows[i].sidebar.cursor ?? 0
+    if c >= rows.len() { return .None }
+    .Some(s.windows[i].sidebar.schemas[rows[c].at].name.clone())
+}
+
+pub fn move_cursor(mut s: app.App, i: u64, delta: i64) {
+    let n = app.listed_schemas(s, i).len()
+    if n == 0 { return }
+    let next: u64 = match s.windows[i].sidebar.cursor {
+        .None => 0
+        .Some(c) => if delta < 0 { c - std.num.min(c, (0 - delta).to_u64()) } else { std.num.min(c + delta.to_u64(), n - 1) }
+    }
+    s.windows[i].sidebar.cursor = .Some(next)
+}
+
+pub fn toggle_cursor(mut s: app.App, i: u64) {
+    if cursor_schema(s, i) is .Some(name) {
+        for n in 0..s.windows[i].sidebar.schemas.len() {
+            if s.windows[i].sidebar.schemas[n].name == name {
+                let oid = s.windows[i].sidebar.schemas[n].oid.clone()
+                app.toggle_schema(mut s.ctx, mut s.windows[i], oid)
+                return
+            }
+        }
+    }
+}
+
+pub fn pin(mut s: app.App, i: u64, name: str) {
+    let key = s.windows[i].profile.account()
+    let on = !s.ctx.prefs.is_pinned(key, name)
+    s.ctx.prefs.set_pinned(key, name, on)
+    app.save_prefs(mut s.ctx)
+}
+
+pub fn hide(mut s: app.App, i: u64, name: str) {
+    let key = s.windows[i].profile.account()
+    let on = !s.ctx.prefs.is_hidden(key, name)
+    s.ctx.prefs.set_hidden(key, name, on)
+    app.save_prefs(mut s.ctx)
+}
+
+pub fn pin_cursor(mut s: app.App, i: u64) {
+    if cursor_schema(s, i) is .Some(name) { app.pin(mut s, i, name) }
+}
+
+pub fn hide_cursor(mut s: app.App, i: u64) {
+    if cursor_schema(s, i) is .Some(name) { app.hide(mut s, i, name) }
+}
+
+/// Pins or hides every listed schema, for narrowing hundreds of them at once.
+pub fn mark_matching(mut s: app.App, i: u64, hide_them: bool) {
+    let key = s.windows[i].profile.account()
+    let names: Vec<str> = []
+    for r in app.listed_schemas(s, i) { names.push(s.windows[i].sidebar.schemas[r.at].name.clone()) }
+    for name in names {
+        if hide_them { s.ctx.prefs.set_hidden(key, name, true) } else { s.ctx.prefs.set_pinned(key, name, true) }
+    }
+    if names.len() > 0 {
+        s.windows[i].sidebar.filter = ""
+        s.windows[i].sidebar.cursor = .None
+        s.windows[i].sidebar.top = 0
+        app.save_prefs(mut s.ctx)
+    }
+}
+
+pub fn unhide_all(mut s: app.App, i: u64) {
+    s.ctx.prefs.unhide_all(s.windows[i].profile.account())
+    app.save_prefs(mut s.ctx)
+}
+
+/// Expands a schema and moves the list to it.
+pub fn reveal(mut s: app.App, i: u64, name: str) {
+    s.windows[i].sidebar.filter = ""
+    s.windows[i].sidebar.search = ""
+    s.windows[i].sidebar.matches = []
+    let rows = app.listed_schemas(s, i)
+    for n in 0..rows.len() {
+        if s.windows[i].sidebar.schemas[rows[n].at].name == name {
+            s.windows[i].sidebar.cursor = .Some(n)
+        }
+    }
+    for schema in s.windows[i].sidebar.schemas {
+        if schema.name != name { continue }
+        let oid = schema.oid.clone()
+        let open = false
+        for node in s.windows[i].sidebar.open { if node.oid == oid { open = true } }
+        if !open { app.toggle_schema(mut s.ctx, mut s.windows[i], oid) }
+        return
+    }
+}

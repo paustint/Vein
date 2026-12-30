@@ -1,0 +1,336 @@
+/// Files, saved connections, the log, pg_dump, foreign keys, records and structure.
+namespace testkit
+
+priv fn tl_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.customer(id int primary key, name text not null);
+        insert into shop.customer values (1, 'ada'), (2, 'bea');
+        create table shop.sale(id int primary key, customer int references shop.customer(id), total numeric(8,2) default 0 check (total >= 0));
+        create index sale_total on shop.sale(total);
+        insert into shop.sale values (10, 2, 5), (11, null, 6);
+        create view shop.big as select * from shop.sale where total > 5;
+        """)
+}
+
+priv fn tl_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn tl_value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "NULL" }
+}
+
+priv fn tl_open(mut t: testkit.Harness, db: str, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table(name)
+}
+
+priv fn dialog_button(name: str) -> ui.Id { testkit.in_body("dialog").child("actions").child(name) }
+
+priv fn saved(p: u64, name: str) -> ui.Id { testkit.root().child("connect").child("saved").index(p).child(name) }
+
+priv fn tl_read(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match move text { .Some(s) => s, .None => "<missing>" }
+}
+
+test "[SQL-02] rename, delete and open .sql files, inside and outside the scratch folder" {
+    provide { pq.Libpq, std.sys.Host } {
+        tl_seed("dbx_tl_files")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch")?
+        std.sys.Fs.make_dir_all("$root/elsewhere")?
+        std.sys.write_text("$root/scratch/old.sql", "select 1")?
+        std.sys.write_text("$root/elsewhere/outside.sql", "select 2 as outside")?
+        std.sys.write_text("$root/elsewhere/notes.txt", "secret")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_tl_files")
+        t.click(testkit.side("frold.sql").child("fold.sql"))
+        t.click(testkit.side("frold.sql").child("rename"))
+        t.fill(app.name_field_id(), "monthly")
+        t.key(.Enter)
+        assert tl_read("$root/scratch/monthly.sql") == "select 1" && tl_read("$root/scratch/old.sql") == "<missing>"
+        assert t.s.app.windows[0].tabs[0].title == "monthly.sql" && t.shows("monthly.sql")
+        t.cmd('o')
+        t.type_text("$root/elsewhere/notes.txt")
+        t.key(.Enter)
+        assert t.shows("Only .sql files") && !t.shows("secret")
+        t.fill(app.name_field_id(), "$root/elsewhere/outside.sql")
+        t.key(.Enter)
+        assert t.shows("select 2 as outside")
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.key(.End, ui.Mods { cmd: true })
+        t.type_text(" -- kept")
+        assert tl_read("$root/elsewhere/outside.sql").contains("-- kept")
+        t.click(testkit.side("frmonthly.sql").child("delete"))
+        assert t.shows("Delete monthly.sql?")
+        t.click(dialog_button("close"))
+        assert tl_read("$root/scratch/monthly.sql") == "select 1"
+        t.click(testkit.side("frmonthly.sql").child("delete"))
+        t.click(dialog_button("confirm"))
+        assert tl_read("$root/scratch/monthly.sql") == "<missing>" && !t.shows("monthly.sql")
+        tl_drop("dbx_tl_files")
+    }
+}
+
+test "[SQL-03] outside edits are picked up, and a newer file is never overwritten" {
+    provide { pq.Libpq, std.sys.Host } {
+        tl_seed("dbx_tl_external")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_tl_external")
+        t.cmd('t')
+        t.type_text("select 1")
+        t.cmd('t')
+        t.type_text("select 2")
+        std.sys.write_text("$root/scratch/query-1.sql", "select 'from vim'")?
+        t.chord('[')
+        assert t.shows("Reloaded") && t.s.app.windows[0].tabs[0].query.editor.text() == "select 'from vim'"
+        std.sys.write_text("$root/scratch/query-1.sql", "select 'again'")?
+        t.cmd('r')
+        assert t.s.app.windows[0].tabs[0].query.editor.text() == "select 'again'"
+        // Changed on disk while the tab is showing: typing must not clobber it.
+        std.sys.write_text("$root/scratch/query-1.sql", "select 'theirs'")?
+        t.type_text(" mine")
+        assert tl_read("$root/scratch/query-1.sql") == "select 'theirs'"
+        assert tl_read("$root/scratch/query-1.sql.conflict").contains("mine") && t.shows("changed on disk")
+        t.chord(']')
+        t.chord('[')
+        assert t.s.app.windows[0].tabs[0].query.editor.text().contains("mine")
+        t.click(testkit.in_body("actions").child("reload"))
+        assert t.s.app.windows[0].tabs[0].query.editor.text() == "select 'theirs'"
+        tl_drop("dbx_tl_external")
+    }
+}
+
+test "[LOG-02] the log filters by origin and its file rotates" {
+    provide { pq.Libpq, std.sys.Host } {
+        tl_seed("dbx_tl_log")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        tl_open(mut t, "dbx_tl_log", "sale")
+        t.chord('l')
+        assert t.shows("catalog  ") && t.shows("data  ")
+        let button = testkit.root().child("cols").child("main").child("log").child("filters")
+        t.click(button.child("o_data"))
+        assert t.shows("data  ") && !t.shows("catalog  ")
+        t.click(button.child("o_user"))
+        assert !t.shows("data  ")
+        t.host.driver.log_max = 400
+        t.cmd('r')
+        t.cmd('r')
+        assert tl_read("$root/config/log.jsonl.1").contains("\"origin\"")
+        assert tl_read("$root/config/log.jsonl").len() < 1500
+        tl_drop("dbx_tl_log")
+    }
+}
+
+test "[CONN-01] edit, duplicate, search and delete saved connections, with their environment" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.fill(testkit.form("name"), "shop")
+        t.fill(testkit.form("folder"), "work")
+        t.fill(testkit.form("password"), "hunter2")
+        t.click(testkit.form("env"))
+        t.click(testkit.form("actions").child("save"))
+        assert t.shows("[staging] shop") && t.shows("work")
+        t.click(saved(0, "edit"))
+        t.fill(testkit.form("name"), "store")
+        t.click(testkit.form("actions").child("save"))
+        assert t.s.app.profiles.len() == 1 && t.s.app.profiles[0].name == "store" && t.s.app.profiles[0].env == "staging"
+        t.click(saved(0, "duplicate"))
+        assert t.s.app.profiles.len() == 2 && t.shows("store copy")
+        t.fill(testkit.root().child("connect").child("saved").child("search"), "copy")
+        assert t.shows("store copy") && !t.shows("[staging] store[") && app.listed_profiles(t.s.app, 0).len() == 1
+        t.click(saved(1, "forget"))
+        assert t.shows("Delete the saved connection store copy?")
+        t.click(testkit.root().child("body").child("dialog").child("actions").child("confirm"))
+        assert t.s.app.profiles.len() == 1
+        // The original still uses the same password, so it stays.
+        assert t.keychain.len() == 1
+        let file = tl_read("$root/config/connections.json")
+        assert file.contains("store") && file.contains("staging") && !file.contains("hunter2")
+    }
+}
+
+test "[CONN-02] copy a connection as a URL without the password" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("url"), "postgres://u:topsecret@db.example:6432/app?sslmode=require")
+        t.click(testkit.form("apply_url"))
+        t.click(testkit.form("actions").child("save"))
+        t.click(saved(0, "url"))
+        assert t.clipboard == "postgresql://u@db.example:6432/app?sslmode=require"
+    }
+}
+
+test "[CONN-04] the root certificate and SSL mode reach libpq, and its error shows as is" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("port"), "54329")
+        t.fill(testkit.form("host"), testkit.HOST)
+        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.fill(testkit.form("sslmode"), "require")
+        t.fill(testkit.form("rootcert"), "/no/such/ca.pem")
+        t.click(testkit.form("actions").child("connect"))
+        assert t.shows("does not support SSL")
+        let p = t.s.app.windows[0].profile
+        assert p.conninfo("x").contains("sslrootcert='/no/such/ca.pem'") && p.url().contains("sslrootcert=")
+    }
+}
+
+test "[CONN-06] startup SQL runs on every connect, and a failure says so" {
+    provide { pq.Libpq, std.sys.Host } {
+        tl_seed("dbx_tl_startup")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("startup"), "set search_path = shop")
+        t.connect("dbx_tl_startup")
+        t.cmd('t')
+        t.type_text("select name from customer where id = 1")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("ada")
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        t.fill(testkit.form("startup"), "set nonsense = 1")
+        t.connect("dbx_tl_startup")
+        assert t.shows("Startup SQL failed")
+        tl_drop("dbx_tl_startup")
+    }
+}
+
+test "[IO-05] dump a table with pg_dump and restore it, showing the command" {
+    provide { pq.Libpq, std.sys.Host } {
+        tl_seed("dbx_tl_dump")
+        tl_drop("dbx_tl_restore")
+        testkit.exec("postgres", "create database dbx_tl_restore")
+        testkit.exec("dbx_tl_restore", "create schema shop")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        tl_open(mut t, "dbx_tl_dump", "customer")
+        t.run_command("pg_dump")
+        assert t.shows("--table=") && t.shows("--no-password") && !t.shows(testkit.PASSWORD)
+        assert t.shows("pg_dump (PostgreSQL)")
+        t.fill(testkit.in_body("dialog").child("path"), "$root/customer.sql")
+        t.click(dialog_button("run"))
+        assert t.shows("Finished")
+        let sql = tl_read("$root/customer.sql")
+        assert sql.contains("CREATE TABLE shop.customer") && sql.contains("ada") && !sql.contains("shop.sale")
+        for e in t.s.app.log { assert !e.sql.contains(testkit.PASSWORD) }
+        t.click(dialog_button("close"))
+
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        t.connect("dbx_tl_restore")
+        t.run_command("restore a dump")
+        t.fill(testkit.in_body("dialog").child("path"), "$root/customer.sql")
+        assert t.shows("psql")
+        t.click(dialog_button("run"))
+        assert t.shows("Finished")
+        assert tl_value("dbx_tl_restore", "select string_agg(name, ',' order by id) from shop.customer") == "ada,bea"
+        // Running it again fails, and the program's own words are shown.
+        t.click(dialog_button("run"))
+        assert t.shows("Failed") && t.shows("already exists")
+        tl_drop("dbx_tl_dump")
+        tl_drop("dbx_tl_restore")
+    }
+}
+
+test "[DATA-09] follow a foreign key to the row it points at" {
+    provide { pq.Libpq, std.sys.Host } {
+        tl_seed("dbx_tl_fk")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        tl_open(mut t, "dbx_tl_fk", "sale")
+        let (x, y) = t.cell(0, 1)
+        t.click_at(x, y)
+        t.cmd('b')
+        let w = t.s.app.windows[0]
+        assert w.tabs[w.active].title == "shop.customer" && w.tabs[w.active].table.base.len() == 1
+        assert t.shows("id = 2") && t.shows("bea")
+        t.chord('[')
+        let (nx, ny) = t.cell(1, 1)
+        t.click_at(nx, ny)
+        t.cmd('b')
+        assert t.shows("This reference is NULL")
+        tl_drop("dbx_tl_fk")
+    }
+}
+
+test "[DATA-08] one row as a form, whose fields stage edits" {
+    provide { pq.Libpq, std.sys.Host } {
+        tl_seed("dbx_tl_record")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        tl_open(mut t, "dbx_tl_record", "customer")
+        let (x, y) = t.cell(1, 1)
+        t.click_at(x, y)
+        t.cmd('i')
+        assert t.shows("Row 2 (cmd-I closes)")
+        let w = t.s.app.windows[0]
+        let page = w.tabs[w.active].table.loaded
+        t.fill(testkit.root().child("cols").child("record").child("fields").child("f1-$page"), "beatrix")
+        assert t.shows("Apply 1… (cmd-S)")
+        t.cmd('s')
+        t.cmd('s')
+        assert tl_value("dbx_tl_record", "select name from shop.customer where id = 2") == "beatrix"
+        tl_drop("dbx_tl_record")
+    }
+}
+
+test "[CAT-07] structure shows indexes, constraints, keys and DDL" {
+    provide { pq.Libpq, std.sys.Host } {
+        tl_seed("dbx_tl_struct")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        tl_open(mut t, "dbx_tl_struct", "sale")
+        for e in t.s.app.log { assert !e.sql.contains("pg_get_indexdef") }
+        t.click(testkit.action("structure"))
+        assert t.shows("sale_total") && t.shows("CHECK") && t.shows("references shop.customer (id)") && t.shows("numeric(8,2)")
+        t.click(testkit.in_body("structure_bar").child("ddl"))
+        let ddl = t.clipboard.clone()
+        assert ddl.contains("create table \"shop\".\"sale\"") && ddl.contains("default 0") && ddl.contains("FOREIGN KEY") && ddl.contains("CREATE INDEX sale_total")
+        assert !ddl.contains("CREATE UNIQUE INDEX sale_pkey")
+        // What it says can be run as it stands.
+        testkit.exec("dbx_tl_struct", "drop table shop.sale cascade")
+        testkit.exec("dbx_tl_struct", ddl)
+        tl_drop("dbx_tl_struct")
+    }
+}

@@ -1,0 +1,39 @@
+namespace slice
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        provide { Pq } {
+            let h = pq_start("host=127.0.0.1 port=54329 user=postgres password=testpw dbname=bigcat")
+            let r = ui.app.Runner.open<Win, Msg>()
+            defer r.close()
+            let s = App {}
+            let fd = Pq.socket(h)
+            // One connection here for the POC: the socket is watched only while a query is in flight.
+            let waiting: Option<Win> = .None
+            while r.next(mut s, { s, mut sh => {
+                shell(s, mut sh)
+                if waiting is .Some(w) { sh.fd(fd, Msg.Ready { win: w }) }
+            } }, draw, update) {
+                let todo = std.mem.replace(mut s.outbox, [])
+                for e in move todo {
+                    match move e {
+                        .Query { win, sql } => {
+                            let _ = Pq.send(h, std.bytes.of_str(sql).view_of())
+                            waiting = .Some(win)
+                        }
+                    }
+                }
+                if waiting is .Some(w) {
+                    let _ = Pq.consume(h)
+                    if Pq.busy(h) == 0 {
+                        let rows = pq_collect(h)
+                        let _ = r.send(mut s, w, Msg.Rows { win: w, rows }, update)
+                        waiting = .None
+                    }
+                }
+            }
+            Pq.finish(h)
+            0
+        }
+    }
+}

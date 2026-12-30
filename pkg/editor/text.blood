@@ -1,0 +1,162 @@
+/// Pure UTF-8 text geometry: line index, display cells, grapheme and word motion.
+namespace editor
+
+/// Spaces per indent step and the display width of a tab stop.
+pub const TAB_WIDTH: u64 = 4
+
+/// Byte offsets where each line starts (always at least `[0]`).
+priv fn index_lines(text: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { out.push(i + 1) }
+    }
+    out
+}
+
+/// Update a line index across one splice without rescanning the whole document.
+priv fn splice_lines(lines: Vec<u64>, text: str, delta: ui.doc.EditDelta) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(lines.len() + 4)
+    let i: u64 = 0
+    while i < lines.len() && lines[i] <= delta.at {
+        out.push(lines[i])
+        i += 1
+    }
+    for p in delta.at..delta.at + delta.inserted_len {
+        if text.byte(p) == '\n' { out.push(p + 1) }
+    }
+    let gone = delta.at + delta.deleted_len
+    while i < lines.len() && lines[i] <= gone { i += 1 }
+    while i < lines.len() {
+        out.push(lines[i] - delta.deleted_len + delta.inserted_len)
+        i += 1
+    }
+    out
+}
+
+/// Index of the line containing byte `at`.
+priv fn line_of(lines: Vec<u64>, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = lines.len()
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if lines[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// End of line `n`, excluding its newline.
+priv fn line_end(lines: Vec<u64>, len: u64, n: u64) -> u64 {
+    if n + 1 < lines.len() { lines[n + 1] - 1 } else { len }
+}
+
+priv fn first_scalar(text: str, at: u64) -> u32 {
+    std.text.decode_char(text, at).c
+}
+
+priv fn is_wide(c: u32) -> bool {
+    (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3)
+        || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60)
+        || (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1FAFF) || (c >= 0x20000 && c <= 0x3FFFD)
+}
+
+/// Display cells taken by the grapheme at `at` when it starts in column `col`.
+priv fn cell_width(text: str, at: u64, col: u64) -> u64 {
+    let b = text.byte(at)
+    if b == '\t' { return TAB_WIDTH - col % TAB_WIDTH }
+    if b < 128 { return 1 }
+    if is_wide(first_scalar(text, at)) { 2 } else { 1 }
+}
+
+priv fn step_right(text: str, at: u64) -> u64 {
+    if at >= text.len() { text.len() } else { std.text.next_grapheme(text, at) }
+}
+
+priv fn step_left(text: str, at: u64) -> u64 {
+    if at == 0 { 0 } else { std.text.prev_grapheme(text, at) }
+}
+
+/// Display column of byte `at`, counted from the line start `from`.
+priv fn column_of(text: str, from: u64, at: u64) -> u64 {
+    let i = from
+    let col: u64 = 0
+    while i < at {
+        col += cell_width(text, i, col)
+        i = step_right(text, i)
+    }
+    col
+}
+
+/// Byte offset in `[from, to]` of the last grapheme edge at or before column `goal`.
+priv fn byte_at_column(text: str, from: u64, to: u64, goal: u64) -> u64 {
+    let i = from
+    let col: u64 = 0
+    while i < to {
+        let w = cell_width(text, i, col)
+        if col + w > goal { break }
+        col += w
+        i = step_right(text, i)
+    }
+    i
+}
+
+/// Byte offset under fractional column `pos`: the nearest grapheme edge, or (with `under`)
+/// the start of the grapheme covering `pos`.
+priv fn byte_at_point(text: str, from: u64, to: u64, pos: f32, under: bool) -> u64 {
+    let i = from
+    let col: u64 = 0
+    while i < to {
+        let w = cell_width(text, i, col)
+        let edge = col.to_f32() + if under { w.to_f32() } else { w.to_f32() * 0.5 }
+        if pos < edge { break }
+        col += w
+        i = step_right(text, i)
+    }
+    i
+}
+
+/// 0 whitespace, 1 word, 2 punctuation.
+priv fn class_at(text: str, at: u64) -> u8 {
+    let b = text.byte(at)
+    if b == ' ' || b == '\t' || b == '\n' || b == '\r' { return 0 }
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128 { return 1 }
+    2
+}
+
+priv fn word_right(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && class_at(text, i) != 1 { i = step_right(text, i) }
+    while i < text.len() && class_at(text, i) == 1 { i = step_right(text, i) }
+    i
+}
+
+priv fn word_left(text: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && class_at(text, step_left(text, i)) != 1 { i = step_left(text, i) }
+    while i > 0 && class_at(text, step_left(text, i)) == 1 { i = step_left(text, i) }
+    i
+}
+
+/// The run of same-class graphemes around `at`, within `[from, to]` (double-click).
+priv fn word_around(text: str, from: u64, to: u64, at: u64) -> (u64, u64) {
+    if from == to { return (from, to) }
+    let p = if at >= to { step_left(text, to) } else { at }
+    let c = class_at(text, p)
+    let lo = p
+    while lo > from && class_at(text, step_left(text, lo)) == c { lo = step_left(text, lo) }
+    let hi = p
+    while hi < to && class_at(text, hi) == c { hi = step_right(text, hi) }
+    (lo, hi)
+}
+
+/// Turn CRLF and lone CR into LF.
+priv fn normalize_newlines(text: str) -> str {
+    if !text.contains("\r") { return text.clone() }
+    let a = text.replace("\r\n", "\n")
+    a.replace("\r", "\n")
+}
+
+priv fn spaces(n: u64) -> str {
+    let s: str = ""
+    for _i in 0..n { s.push(" ") }
+    s
+}

@@ -1,0 +1,144 @@
+namespace sqltext
+
+fn shown(t: ImportTable) -> str {
+    let out: Vec<str> = []
+    out.push(std.text.join(t.columns, ","))
+    for r in 0..t.rows.len() {
+        let cells: Vec<str> = []
+        for cell in t.rows[r] {
+            match cell {
+                .Some(v) => cells.push("<$v>"),
+                .None => cells.push("NULL"),
+            }
+        }
+        let body = std.text.join(cells, "")
+        out.push("${t.lines[r]}:$body")
+    }
+    std.text.join(out, " / ")
+}
+
+fn csv(input: str) -> str {
+    try {
+        shown(parse_csv(input, CsvOptions {})?)
+    } catch {
+        CsvError { line, fault } => {
+            let what: view str = match fault {
+                .BadDelimiter => "delimiter",
+                .UnterminatedQuote => "unterminated",
+                .TextAfterQuote => "after-quote",
+                .BareQuote => "bare-quote",
+                .FieldCount { expected, got } => "count",
+            }
+            "error $line $what"
+        },
+    }
+}
+
+fn json(input: str) -> str {
+    try {
+        shown(parse_json_rows(input)?)
+    } catch {
+        JsonImportError { line, fault } => {
+            let what: view str = match fault {
+                .Syntax => "syntax",
+                .NotArray => "not-array",
+                .NotObject { index } => "not-object",
+                .DuplicateKey { index } => "duplicate",
+            }
+            "error $line $what"
+        },
+    }
+}
+
+test "[IO-04] CSV: quotes, CRLF, BOM and embedded newlines" {
+    assert csv("a,b\r\n1,\"x,\"\"y\"\"\"\r\n\"multi\r\nline\",z\r\n3,4") == "a,b / 2:<1><x,\"y\"> / 3:<multi\r\nline><z> / 5:<3><4>"
+    assert csv("\u{FEFF}a,b\n1,2\n") == "a,b / 2:<1><2>"
+    assert csv("a,b\r1,2") == "a,b / 2:<1><2>"
+    assert csv("") == ""
+    assert csv("\u{FEFF}") == ""
+    assert csv("a,b\n") == "a,b"
+    assert csv("a,b\n1,") == "a,b / 2:<1>NULL"
+}
+
+test "[IO-04] CSV: NULL versus empty string" {
+    assert csv("a,b\n,\"\"\n") == "a,b / 2:NULL<>"
+    let text = "a,b,c\n,NULL,\"NULL\"\n"
+    assert shown(parse_csv(text, CsvOptions { null_text: .Some("NULL") })?) == "a,b,c / 2:<>NULL<NULL>"
+    assert shown(parse_csv(text, CsvOptions { null_text: .Some("NULL"), quoted_null: true })?) == "a,b,c / 2:<>NULLNULL"
+    assert shown(parse_csv(text, CsvOptions { null_text: .None })?) == "a,b,c / 2:<><NULL><NULL>"
+}
+
+test "[IO-04] CSV: custom delimiter and no header" {
+    assert shown(parse_csv("1;2,5\n3;4\n", CsvOptions { delimiter: ';', header: false })?) == "column1,column2 / 1:<1><2,5> / 2:<3><4>"
+    assert shown(parse_csv("a\tb\n1\t2", CsvOptions { delimiter: '\t' })?) == "a,b / 2:<1><2>"
+    assert (try parse_csv("a", CsvOptions { delimiter: '"' })) is .Err(_)
+}
+
+test "[IO-04] CSV: blank lines" {
+    assert csv("a,b\n\n1,2\n\n") == "a,b / 3:<1><2>"
+    assert csv("a\n\nx\n") == "a / 2:NULL / 3:<x>"
+    assert csv("\n\na,b\n1,2") == "a,b / 4:<1><2>"
+}
+
+test "[IO-04] CSV: errors carry the line" {
+    assert csv("a,b\n1,2\n3\n") == "error 3 count"
+    assert csv("a,b\n1,2,3\n") == "error 2 count"
+    assert csv("a\n1\n\"open\nstill\n") == "error 3 unterminated"
+    assert csv("a\n\"x\ny\"z\n") == "error 3 after-quote"
+    assert csv("a\n5\" pipe\n") == "error 2 bare-quote"
+}
+
+test "[IO-01] CSV output parses back exactly" (seed: u64, mut t: std.Tape) {
+    for trial in 0..100 {
+        let columns = gen_columns(mut t)
+        let rows = gen_rows(mut t, columns.len(), 4)
+        let text = copy_csv(columns, rows, true)
+        let parsed = parse_csv(text, CsvOptions {})?
+        assert same_strs(parsed.columns, columns)
+        assert same_rows(parsed.rows, rows)
+    }
+}
+
+test "[IO-01] TSV output parses back exactly" (seed: u64, mut t: std.Tape) {
+    for trial in 0..100 {
+        let columns: Vec<str> = ["x", "y"]
+        let rows = gen_rows(mut t, 2, 4)
+        let text = copy_tsv(columns, rows, true)
+        let parsed = parse_csv(text, CsvOptions { delimiter: '\t' })?
+        assert same_rows(parsed.rows, rows)
+    }
+}
+
+test "[IO-04] JSON rows: union of keys, types and NULL versus empty" {
+    assert json("[{\"a\": 1.50, \"b\": \"\"},\n {\"b\": null, \"c\": true},\n {\"a\": {\"x\": [1, 2]}, \"c\": \"q\\n\\u00e9\"}]") == "a,b,c / 1:<1.50><>NULL / 2:NULLNULL<true> / 3:<{\"x\": [1, 2]}>NULL<q\né>"
+    assert json("\u{FEFF} [ ] ") == ""
+    assert json("[\n\n{\"a\":[]}\n,\n{\"a\":12345678901234567890}]") == "a / 3:<[]> / 5:<12345678901234567890>"
+}
+
+test "[IO-04] JSON rows: errors carry the line" {
+    assert json("{\"a\":1}") == "error 1 not-array"
+    assert json("[{\"a\":1},\n 2]") == "error 2 not-object"
+    assert json("[{\"a\":1,\n\"a\":2}]") == "error 1 duplicate"
+    assert json("[{\"a\":1},\n{\"a\": }]") == "error 2 syntax"
+    assert json("[{\"a\":1}") == "error 1 syntax"
+    assert json("[{\"a\":1}]\nx") == "error 2 syntax"
+    assert json("[{\"a\":1}] []") == "error 1 syntax"
+    assert json("[{\"a\":01}]") == "error 1 syntax"
+    assert json("[{\"a\":1},]") == "error 1 syntax"
+    assert json("") == "error 1 syntax"
+}
+
+test "[IO-04] JSON output parses back exactly" (seed: u64, mut t: std.Tape) {
+    for trial in 0..100 {
+        let columns = gen_columns(mut t)
+        let rows = gen_rows(mut t, columns.len(), 4)
+        let kinds: Vec<ColumnKind> = []
+        let text = copy_json(columns, kinds, rows)
+        let parsed = parse_json_rows(text)?
+        assert same_rows(parsed.rows, rows)
+        if !rows.is_empty() { assert same_strs(parsed.columns, unique_columns(columns)) }
+    }
+}
+
+/// `gen_columns` prefixes make names unique already.
+fn unique_columns(columns: Vec<str>) -> Vec<str> { columns.clone() }

@@ -1,0 +1,4 @@
+Package {
+    name: "model"
+    deps: [Dep { name: "dbcore" }, Dep { name: "sqltext" }]
+}

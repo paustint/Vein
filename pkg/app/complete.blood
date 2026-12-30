@@ -1,0 +1,241 @@
+/// Completing names in the query editor from what has been read of the catalog
+/// (SQL-09). Nothing is asked of the server.
+namespace app
+
+pub const COMPLETIONS_SHOWN: u64 = 10
+
+pub struct Candidate {
+    pub text: str
+    pub kind: str = ""
+}
+
+pub struct Completion {
+    pub tab: u64
+    /// The editor's revision then.
+    pub revision: u64 = 0
+    /// Where the word being completed starts, and where the caret was.
+    pub from: u64 = 0
+    pub caret: u64 = 0
+    pub find: str = ""
+    pub cursor: u64 = 0
+    pub all: Vec<app.Candidate> = []
+}
+
+priv const KEYWORDS: str = "select from where join left right inner outer on group by order having limit offset insert into values update set delete returning distinct and or not null is in like ilike between exists case when then else end as union all with create alter drop table view index begin commit rollback count sum avg min max coalesce"
+
+pub fn completion_field_id() -> ui.Id { ui.key("win").child("all").child("float").child("complete").child("find") }
+
+priv fn word_byte(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b >= 128u8
+}
+
+priv fn word_start(text: str, end: u64) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let at = end
+    while at > 0 && word_byte(bytes[at - 1]) { at -= 1 }
+    at
+}
+
+/// A name as it must be written in SQL.
+pub fn written_name(name: str) -> str {
+    let plain = !name.is_empty()
+    let bytes = std.bytes.of_str(name)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let ok = (b >= 97u8 && b <= 122u8) || b == 95u8 || (i > 0 && b >= 48u8 && b <= 57u8)
+        if !ok { plain = false }
+    }
+    if plain { name.clone() } else { "\"${name.replace("\"", "\"\"")}\"" }
+}
+
+priv fn unwritten(word: str) -> str {
+    if word.starts_with("\"") && word.len() >= 2 {
+        // The closing quote may not have been typed yet.
+        let end = if word.ends_with("\"") { word.len() - 1 } else { word.len() }
+        let inner: str = word[1..end].clone()
+        let out: str = inner.replace("\"\"", "\"").clone()
+        return move out
+    }
+    std.text.ascii_lower_str(word.clone())
+}
+
+/// A table the statement names, with the alias it is given.
+priv struct Named {
+    schema: str
+    name: str
+    alias: str
+}
+
+priv fn named_tables(statement: str) -> Vec<Named> {
+    let words: Vec<str> = []
+    let names: Vec<bool> = []
+    for t in sqltext.tokenize(statement) {
+        if t.kind is .Comment { continue }
+        words.push(statement[t.start..t.end].clone())
+        names.push(t.kind is .Ident)
+    }
+    let out: Vec<Named> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let lead = std.text.ascii_lower_str(words[i].clone())
+        i += 1
+        if !(lead == "from" || lead == "join" || lead == "update" || lead == "into") { continue }
+        loop {
+            if i >= words.len() || !names[i] { break }
+            let schema = ""
+            let name = unwritten(words[i])
+            i += 1
+            if i + 1 < words.len() && words[i] == "." {
+                schema = name.clone()
+                name = unwritten(words[i + 1])
+                i += 2
+            }
+            if i < words.len() && std.text.ascii_lower_str(words[i].clone()) == "as" { i += 1 }
+            let alias = ""
+            if i < words.len() && names[i] {
+                alias = unwritten(words[i])
+                i += 1
+            }
+            out.push(Named { schema: move schema, name: move name, alias: move alias })
+            if i >= words.len() || words[i] != "," { break }
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn columns_of(side: app.Sidebar, schema: str, name: str, mut out: Vec<app.Candidate>) {
+    for t in side.columns {
+        if t.name == name && (schema.is_empty() || t.schema == schema) {
+            for c in t.columns { out.push(app.Candidate { text: written_name(c), kind: "column of ${t.schema}.${t.name}" }) }
+        }
+    }
+}
+
+/// Every relation read so far, expanded now or earlier.
+priv fn known_relations(side: app.Sidebar) -> Vec<model.Relation> {
+    let out: Vec<model.Relation> = []
+    let seen: Set<str> = Set.new()
+    for n in side.open {
+        for r in n.relations { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
+    }
+    for s in side.cache.schemas {
+        for r in side.cache.relations_of(s.name) { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
+    }
+    for r in side.matches { if seen.insert("${r.schema}.${r.name}") { out.push(app.copy_relation(r)) } }
+    for t in side.columns {
+        if seen.insert("${t.schema}.${t.name}") { out.push(model.Relation { oid: "", schema: t.schema.clone(), name: t.name.clone(), kind: "r" }) }
+    }
+    out
+}
+
+/// What could stand at byte `caret` of `text`, and where the word there starts.
+pub fn completions(side: app.Sidebar, text: str, caret: u64) -> (u64, str, Vec<app.Candidate>) {
+    let from = word_start(text, caret)
+    let typed = text[from..caret].clone()
+    let qualifier = ""
+    if from > 0 && std.bytes.of_str(text)[from - 1] == 46u8 {
+        let start = word_start(text, from - 1)
+        let written: str = text[start..from - 1].clone()
+        qualifier = unwritten(written)
+    }
+    let statement = match sqltext.statement_at(text, caret) { .Some(s) => text[s.start..s.end].clone(), .None => "" }
+    let tables = named_tables(statement)
+    let relations = known_relations(side)
+    let out: Vec<app.Candidate> = []
+    if !qualifier.is_empty() {
+        for r in relations { if r.schema == qualifier { out.push(app.Candidate { text: written_name(r.name), kind: "table" }) } }
+        for t in tables {
+            if t.alias == qualifier || (t.alias.is_empty() && t.name == qualifier) { columns_of(side, t.schema, t.name, mut out) }
+        }
+        if out.is_empty() { columns_of(side, "", qualifier, mut out) }
+    } else {
+        for t in tables { columns_of(side, t.schema, t.name, mut out) }
+        for r in relations { out.push(app.Candidate { text: "${written_name(r.schema)}.${written_name(r.name)}", kind: "table" }) }
+        for s in side.schemas { if !s.system { out.push(app.Candidate { text: written_name(s.name), kind: "schema" }) } }
+        for k in std.text.split(KEYWORDS, " ") { out.push(app.Candidate { text: k.clone(), kind: "keyword" }) }
+    }
+    (from, move typed, out)
+}
+
+/// The candidates matching what has been typed: names that start with it first.
+pub fn found_completions(c: app.Completion) -> Vec<u64> {
+    let term = std.text.ascii_lower_str(c.find.clone())
+    let first: Vec<u64> = []
+    let rest: Vec<u64> = []
+    for i in 0..c.all.len() {
+        let name = std.text.ascii_lower_str(c.all[i].text.clone())
+        // A table is found by its own name as much as by `schema.name`.
+        if name.starts_with(term) || name.contains(".$term") { first.push(i) }
+        else if name.contains(term) { rest.push(i) }
+    }
+    for i in rest { first.push(i) }
+    first
+}
+
+pub const SUGGESTIONS_SHOWN: u64 = 6
+
+/// The names to offer under the editor as it is typed in: none inside a string,
+/// a comment or a quoted name, after a single letter, or when the word is done.
+pub fn suggestions(side: app.Sidebar, text: str, caret: u64) -> Option<app.Completion> {
+    if caret == 0 || caret > text.len() { return .None }
+    for t in sqltext.tokenize(text) {
+        if t.start >= caret { break }
+        if caret > t.end { continue }
+        if t.kind is .Str || t.kind is .Comment || text.byte(t.start) == '"' { return .None }
+    }
+    let from = word_start(text, caret)
+    // The caret inside a word is an edit of it, not the typing of one.
+    if caret < text.len() && word_byte(text.byte(caret)) { return .None }
+    let qualified = from > 0 && text.byte(from - 1) == '.'
+    if caret > from && text.byte(from) >= '0' && text.byte(from) <= '9' { return .None }
+    if caret - from < 2 && !qualified { return .None }
+    let found = app.completions(side, text, caret)
+    let term = std.text.ascii_lower_str(found.1.clone())
+    let out: Vec<app.Candidate> = []
+    for c in found.2 {
+        let name = std.text.ascii_lower_str(c.text.clone())
+        if name == term || name.ends_with(".$term") { return .None }
+        let starts = name.starts_with(term) || name.contains(".$term")
+        if starts && out.len() < SUGGESTIONS_SHOWN { out.push(app.Candidate { text: c.text.clone(), kind: c.kind.clone() }) }
+    }
+    if out.is_empty() { return .None }
+    .Some(app.Completion { tab: 0, from: found.0, caret, find: found.1.clone(), all: move out })
+}
+
+/// The offer that still fits where the caret of tab `t` is.
+pub fn shown_suggestion(w: app.Win, t: app.Tab) -> bool {
+    let .Some(c) = w.suggest else { return false }
+    c.tab == t.id && c.revision == t.query.editor.revision() && c.caret == t.query.editor.caret() && !t.query.editor.has_selection() && w.completion.is_none()
+}
+
+/// One line under the editor. It never takes the keyboard: cmd-J opens the list
+/// that does, and a click takes a name.
+pub fn suggestion_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let .Some(c) = w.suggest else { return }
+    app.bar(mut v, "suggest", l.side) { mut v =>
+        v.label("cmd-J:")
+        for n in 0..c.all.len() {
+            app.button(mut v, "s$n", c.all[n].text, l.item, .SuggestPick { index: n })
+        }
+    }
+}
+
+pub fn completion_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let .Some(c) = w.completion else { return }
+    let found = app.found_completions(c)
+    let first = if c.cursor >= COMPLETIONS_SHOWN { c.cursor - COMPLETIONS_SHOWN + 1 } else { 0 }
+    let shown = std.num.max(std.num.min(found.len(), COMPLETIONS_SHOWN), 1)
+    v.col("complete", ui.Box { h: .Fixed(30.0 + shown.to_f64().to_f32() * app.LINE_H + 4.0), style: l.side }) { mut v =>
+        v.field("find", "Complete a name from the catalog", c.find, ui.FieldSpec { h: .Fixed(30.0) }, { move x => app.Act.CompleteText { text: x } })
+        v.on_key(.Up, ui.Mods {}, app.Act.CompleteMove { delta: -1 })
+        v.on_key(.Down, ui.Mods {}, app.Act.CompleteMove { delta: 1 })
+        v.on_key(.Enter, ui.Mods {}, app.Act.CompleteAccept)
+        v.on_key(.Escape, ui.Mods {}, app.Act.CompleteClose)
+        for n in first..std.num.min(found.len(), first + COMPLETIONS_SHOWN) {
+            let item = c.all[found[n]]
+            app.wide(mut v, "c$n", "${item.text}    (${item.kind})", if n == c.cursor { l.on } else { l.item }, .CompletePick { index: n })
+        }
+        if found.is_empty() { app.text_line(mut v, "none", "Nothing read so far matches", l.dim) }
+    }
+}

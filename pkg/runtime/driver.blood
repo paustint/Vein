@@ -1,0 +1,453 @@
+/// Executes database `dbcore.Command`s and reports `dbcore.Event`s. Never blocks
+/// except in `run_until_idle`, which tests and tools use.
+namespace runtime
+
+const CONNECT_TIMEOUT_MS: u64 = 15000
+
+priv struct Job {
+    job: u64
+    origin: dbcore.Origin
+    statement: dbcore.Statement
+    /// A read inside the user's transaction runs under a savepoint: 1 while taking
+    /// it, 2 while running the statement, 3 while undoing it. 0 otherwise.
+    phase: u64 = 0
+    kept: Vec<dbcore.ResultSet> = []
+    /// What runs before and after a guarded statement.
+    pre: str = ""
+    post: str = ""
+    writer: runtime.Writer = runtime.Writer {}
+    /// The driver's own setup: nothing is reported or logged.
+    silent: bool = false
+}
+
+priv const GUARD: str = "savepoint dbx_read"
+priv const UNGUARD: str = "rollback to savepoint dbx_read; release savepoint dbx_read"
+priv const GUARD_WRITES: str = "savepoint dbx_read; set local transaction_read_only = on"
+
+priv struct Link {
+    key: dbcore.ConnKey
+    label: str
+    conn: pq.Conn
+    ready: bool = false
+    for_write: bool = true
+    started_ns: u64 = 0
+    queue: Vec<Job> = []
+    current: Option<Job> = .None
+    /// Cancelled while queued; reported once the running statement has finished.
+    dropped: Vec<Job> = []
+}
+
+pub struct Driver {
+    priv links: Vec<Link> = []
+    /// JSONL statement log file; empty to keep the log in memory only.
+    pub log_path: str = ""
+    /// The log file is moved to `.1` once it grows past this (LOG-02).
+    pub log_max: u64 = 5000000
+    /// Stand-ins for a slow DNS server and a slow cancel, for tests.
+    pub lookup_delay_ms: i32 = 0
+    pub cancel_delay_ms: i32 = 0
+}
+
+priv fn elapsed_ms(since_ns: u64) -> u64 { (std.perf.now_ns() - since_ns) / 1000000 }
+
+priv fn find(d: runtime.Driver, key: dbcore.ConnKey) -> Option<u64> {
+    for i in 0..d.links.len() {
+        if d.links[i].key.window == key.window && d.links[i].key.meta == key.meta { return .Some(i) }
+    }
+    .None
+}
+
+/// Hides literals and comments in statements that may hold a password, and whatever
+/// follows the word `password`, so that none of it reaches the log.
+pub fn redact(sql: str) -> str {
+    if !runtime.sensitive(sql) { return sql.clone() }
+    let out = ""
+    let done: u64 = 0
+    let after_keyword = false
+    for t in sqltext.tokenize(sql) {
+        let gap = sql[done..t.start].clone()
+        out.push(gap)
+        done = t.end
+        let word = std.text.ascii_lower_str(sql[t.start..t.end].clone())
+        let punct = t.kind is .Punct
+        if t.kind is .Str {
+            out.push("'***'")
+        } else if t.kind is .Comment {
+            out.push("/* *** */")
+        } else if after_keyword && !punct && word != "null" {
+            out.push("***")
+        } else {
+            let text = sql[t.start..t.end].clone()
+            out.push(text)
+        }
+        if !(t.kind is .Comment) { after_keyword = word == "password" || (after_keyword && punct) }
+    }
+    let rest = sql[done..sql.len()].clone()
+    out.push(rest)
+    out
+}
+
+/// Whether the statement may hold a password; its server messages may then quote it.
+pub fn sensitive(sql: str) -> bool { sqltext.secretive(sql) }
+
+priv fn record(d: runtime.Driver, entry: dbcore.LogEntry, mut events: Vec<dbcore.Event>) needs { std.sys.Fs } {
+    if !d.log_path.is_empty() {
+        let line = std.json.encode(entry)
+        line.push("\n")
+        rotate(d.log_path, d.log_max)
+        // The log is a debugging aid: failing to write it must not fail the query.
+        let _ = try append(d.log_path, line)
+    }
+    events.push(dbcore.Event.Logged { entry: copy_entry(entry) })
+}
+
+priv fn rotate(path: str, max: u64) needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if found is .Some(st) && st.len >= max { let _ = try std.sys.Fs.rename(path, "$path.1") }
+}
+
+priv fn copy_entry(e: dbcore.LogEntry) -> dbcore.LogEntry {
+    dbcore.LogEntry { at_ms: e.at_ms, connection: e.connection.clone(), origin: e.origin.clone(), sql: e.sql.clone(), ms: e.ms, rows: e.rows, sqlstate: e.sqlstate.clone(), error: e.error.clone(), redacted: e.redacted }
+}
+
+pub fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { ns.to_u64() / 1000000 }
+}
+
+priv fn has_nul(statement: dbcore.Statement) -> bool {
+    if pq.has_nul(statement.sql) { return true }
+    if statement.params is .Some(params) {
+        for p in params { if p is .Some(v) && pq.has_nul(v) { return true } }
+    }
+    false
+}
+
+priv fn send_statement(mut conn: pq.Conn, statement: dbcore.Statement) -> bool needs { pq.Libpq } {
+    match statement.params {
+        .Some(p) => conn.send_params(statement.sql, p.clone(), statement.export.is_some())
+        .None => conn.send(statement.sql, statement.row_cap)
+    }
+}
+
+/// A report for a job that the server never saw.
+priv fn unsent(key: dbcore.ConnKey, job: u64, message: str, sqlstate: str, tx: dbcore.TxState, mut events: Vec<dbcore.Event>) {
+    let error = dbcore.PgError { message: message.clone(), sqlstate: sqlstate.clone() }
+    events.push(dbcore.Event.Finished { key, job, results: [dbcore.ResultSet { error: .Some(move error) }], tx, notices: "", ms: 0 })
+}
+
+priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq, std.sys.Fs } {
+    loop {
+        if !l.ready || l.current.is_some() || l.queue.is_empty() { return }
+        let .Ok(job) = try l.queue.remove(0) else { return }
+        if has_nul(job.statement) {
+            unsent(l.key, job.job, "Not sent: the statement or a value contains a NUL byte, which PostgreSQL cannot store", "22021", l.conn.tx_state(), mut events)
+            continue
+        }
+        let tx = l.conn.tx_state()
+        if job.statement.export is .Some(to) {
+            let refused = open_writer(to, job.job, mut job.writer)
+            if refused is .Some(why) {
+                unsent(l.key, job.job, why.0, why.1, tx, mut events)
+                continue
+            }
+        }
+        if job.statement.read_only && tx is .Idle {
+            job.pre = "begin transaction read only"
+            job.post = "rollback"
+        } else if job.statement.read_only && tx is .InTransaction {
+            job.pre = runtime.GUARD_WRITES
+            job.post = runtime.UNGUARD
+        } else if job.origin is .Data && tx is .InTransaction {
+            job.pre = runtime.GUARD
+            job.post = runtime.UNGUARD
+        }
+        let guard = !job.pre.is_empty()
+        if guard { job.phase = 1 }
+        let sent = if guard { l.conn.send(job.pre) } else { send_statement(mut l.conn, job.statement) }
+        l.started_ns = std.perf.now_ns()
+        if sent {
+            l.current = .Some(move job)
+            return
+        }
+        discard_writer(mut job.writer)
+        unsent(l.key, job.job, l.conn.last_error(), "08006", .Unknown, mut events)
+    }
+}
+
+/// Carries out one command. Progress afterwards comes from `tick`.
+pub fn Driver.execute(mut d: runtime.Driver, move command: dbcore.Command, mut events: Vec<dbcore.Event>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+    match move command {
+        .Connect { key, conninfo, label } => {
+            d.close_link(key)
+            d.links.push(Link { key, label: move label, conn: pq.connect_start(conninfo, d.lookup_delay_ms), started_ns: std.perf.now_ns() })
+        }
+        .Disconnect { key } => d.close_link(key)
+        .Run { key, job, origin, statement } => {
+            if find(d, key) is .Some(i) {
+                d.links[i].queue.push(Job { job, origin, statement: move statement })
+                start_next(mut d.links[i], mut events)
+            } else {
+                let error = dbcore.PgError { message: "not connected", sqlstate: "08003" }
+                events.push(dbcore.Event.Finished { key, job, results: [dbcore.ResultSet { error: .Some(move error) }], tx: .Unknown, notices: "", ms: 0 })
+            }
+        }
+        .Cancel { key } => {
+            if find(d, key) is .Some(i) { cancel_link(mut d.links[i], d.cancel_delay_ms, mut events) }
+        }
+    }
+    d.tick(mut events)
+}
+
+/// Stops the running statement and drops the queued ones, which are still reported.
+priv fn cancel_link(mut l: Link, delay_ms: i32, mut events: Vec<dbcore.Event>) needs { pq.Libpq } {
+    let dropped = std.mem.replace(mut l.queue, [])
+    let phase: u64 = 0
+    let running = false
+    if l.current is .Some(job) {
+        running = true
+        phase = job.phase
+    }
+    if running {
+        while !dropped.is_empty() {
+            let .Ok(job) = try dropped.remove(0) else { break }
+            l.dropped.push(move job)
+        }
+        // Undoing a savepoint must not be interrupted.
+        if phase != 3 { let _ = l.conn.cancel(delay_ms) }
+    } else {
+        for job in dropped { unsent(l.key, job.job, "Cancelled before it ran", "57014", l.conn.tx_state(), mut events) }
+    }
+}
+
+priv fn Driver.close_link(mut d: runtime.Driver, key: dbcore.ConnKey) needs { pq.Libpq, std.sys.Fs } {
+    if find(d, key) is .Some(i) {
+        let .Ok(l) = try d.links.remove(i) else { return }
+        // Closing the socket alone leaves a running statement running on the server.
+        if l.current.is_some() { let _ = l.conn.cancel(d.cancel_delay_ms) }
+        match move l {
+            Link { conn, current, .. } => {
+                if move current is .Some(job) {
+                    let job = move job
+                    discard_writer(mut job.writer)
+                }
+                conn.close()
+            }
+        }
+    }
+}
+
+/// Moves every connection forward as far as it can without blocking.
+pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+    let dead: Vec<dbcore.ConnKey> = []
+    for i in 0..d.links.len() {
+        if !d.links[i].ready {
+            connect_progress(mut d.links[i], mut events, mut dead)
+            if !d.links[i].ready { continue }
+        }
+        start_next(mut d.links[i], mut events)
+        if d.links[i].current.is_none() { continue }
+        // An export takes many small answers: read what is there before yielding.
+        for round in 0..64 {
+            let progress = d.links[i].conn.ready()
+            match move progress {
+                .Pending => {
+                    if !drain_export(mut d.links[i]) || !d.links[i].conn.wait(false, 0) { break }
+                }
+                .Done { results } => {
+                    finish(mut d, i, move results, mut events, mut dead)
+                    break
+                }
+            }
+        }
+    }
+    for k in dead { d.close_link(k) }
+}
+
+priv fn connect_progress(mut l: Link, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq } {
+    // A bad host or option fails before there is a socket to wait for.
+    if l.conn.failed() {
+        events.push(dbcore.Event.ConnectFailed { key: l.key, message: l.conn.last_error() })
+        dead.push(l.key)
+        return
+    }
+    while l.conn.wait(l.for_write, 0) {
+        match l.conn.connect_step() {
+            .WaitRead => l.for_write = false
+            .WaitWrite => l.for_write = true
+            .Ready => {
+                l.ready = true
+                // The server will not convert what such a database holds to UTF-8: one
+                // bad value would fail the whole read. Take the bytes as they are.
+                if l.conn.is_sql_ascii() {
+                    let rest = std.mem.replace(mut l.queue, [Job { job: 0, origin: .System, statement: dbcore.Statement { sql: "set client_encoding to 'SQL_ASCII'" }, silent: true }])
+                    while !rest.is_empty() {
+                        let .Ok(j) = try rest.remove(0) else { break }
+                        l.queue.push(move j)
+                    }
+                }
+                events.push(dbcore.Event.Connected { key: l.key, server_version: l.conn.server_version() })
+                return
+            }
+            .Failed { message } => {
+                events.push(dbcore.Event.ConnectFailed { key: l.key, message: move message })
+                dead.push(l.key)
+                return
+            }
+        }
+    }
+    if elapsed_ms(l.started_ns) > CONNECT_TIMEOUT_MS {
+        events.push(dbcore.Event.ConnectFailed { key: l.key, message: "timed out connecting to the server" })
+        dead.push(l.key)
+    }
+}
+
+/// Writes out the rows of a running export; false when the job is not one.
+priv fn drain_export(mut l: Link) -> bool needs { pq.Libpq, std.sys.Fs } {
+    let .Some(running) = std.mem.replace(mut l.current, .None) else { return false }
+    let job = move running
+    let exporting = job.statement.export.is_some() && job.phase != 1 && job.phase != 3
+    if exporting {
+        let set = l.conn.take_rows()
+        if job.statement.export is .Some(to) {
+            let failed = !job.writer.failed.is_empty()
+            write_batch(to, mut job.writer, mut set)
+            // Nothing more will be written, so stop the server sending it.
+            if !failed && !job.writer.failed.is_empty() { let _ = l.conn.cancel() }
+        }
+    }
+    l.current = .Some(move job)
+    exporting
+}
+
+/// Takes a guarded read to its next phase; false once `job` is done.
+priv fn advance(mut l: Link, mut job: Job, mut results: Vec<dbcore.ResultSet>) -> bool needs { pq.Libpq } {
+    if job.phase == 1 && dbcore.first_error(results).is_none() {
+        if !send_statement(mut l.conn, job.statement) {
+            // The guard's success is not the statement's.
+            results = [dbcore.ResultSet { error: .Some(dbcore.PgError { message: "Not sent: ${l.conn.last_error()}", sqlstate: "08006" }) }]
+            return false
+        }
+        job.phase = 2
+        return true
+    }
+    if job.phase == 2 && l.conn.is_ok() {
+        job.kept = std.mem.replace(mut results, [])
+        if l.conn.send(job.post) {
+            job.phase = 3
+            return true
+        }
+        results = std.mem.replace(mut job.kept, [])
+    }
+    if job.phase == 3 { results = std.mem.replace(mut job.kept, []) }
+    false
+}
+
+priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet>, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+    let .Some(job) = std.mem.replace(mut d.links[i].current, .None) else { return }
+    let job = move job
+    let results = move results
+    // The export's rows are in the answer to the statement itself, not the guards.
+    if job.phase == 0 || job.phase == 2 {
+        if job.statement.export is .Some(to) {
+            // A write that failed cancelled the statement; say why, not "cancelled".
+            if !job.writer.failed.is_empty() { results = [dbcore.ResultSet { error: .Some(dbcore.PgError { message: job.writer.failed.clone(), sqlstate: "58030" }) }] }
+            finish_writer(to, mut job.writer, mut results)
+        }
+    }
+    if advance(mut d.links[i], mut job, mut results) {
+        d.links[i].current = .Some(move job)
+        return
+    }
+    // A statement that never ran, its guard having failed, leaves no file behind.
+    discard_writer(mut job.writer)
+    if job.silent { return }
+    let ms = elapsed_ms(d.links[i].started_ns)
+    let rows: u64 = 0
+    for r in results {
+        rows += if r.columns.is_empty() { std.num.max(r.affected, 0).to_u64() } else { r.rows.len() }
+    }
+    let failure = dbcore.first_error(results)
+    let shown = runtime.redact(job.statement.sql)
+    let redacted = shown != job.statement.sql
+    let entry = dbcore.LogEntry {
+        at_ms: wall_ms()
+        connection: d.links[i].label.clone()
+        origin: job.origin.label()
+        sql: move shown
+        redacted
+        ms
+        rows
+        sqlstate: match failure { .Some(e) => e.sqlstate.clone(), .None => "" }
+        error: match failure {
+            .Some(e) => if runtime.sensitive(job.statement.sql) { "(hidden: the statement may hold a password)" } else { e.message.clone() }
+            .None => ""
+        }
+    }
+    record(d, entry, mut events)
+    let key = d.links[i].key
+    let tx = d.links[i].conn.tx_state()
+    let notices = d.links[i].conn.take_notices()
+    events.push(dbcore.Event.Finished { key, job: job.job, results: move results, tx, notices, ms })
+    for gone in std.mem.replace(mut d.links[i].dropped, []) { unsent(key, gone.job, "Cancelled before it ran", "57014", tx, mut events) }
+    if !d.links[i].conn.is_ok() {
+        events.push(dbcore.Event.Lost { key, message: d.links[i].conn.last_error() })
+        dead.push(key)
+    }
+}
+
+/// Sockets to watch: those waiting to read, whether connecting or running a query.
+pub fn Driver.watched(d: runtime.Driver) -> Vec<i32> needs { pq.Libpq } {
+    let out: Vec<i32> = []
+    for l in d.links {
+        let waiting = if l.ready { l.current.is_some() } else { !l.for_write && !l.conn.resolving() }
+        if waiting { out.push(l.conn.socket()) }
+    }
+    out
+}
+
+/// True while connecting or while a statement is still being written: the caller
+/// must `tick` on a timer, since a socket watch only reports readability.
+pub fn Driver.needs_timer(d: runtime.Driver) -> bool {
+    for l in d.links {
+        if !l.ready || (l.current.is_some() && l.conn.flushing) { return true }
+    }
+    false
+}
+
+pub fn Driver.idle(d: runtime.Driver) -> bool {
+    for l in d.links {
+        if !l.ready || l.current.is_some() || !l.queue.is_empty() { return false }
+    }
+    true
+}
+
+/// Blocks until nothing is connecting or running. For tests and tools.
+pub fn Driver.run_until_idle(mut d: runtime.Driver, mut events: Vec<dbcore.Event>, timeout_ms: u64 = 20000) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+    let started = std.perf.now_ns()
+    while !d.idle() && elapsed_ms(started) < timeout_ms {
+        d.tick(mut events)
+        for i in 0..d.links.len() {
+            if !d.links[i].ready || d.links[i].current.is_some() {
+                let _ = d.links[i].conn.wait(!d.links[i].ready && d.links[i].for_write, 5)
+            }
+        }
+    }
+}
+
+pub fn Driver.shutdown(mut d: runtime.Driver) needs { pq.Libpq, std.sys.Fs } {
+    while !d.links.is_empty() {
+        let key = d.links[0].key
+        d.close_link(key)
+    }
+    pq.flush_cancels(2000)
+}
+
+/// A driver that appends its statement log to `log_path` (empty: memory only).
+pub fn new_driver(log_path: str) -> runtime.Driver { runtime.Driver { log_path: log_path.clone() } }

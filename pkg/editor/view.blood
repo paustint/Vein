@@ -1,0 +1,346 @@
+/// Drawing and input routing. Only the lines in the viewport are declared.
+namespace editor
+
+/// Line pitch in points.
+pub const LINE_H: f32 = 18.0
+/// At least this many lines are declared (and clipped), so a freshly enlarged pane has no
+/// blank area before the editor hears its new size.
+const MIN_DRAWN: u64 = 80
+
+/// One run of equally styled text on a line, positioned in display cells from `State.left`.
+@derive(Eq, Show)
+pub struct Segment {
+    pub text: str
+    pub kind: editor.SpanKind
+    pub cell: u64
+    pub cells: u64
+}
+
+@derive(Copy)
+priv struct Geo {
+    adv: f32
+    gutter: f32
+    top: u64
+    left: u64
+    lines: u64
+    rows: u64
+    cols: u64
+    dragging: bool
+}
+
+/// Id of the focusable editing area of `editor.draw(.., v)` inside the scope `scope`
+/// (e.g. `editor.area_id(ui.key("root").child("left"))`), for `ui.Cmds.focus`.
+pub fn area_id(scope: ui.Id) -> ui.Id { scope.child("editor-area") }
+
+/// Index of the first span ending after `at`.
+priv fn first_span(spans: [editor.Span], at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if spans[mid].end <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The visible text runs of line `n`: clipped to `[left, left + cols]`, tabs expanded,
+/// each non-ASCII grapheme on its own so every run stays on the cell grid.
+pub fn segments(s: editor.State, spans: [editor.Span], n: u64, cols: u64) -> Vec<editor.Segment> {
+    let out: Vec<editor.Segment> = []
+    if n >= s.lines.len() { return out }
+    let text = s.doc.text()
+    let i = s.lines[n]
+    let end = line_end(s.lines, text.len(), n)
+    let limit = s.left + cols + 1
+    let col: u64 = 0
+    let k = first_span(spans, i)
+    let run: str = ""
+    let run_kind: editor.SpanKind = .Plain
+    let run_cell: u64 = 0
+    let run_cells: u64 = 0
+    while i < end && col < limit {
+        let next = step_right(text, i)
+        let w = cell_width(text, i, col)
+        if col + w > s.left {
+            while k < spans.len() && spans[k].end <= i { k += 1 }
+            let kind: editor.SpanKind = if k < spans.len() && spans[k].start <= i { spans[k].kind } else { .Plain }
+            let tab = text.byte(i) == '\t'
+            let alone = text.byte(i) >= 128
+            let cell = if col > s.left { col - s.left } else { 0 }
+            let shown = if col >= s.left { w } else { col + w - s.left }
+            if !run.is_empty() && (alone || kind != run_kind) {
+                out.push(editor.Segment { text: std.mem.replace(mut run, ""), kind: run_kind, cell: run_cell, cells: run_cells })
+                run_cells = 0
+            }
+            if run.is_empty() {
+                run_cell = cell
+                run_kind = kind
+            }
+            if tab || col < s.left {
+                run.push(spaces(shown))
+            } else {
+                run.push(text[i..next])
+            }
+            run_cells += shown
+            if alone {
+                out.push(editor.Segment { text: std.mem.replace(mut run, ""), kind: run_kind, cell: run_cell, cells: run_cells })
+                run_cells = 0
+            }
+        }
+        col += w
+        i = next
+    }
+    if !run.is_empty() {
+        out.push(editor.Segment { text: move run, kind: run_kind, cell: run_cell, cells: run_cells })
+    }
+    out
+}
+
+priv struct Palette {
+    bg: ui.Color
+    text: ui.Color
+    dim: ui.Color
+    selection: ui.Color
+    current: ui.Color
+    error: ui.Color
+}
+
+priv fn palette() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x1E1F22, 1.0)
+        text: ui.Color.from_rgb(0xD5D7DB, 1.0)
+        dim: ui.Color.from_rgb(0x7A7E87, 1.0)
+        selection: ui.Color.from_rgb(0x3D5A80, 0.85)
+        current: ui.Color.from_rgb(0xFFFFFF, 0.04)
+        error: ui.Color.from_rgb(0xF0616D, 1.0)
+    }
+}
+
+priv fn ink(kind: editor.SpanKind, p: Palette) -> ui.Color {
+    match kind {
+        .Keyword => ui.Color.from_rgb(0xC792EA, 1.0)
+        .Type => ui.Color.from_rgb(0xE5C07B, 1.0)
+        .Function => ui.Color.from_rgb(0x82AAFF, 1.0)
+        .String => ui.Color.from_rgb(0x9ECE6A, 1.0)
+        .Number => ui.Color.from_rgb(0xF2A272, 1.0)
+        .Comment => p.dim
+        .Operator => ui.Color.from_rgb(0x89DDFF, 1.0)
+        .Plain | .Ident => p.text
+    }
+}
+
+priv fn mono() -> ui.Font {
+    ui.Font { face: ui.FACE_MONO, explicit_face: true, size_pt: 13.0 }
+}
+
+priv fn mark(mut v: ui.View<editor.Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill })
+}
+
+/// Paint the part of `[lo, hi)` that falls on line `n`; `past_end` adds a cell for the newline.
+priv fn mark_range(mut v: ui.View<editor.Msg>, s: editor.State, g: Geo, n: u64, lo: u64, hi: u64, y: f32, h: f32, fill: ui.Color) {
+    let text = s.doc.text()
+    let from = s.lines[n]
+    let to = line_end(s.lines, text.len(), n)
+    if hi <= from || lo > to || hi <= lo { return }
+    let limit = g.left + g.cols + 1
+    let a = column_of(text, from, std.num.max(lo, from))
+    let b = column_of(text, from, std.num.min(hi, to)) + if hi > to { 1 } else { 0 }
+    let a2 = std.num.min(std.num.max(a, g.left), limit)
+    let b2 = std.num.min(std.num.max(b, g.left), limit)
+    if b2 > a2 {
+        mark(mut v, g.gutter + (a2 - g.left).to_f32() * g.adv, y, (b2 - a2).to_f32() * g.adv, h, fill)
+    }
+}
+
+priv fn number_cells(n: u64, digits: u64) -> str {
+    let t = "${n}"
+    let out = spaces(if digits > t.len() { digits - t.len() } else { 0 })
+    out.push(t)
+    out
+}
+
+priv fn draw_line(mut v: ui.View<editor.Msg>, s: editor.State, spans: [editor.Span], g: Geo, n: u64, digits: u64) {
+    let p = palette()
+    let text = s.doc.text()
+    let from = s.lines[n]
+    let to = line_end(s.lines, text.len(), n)
+    let caret_here = s.sel.caret >= from && s.sel.caret <= to
+    let error_here = if s.error_at is .Some(e) { e >= from && e <= to } else { false }
+    let comp = caret_here && s.focused && !s.composing.is_empty()
+    v.row_ix(n, ui.Box { h: .Fixed { pt: LINE_H } }) { mut v =>
+        // Backgrounds must be painted before the first child.
+        if caret_here && s.focused && s.sel.is_empty() { mark(mut v, 0.0, 0.0, 4000.0, LINE_H, p.current) }
+        if error_here { mark(mut v, 0.0, 0.0, 4000.0, LINE_H, p.error.with_alpha(0.14)) }
+        mark_range(mut v, s, g, n, s.sel.start(), s.sel.end(), 0.0, LINE_H, p.selection)
+        if error_here && s.error_at is .Some(e) {
+            let hi = if e >= to { to + 1 } else { step_right(text, e) }
+            mark_range(mut v, s, g, n, e, hi, LINE_H - 2.0, 2.0, p.error)
+        }
+        let col = if caret_here { column_of(text, from, s.sel.caret) } else { 0 }
+        let comp_cells = if comp { column_of(s.composing, 0, s.composing.len()) } else { 0 }
+        if caret_here && s.focused && col >= g.left && col <= g.left + g.cols {
+            let x = g.gutter + (col - g.left).to_f32() * g.adv
+            if comp {
+                mark(mut v, x, LINE_H - 2.0, comp_cells.to_f32() * g.adv, 1.0, p.text)
+                let inner = column_of(s.composing, 0, s.composing_caret)
+                mark(mut v, x + inner.to_f32() * g.adv, 1.0, 1.5, LINE_H - 2.0, p.text)
+            } else {
+                mark(mut v, x, 1.0, 1.5, LINE_H - 2.0, p.text)
+            }
+        }
+
+        let num = v.style(ui.Style { font: mono(), color: .Some(if error_here { p.error } else if caret_here { p.text } else { p.dim }), skip_text_measure: true })
+        v.text_box("mark", if error_here { "!" } else { " " }, .Fixed { pt: g.adv }, .Fixed { pt: LINE_H }, num)
+        v.text_box("num", number_cells(n + 1, digits), .Fixed { pt: digits.to_f32() * g.adv }, .Fixed { pt: LINE_H }, num)
+        v.spacer("gap", .Fixed { pt: g.gutter - (digits + 1).to_f32() * g.adv }, .Fixed { pt: LINE_H })
+
+        let segs = segments(s, spans, n, g.cols)
+        // With marked text the line splits at the caret: the part after it moves right.
+        let split = if comp && col >= g.left { col - g.left } else { std.u64.MAX }
+        let ix: u64 = 0
+        let shown_comp = false
+        for seg in segs {
+            let style = v.style(ui.Style { font: mono(), color: .Some(ink(seg.kind, p)), skip_text_measure: true })
+            if !shown_comp && comp && seg.cell + seg.cells > split {
+                // ASCII runs can be cut by cell count; other runs are a single grapheme.
+                let head = if split > seg.cell && seg.text.len() == seg.cells { split - seg.cell } else { 0 }
+                if head > 0 { put_run(mut v, mut ix, cut(seg.text, 0, head), head, g.adv, style) }
+                let cs = v.style(ui.Style { font: mono(), color: .Some(p.text), skip_text_measure: true })
+                put_run(mut v, mut ix, s.composing.clone(), comp_cells, g.adv, cs)
+                shown_comp = true
+                put_run(mut v, mut ix, cut(seg.text, head, seg.text.len()), seg.cells - head, g.adv, style)
+            } else {
+                put_run(mut v, mut ix, seg.text, seg.cells, g.adv, style)
+            }
+        }
+        if comp && !shown_comp && split != std.u64.MAX {
+            let cs = v.style(ui.Style { font: mono(), color: .Some(p.text), skip_text_measure: true })
+            put_run(mut v, mut ix, s.composing.clone(), comp_cells, g.adv, cs)
+        }
+    }
+}
+
+priv fn cut(text: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    out.push(text[from..to])
+    out
+}
+
+priv fn put_run(mut v: ui.View<editor.Msg>, mut ix: u64, text: str, cells: u64, adv: f32, style: ui.StyleId) {
+    v.text_box("s${ix}", text, .Fixed { pt: cells.to_f32() * adv }, .Fixed { pt: LINE_H }, style)
+    ix += 1
+}
+
+/// Draw the editor, filling the parent. Put each instance in its own `v.scope` (which also
+/// maps its messages into the parent's `Msg`); `spans` highlight `s.text_lf()`.
+pub fn draw(s: editor.State, spans: [editor.Span], mut v: ui.View<editor.Msg>) {
+    let measured = v.measure_text("0000000000", mono()) / 10.0
+    let adv = if measured > 1.0 { measured } else { 7.8 }
+    let digits = std.num.max("${s.lines.len()}".len(), 3)
+    let g = Geo {
+        adv
+        gutter: (digits + 3).to_f32() * adv
+        top: std.num.min(s.top, s.lines.len() - 1)
+        left: s.left
+        lines: s.lines.len()
+        rows: s.rows
+        cols: s.cols
+        dragging: s.dragging
+    }
+    let bg = v.style(ui.Style { bg: .Some(palette().bg), clip_children: true })
+    v.col("editor-area", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        let count = std.num.max(g.rows + 1, MIN_DRAWN)
+        let last = std.num.min(g.top + count, g.lines)
+        for n in g.top..last {
+            draw_line(mut v, s, spans, g, n, digits)
+        }
+    }
+    v.on_input({ move e => route(move e, g) })
+}
+
+priv fn whole(x: f32) -> u64 {
+    if x <= 0.0 { return 0 }
+    std.f32.floor(x).to_u64()
+}
+
+priv fn route(move e: ui.InputEvent, g: Geo) -> ui.Reply<editor.Msg> {
+    let rows = std.num.max(whole(e.rect.h / LINE_H), 1)
+    let cols = std.num.max(whole((e.rect.w - g.gutter) / g.adv), 2) - 1
+    let resized = rows != g.rows || cols != g.cols
+    // `e.x`/`e.y` are relative to the node's rect.
+    let x = e.x - g.gutter
+    let y = e.y
+    // Above the view while dragging scrolls up one line per event.
+    let line = if y < 0.0 {
+        if g.top > 0 { g.top - 1 } else { 0 }
+    } else {
+        g.top + whole(y / LINE_H)
+    }
+    let cell = g.left.to_f32() + x / g.adv
+    let act: editor.Act = match e.kind {
+        .Down { button, clicks } => if button == .Left {
+            .Press { line, cell, clicks, shift: e.mods.shift, gutter: x < -g.adv }
+        } else {
+            return .Pass
+        }
+        .Move => if g.dragging { .Drag { line, cell } } else if resized { .Resized } else { return .Pass }
+        .Up => .Release
+        .Cancel => .Release
+        .Wheel { dx, dy, .. } => .Scroll { dy, dx }
+        .Focus => .Focus
+        .Blur => .Blur
+        .Text { text } => .Insert { text: text.clone() }
+        .Composing { text, caret } => .Compose { text: text.clone(), caret }
+        .Key { key, .. } => {
+            let .Some(a) = key_act(key, e.mods) else { return .Pass }
+            a
+        }
+        _ => return .Pass
+    }
+    .Send(editor.Msg { act: move act, rows, cols })
+}
+
+priv fn moved(to: editor.Motion, m: ui.Mods) -> Option<editor.Act> {
+    .Some(.Move { to, extend: m.shift })
+}
+
+/// macOS bindings. `.None` leaves the key to the parent (cmd-Enter, cmd-T, Escape, ...).
+priv fn key_act(key: ui.KeyIn, m: ui.Mods) -> Option<editor.Act> {
+    let grain: editor.Grain = if m.cmd { .Line } else if m.opt { .Word } else { .Cluster }
+    match key {
+        .Left => moved(if m.cmd { .LineStart } else if m.opt || m.ctrl { .WordLeft } else { .Left }, m)
+        .Right => moved(if m.cmd { .LineEnd } else if m.opt || m.ctrl { .WordRight } else { .Right }, m)
+        .Up => moved(if m.cmd { .DocStart } else if m.opt { .LineStart } else { .Up }, m)
+        .Down => moved(if m.cmd { .DocEnd } else if m.opt { .LineEnd } else { .Down }, m)
+        .Home => moved(if m.cmd { .DocStart } else { .LineStart }, m)
+        .End => moved(if m.cmd { .DocEnd } else { .LineEnd }, m)
+        .PageUp => moved(.PageUp, m)
+        .PageDown => moved(.PageDown, m)
+        .Backspace => .Some(.Delete { forward: false, grain })
+        .Delete => .Some(.Delete { forward: true, grain })
+        .Enter => if m.cmd || m.ctrl { .None } else { .Some(.Newline) }
+        .Tab => if m.cmd || m.ctrl || m.opt { .None } else if m.shift { .Some(.Outdent) } else { .Some(.Indent) }
+        .Space => if m.cmd || m.ctrl { .None } else { .Some(.Insert { text: " " }) }
+        .Char { ch } => chord(ch, m)
+        _ => .None
+    }
+}
+
+priv fn chord(ch: u32, m: ui.Mods) -> Option<editor.Act> {
+    let c = if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
+    if m.cmd && !m.ctrl && !m.opt {
+        if c == 'z' { return .Some(if m.shift { .Redo } else { .Undo }) }
+        if m.shift { return .None }
+        if c == 'a' { return .Some(.SelectAll) }
+        if c == 'c' { return .Some(.Copy) }
+        if c == 'x' { return .Some(.Cut) }
+        if c == 'v' { return .Some(.RequestPaste) }
+    }
+    if m.ctrl && !m.cmd && !m.opt {
+        if c == 'a' { return moved(.LineStart, m) }
+        if c == 'e' { return moved(.LineEnd, m) }
+        if c == 'k' { return .Some(.Delete { forward: true, grain: .Line }) }
+    }
+    .None
+}

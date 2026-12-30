@@ -1,0 +1,241 @@
+/// Narrowing and arranging table data: columns, filters, WHERE history, sort and
+/// foreign keys (DATA-03..06, DATA-09).
+namespace app
+
+pub fn columns_field_id() -> ui.Id { app.body_id().child("dialog").child("find") }
+
+pub fn where_field_id() -> ui.Id { app.body_id().child("filter").child("where") }
+
+pub fn Tab.data_columns(t: app.Tab) -> Vec<str> {
+    if t.kind is .Table { [c.clone() for c in t.table.data.columns] } else { [c.clone() for c in t.query.data.columns] }
+}
+
+/// Data indexes of the columns whose names contain `find`.
+pub fn found_columns(t: app.Tab, find: str) -> Vec<u64> {
+    let term = std.text.ascii_lower_str(find.trim().clone())
+    let names = t.data_columns()
+    let out: Vec<u64> = []
+    for c in 0..names.len() {
+        if term.is_empty() || std.text.ascii_lower_str(names[c].clone()).contains(term) { out.push(c) }
+    }
+    out
+}
+
+pub fn Tab.column_hidden(t: app.Tab, col: u64) -> bool {
+    let visible = if t.kind is .Table { t.grid.visible_columns(t.table.data) } else { t.grid.visible_columns(t.query.data) }
+    !visible.contains(col)
+}
+
+pub fn grid_apply(mut t: app.Tab, move msg: grid.Msg) {
+    if t.kind is .Table {
+        let _ = grid.update(mut t.grid, move msg, t.table.data)
+    } else {
+        let _ = grid.update(mut t.grid, move msg, t.query.data)
+    }
+}
+
+/// Keeps a table's column widths and order for the next time it is opened (DATA-10).
+pub fn remember_layout(mut x: app.Ctx, w: app.Win, i: u64) {
+    if i >= w.tabs.len() || !(w.tabs[i].kind is .Table) { return }
+    let t = w.tabs[i]
+    let widths: Vec<model.ColumnWidth> = [model.ColumnWidth { column: p.0.clone(), width: p.1.to_i64().to_u64() } for p in t.grid.set_widths()]
+    let layout = model.TableLayout { table: t.title.clone(), widths: move widths, order: [c.clone() for c in t.grid.order] }
+    x.prefs.set_layout(w.profile.account(), move layout)
+    app.save_prefs(mut x)
+}
+
+pub fn apply_layout(x: app.Ctx, account: str, mut t: app.Tab) {
+    let .Some(layout) = x.prefs.layout(account, t.title) else { return }
+    for c in layout.widths { t.grid.widths.insert(c.column.clone(), c.width.to_f64().to_f32()) }
+    t.grid.order = [c.clone() for c in layout.order]
+}
+
+/// Moves the grid to a column, unhiding it.
+pub fn jump_to_column(mut t: app.Tab, col: u64) {
+    let names = t.data_columns()
+    if col >= names.len() { return }
+    // `FindColumn` looks from the column after the cursor.
+    t.grid.cursor.col = (col + names.len() - 1) % names.len()
+    app.grid_apply(mut t, .FindColumn { query: names[col].clone() })
+}
+
+pub fn toggle_column(mut t: app.Tab, col: u64) {
+    if t.column_hidden(col) { app.grid_apply(mut t, .ShowColumn { col }) }
+    else { app.grid_apply(mut t, .HideColumn { col }) }
+}
+
+/// The cell under the grid cursor: column name and value.
+priv fn current_cell(t: app.Tab) -> Option<(u64, str, Option<str>)> {
+    let row = t.grid.cursor.row
+    let col = t.grid.cursor.col
+    if col >= t.table.data.columns.len() || row >= t.table.data.rows.len() { return .None }
+    .Some((col, t.table.data.columns[col].clone(), t.table.data.value(row, col)))
+}
+
+/// Filters the table by the value under the cursor, or by every value of a
+/// one-column selection (DATA-04).
+pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
+    let .Some(cell) = current_cell(w.tabs[i]) else {
+        w.tabs[i].table.notice = "Select a cell first"
+        return
+    }
+    let picked = w.tabs[i].grid.selection(w.tabs[i].table.data)
+    let refused = app.bad_at(w.tabs[i].table.bad, w.tabs[i].grid.cursor.row, cell.0) || (picked is .Some(p) && app.bad_within(w.tabs[i].table.bad, p, []))
+    if refused {
+        w.tabs[i].table.notice = "Cannot filter by a value that is ${app.NOT_TEXT}"
+        return
+    }
+    let column = cell.1.clone()
+    let values: Vec<str> = []
+    let listable = true
+    if w.tabs[i].grid.selection(w.tabs[i].table.data) is .Some(sel) {
+        if sel.cols.len() == 1 && sel.last_row > sel.first_row {
+            for r in sel.first_row..=sel.last_row {
+                match w.tabs[i].table.data.value(r, sel.cols[0]) {
+                    .Some(v) => {
+                        if v.contains(",") || v.trim() != v { listable = false }
+                        if !values.contains(v) { values.push(v.clone()) }
+                    }
+                    .None => listable = false
+                }
+            }
+        }
+    }
+    let filter = if listable && values.len() > 1 {
+        let list = std.text.join(values, ",")
+        let op: model.FilterOp = if exclude { .NotIn } else { .In }
+        model.Filter { column, op, value: move list }
+    } else {
+        match cell.2 {
+            .Some(v) => {
+                let op: model.FilterOp = if exclude { .Ne } else { .Eq }
+                model.Filter { column, op, value: v.clone() }
+            }
+            .None => {
+                let op: model.FilterOp = if exclude { .NotNull } else { .IsNull }
+                model.Filter { column, op }
+            }
+        }
+    }
+    w.tabs[i].table.query.filters.push(move filter)
+    w.tabs[i].table.notice = ""
+    app.restart(mut x, mut w, i)
+}
+
+pub fn clear_filters(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    w.tabs[i].table.query.filters = []
+    w.tabs[i].table.query.raw_where = ""
+    w.tabs[i].table.where_draft = ""
+    w.tabs[i].table.history_at = .None
+    app.restart(mut x, mut w, i)
+}
+
+/// Runs what is in the WHERE box and remembers it (DATA-05).
+pub fn apply_where(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    let text = w.tabs[i].table.where_draft.clone()
+    w.tabs[i].table.query.raw_where = text.clone()
+    w.tabs[i].table.restored_where = ""
+    w.tabs[i].table.history_at = .None
+    if !text.trim().is_empty() && !model.secretive(text) {
+        x.prefs.remember_where(w.profile.account(), w.tabs[i].title, text)
+        app.save_prefs(mut x)
+    }
+    app.restart(mut x, mut w, i)
+}
+
+/// Puts an earlier WHERE in the box; `delta` 1 is older.
+pub fn history_step(x: app.Ctx, mut w: app.Win, i: u64, delta: i64) {
+    let history = x.prefs.history(w.profile.account(), w.tabs[i].title)
+    if history.is_empty() { return }
+    let next: Option<u64> = match w.tabs[i].table.history_at {
+        .None => if delta > 0 { .Some(0) } else { .None }
+        .Some(n) => if delta > 0 { .Some(std.num.min(n + 1, history.len() - 1)) } else if n == 0 { .None } else { .Some(n - 1) }
+    }
+    w.tabs[i].table.where_draft = match next { .Some(n) => history[n].clone(), .None => "" }
+    w.tabs[i].table.history_at = next
+}
+
+pub fn use_history(mut x: app.Ctx, mut w: app.Win, i: u64, index: u64) {
+    let history = x.prefs.history(w.profile.account(), w.tabs[i].title)
+    if index >= history.len() { return }
+    w.tabs[i].table.where_draft = history[index].clone()
+    app.apply_where(mut x, mut w, i)
+}
+
+/// Header clicks cycle none, ascending, descending. With `additive` (shift-click)
+/// the other sort columns stay (DATA-03).
+pub fn cycle_sort(mut x: app.Ctx, mut w: app.Win, i: u64, col: u64, additive: bool) {
+    if col >= w.tabs[i].table.data.columns.len() { return }
+    let name = w.tabs[i].table.data.columns[col].clone()
+    let old = std.mem.replace(mut w.tabs[i].table.query.sort, [])
+    let found: Option<bool> = .None
+    for s in old { if s.column == name { found = .Some(s.descending) } }
+    let next: Vec<model.Sort> = []
+    if additive || old.len() == 1 && found.is_some() {
+        for s in old {
+            if s.column != name { next.push(model.Sort { column: s.column.clone(), descending: s.descending }) }
+            else if !s.descending { next.push(model.Sort { column: s.column.clone(), descending: true }) }
+        }
+        if found.is_none() { next.push(model.Sort { column: name.clone() }) }
+    } else {
+        next.push(model.Sort { column: name.clone() })
+    }
+    w.tabs[i].table.query.sort = move next
+    app.restart(mut x, mut w, i)
+}
+
+/// Opens the row a foreign key under the cursor points at (DATA-09).
+pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    let .Some(cell) = current_cell(w.tabs[i]) else {
+        w.tabs[i].table.notice = "Select a cell of a foreign key column first"
+        return
+    }
+    let column = cell.1.clone()
+    let row = w.tabs[i].grid.cursor.row
+    if w.tabs[i].table.bad.any({ p => p.row == row }) {
+        w.tabs[i].table.notice = "Cannot follow a reference from a row holding values that are ${app.NOT_TEXT}"
+        return
+    }
+    let filters: Vec<model.Filter> = []
+    let target: Option<model.Relation> = .None
+    let null = false
+    for fk in w.tabs[i].table.fks {
+        if !fk.columns.contains(column) { continue }
+        for k in 0..fk.columns.len() {
+            let value: Option<str> = .None
+            for c in 0..w.tabs[i].table.data.columns.len() {
+                if w.tabs[i].table.data.columns[c] == fk.columns[k] { value = w.tabs[i].table.data.value(row, c) }
+            }
+            match value {
+                .Some(v) => filters.push(model.Filter { column: fk.targets[k].clone(), op: .Eq, value: v.clone() })
+                .None => null = true
+            }
+        }
+        target = .Some(model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: "r" })
+        break
+    }
+    let .Some(rel) = target else {
+        w.tabs[i].table.notice = "$column is not part of a foreign key"
+        return
+    }
+    if null {
+        w.tabs[i].table.notice = "This reference is NULL"
+        return
+    }
+    app.open_relation(mut x, mut w, app.copy_relation(rel))
+    let t = w.active
+    if t >= w.tabs.len() { return }
+    w.tabs[t].table.query.filters = move filters
+    w.tabs[t].table.query.raw_where = ""
+    w.tabs[t].table.where_draft = ""
+    app.restart(mut x, mut w, t)
+}
+
+/// Typing in the record sidebar stages the value (DATA-08).
+pub fn record_field(mut t: app.TableTab, row: u64, col: u64, page: u64, text: str) {
+    // The row was drawn from a page that has since been replaced.
+    if page != t.loaded { return }
+    if !t.editable() || row >= t.data.rows.len() || col >= t.data.columns.len() { return }
+    if t.data.value(row, col) is .None && text.is_empty() { return }
+    app.stage_cell(mut t, row, col, .Some(text.clone()))
+}

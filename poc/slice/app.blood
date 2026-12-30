@@ -1,0 +1,68 @@
+namespace slice
+
+@derive(Copy, Eq) pub enum Win { A, B }
+
+pub enum Msg {
+    Sql { win: Win, text: str }
+    Run { win: Win }
+    Ready { win: Win }
+    Rows { win: Win, rows: Vec<str> }
+}
+
+/// Side effects are data: `update` queues them, the outer loop (or a test) executes them.
+pub enum Effect { Query { win: Win, sql: str } }
+
+pub struct Pane { pub sql: str = "", pub rows: Vec<str> = [], pub running: bool = false }
+pub struct App { pub a: Pane = Pane {}, pub b: Pane = Pane {}, pub outbox: Vec<Effect> = [] }
+
+fn draw_pane(win: Win, p: Pane, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        v.field("sql", "SQL", p.sql, ui.FieldSpec {}, { move t => Msg.Sql { win, text: t } })
+        v.button("run", "Run", Msg.Run { win })
+        v.col("rows", ui.Box {}) { mut v =>
+            for i in 0..std.num.min(p.rows.len(), 50) {
+                v.row_ix(i, ui.Box {}) { mut v => v.label(p.rows[i]) }
+            }
+        }
+    }
+}
+
+pub fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
+    match win {
+        .A => draw_pane(win, s.a, mut v)
+        .B => draw_pane(win, s.b, mut v)
+    }
+}
+
+fn pane_update(mut p: Pane, win: Win, mut outbox: Vec<Effect>, move msg: Msg) {
+    match move msg {
+        .Sql { text, .. } => p.sql = move text
+        .Run { .. } => {
+            p.running = true
+            outbox.push(Effect.Query { win, sql: p.sql.clone() })
+        }
+        .Ready { .. } => {}
+        .Rows { rows, .. } => {
+            p.rows = move rows
+            p.running = false
+        }
+    }
+}
+
+pub fn update(mut s: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    let win = match msg {
+        .Sql { win, .. } => win
+        .Run { win } => win
+        .Ready { win } => win
+        .Rows { win, .. } => win
+    }
+    match win {
+        .A => pane_update(mut s.a, win, mut s.outbox, move msg)
+        .B => pane_update(mut s.b, win, mut s.outbox, move msg)
+    }
+}
+
+pub fn shell(_s: App, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window(.A, "Connection A", 600.0, 400.0)
+    sh.window(.B, "Connection B", 600.0, 400.0)
+}

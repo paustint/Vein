@@ -1,0 +1,549 @@
+namespace grid
+
+/// What lies at a point of the grid.
+@derive(Copy, Eq, Show)
+pub enum Hit {
+    Corner
+    Header { col: u64 }
+    Edge { col: u64 }
+    Gutter { row: u64 }
+    Cell { row: u64, col: u64 }
+    Empty
+}
+
+/// Hit test at `(x, y)` relative to the grid's top left corner.
+pub fn State.hit(s: grid.State, d: grid.Data, x: f32, y: f32) -> grid.Hit {
+    let gutter = s.gutter(d)
+    let header = y < HEADER_H
+    let row: u64 = 0
+    if !header {
+        row = s.top + ((y - HEADER_H) / ROW_H).to_u64()
+        if row >= d.rows.len() { return .Empty }
+    }
+    if x < gutter {
+        return if header { grid.Hit.Corner } else { grid.Hit.Gutter { row } }
+    }
+    let vis = s.visible_columns(d)
+    let cx = gutter
+    let p = s.left
+    while p < vis.len() {
+        let col = vis[p]
+        let right = cx + s.width(d, col)
+        if header && x >= right - EDGE && x <= right + EDGE { return .Edge { col } }
+        if x < right {
+            return if header { grid.Hit.Header { col } } else { grid.Hit.Cell { row, col } }
+        }
+        cx = right
+        p += 1
+    }
+    .Empty
+}
+
+/// Applies one message and returns what the parent must do. Pure: no I/O, `d` is only read.
+pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.Effect> {
+    let out: Vec<grid.Effect> = []
+    let scrolled = false
+    clamp_to(mut s, d)
+    match move msg {
+        .Pointer { phase, x, y, ox, oy, w, h, clicks, right, shift } => {
+            s.view_w = w
+            s.view_h = h
+            match phase {
+                .Down => press(mut s, d, x, y, ox, oy, clicks, right, shift, mut out)
+                .Move => drag(mut s, d, x, y)
+                .Up => release(mut s, d, x, y, shift, mut out)
+                .Cancel => s.grab = .Idle
+            }
+        }
+        .Wheel { dx, dy, w, h } => {
+            s.view_w = w
+            s.view_h = h
+            if s.editing is .None {
+                wheel(mut s, d, dx, dy)
+                scrolled = true
+            }
+        }
+        .Key { key, shift, cmd, w, h } => {
+            s.view_w = w
+            s.view_h = h
+            keyboard(mut s, d, key, shift, cmd, mut out)
+            scrolled = true
+        }
+        .Draft { text } => {
+            if s.editing is .Some(e) {
+                let row = e.row
+                let col = e.col
+                let original = e.original.clone()
+                s.editing = .Some(grid.Editing { row, col, draft: move text, original: move original, dirty: true })
+            }
+        }
+        .CommitEdit { advance } => {
+            if s.editing is .Some(_) {
+                commit(mut s, d, mut out)
+                if advance { move_cursor(mut s, d, 0, 1, false) }
+                out.push(.Focus { id: s.grid_id() })
+            }
+        }
+        .CancelEdit => {
+            if s.editing is .Some(_) {
+                s.editing = .None
+                out.push(.Focus { id: s.grid_id() })
+            }
+        }
+        .SetNull => {
+            if s.editing is .Some(e) {
+                if e.original is .Some(_) {
+                    out.push(.EditCommitted { row: e.row, col: e.col, value: .None })
+                }
+                s.editing = .None
+                out.push(.Focus { id: s.grid_id() })
+            } else {
+                set_null(s, d, mut out)
+            }
+        }
+        .HideColumn { col } => {
+            if col < d.columns.len() && s.visible_columns(d).len() > 1 {
+                let _ = s.hidden.insert(col_key(d, col))
+                s.editing = .None
+                clamp_to(mut s, d)
+                s.anchor = s.cursor
+            }
+        }
+        .ShowColumn { col } => {
+            if col < d.columns.len() { let _ = s.hidden.remove(col_key(d, col)) }
+        }
+        .ShowAllColumns => s.hidden = []
+        .MoveColumn { col, delta } => {
+            let vis = s.visible_columns(d)
+            let p = position(vis, col)
+            let onto = if delta < 0 { p - std.num.min(p, 1) } else { p + 1 }
+            if onto < vis.len() && s.move_column(d, col, vis[onto]) {
+                s.editing = .None
+                ensure_col(mut s, d)
+                out.push(.ColumnsArranged)
+            }
+        }
+        .ResizeColumn { col, delta } => {
+            if col < d.columns.len() {
+                let width = std.num.min(std.num.max(s.width(d, col) + delta, grid.MIN_COL_W), grid.MAX_COL_W)
+                s.widths.insert(col_key(d, col), width)
+                out.push(.ColumnResized { col, width })
+            }
+        }
+        .FindColumn { query } => find_column(mut s, d, query)
+        .SelectAll => s.kind = .All
+        .Viewport { w, h } => {
+            s.view_w = w
+            s.view_h = h
+        }
+    }
+    if scrolled { near_end(mut s, d, mut out) }
+    out
+}
+
+/// Performs the `Focus` effects on the parent's command sink.
+pub fn apply_focus<Msg>(effects: Vec<grid.Effect>, mut cmds: ui.Cmds<Msg>) {
+    for f in effects {
+        if f is .Focus { id } { cmds.focus(id) }
+    }
+}
+
+/// Keeps cursor, anchor and scroll inside data that may have been replaced since the last message.
+priv fn clamp_to(mut s: grid.State, d: grid.Data) {
+    let last_row = if d.rows.is_empty() { 0 } else { d.rows.len() - 1 }
+    if s.cursor.row > last_row { s.cursor.row = last_row }
+    if s.anchor.row > last_row { s.anchor.row = last_row }
+    if s.top > last_row { s.top = last_row }
+    if s.editing is .Some(e) {
+        if e.row >= d.rows.len() || e.col >= d.columns.len() { s.editing = .None }
+    }
+    let vis = s.visible_columns(d)
+    if vis.is_empty() {
+        s.left = 0
+        return
+    }
+    if s.left >= vis.len() { s.left = vis.len() - 1 }
+    s.cursor.col = vis[position(vis, s.cursor.col)]
+    s.anchor.col = vis[position(vis, s.anchor.col)]
+}
+
+priv fn near_end(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
+    let n = d.rows.len()
+    // Nothing to report while everything fits on screen.
+    if n <= s.page_rows() || s.near_end_at == n { return }
+    if s.top + s.page_rows() + NEAR_END_ROWS >= n {
+        s.near_end_at = n
+        out.push(.NearEnd { loaded: n })
+    }
+}
+
+priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32, clicks: u32, right: bool, shift: bool, mut out: Vec<grid.Effect>) {
+    if s.editing is .Some(_) { commit(mut s, d, mut out) }
+    out.push(.Focus { id: s.grid_id() })
+    let hit = s.hit(d, x, y)
+    if right {
+        s.grab = .Idle
+        let target = match hit {
+            .Cell { row, col } => {
+                if !is_selected(s, d, row, col) { select_cell(mut s, row, col, false) }
+                grid.Target.Cell { row, col }
+            }
+            .Gutter { row } => {
+                if !(s.kind != .Cells && is_selected(s, d, row, s.cursor.col)) { select_row(mut s, row, false) }
+                grid.Target.Row { row }
+            }
+            .Header { col } | .Edge { col } => grid.Target.Column { col }
+            _ => grid.Target.Table
+        }
+        out.push(.ContextRequested { target, x: ox + x, y: oy + y })
+        return
+    }
+    match hit {
+        .Cell { row, col } => {
+            select_cell(mut s, row, col, shift)
+            if clicks >= 2 && !shift {
+                s.grab = .Idle
+                begin_edit(mut s, d, mut out)
+            } else {
+                s.grab = .Cells
+            }
+        }
+        .Gutter { row } => {
+            select_row(mut s, row, shift)
+            s.grab = .Rows
+        }
+        .Corner => s.kind = .All
+        .Header { col } => s.grab = .Header { col }
+        .Edge { col } => {
+            if clicks >= 2 {
+                let _ = s.widths.remove(col_key(d, col))
+                s.grab = .Idle
+                out.push(.ColumnResized { col, width: s.width(d, col) })
+            } else {
+                s.grab = .Resize { col, x0: x, w0: s.width(d, col) }
+            }
+        }
+        .Empty => {}
+    }
+}
+
+priv fn drag(mut s: grid.State, d: grid.Data, x: f32, y: f32) {
+    match s.grab {
+        .Cells | .Rows => {
+            if d.rows.is_empty() { return }
+            // Dragging past an edge scrolls one step per move.
+            if y < HEADER_H && s.top > 0 { s.top -= 1 }
+            if y > s.view_h && s.top + s.page_rows() < d.rows.len() { s.top += 1 }
+            let hit = s.hit(d, std.num.max(x, s.gutter(d)), std.num.min(std.num.max(y, HEADER_H), s.view_h - 1.0))
+            if hit is .Cell { row, col } {
+                s.cursor.row = row
+                if s.grab == .Cells {
+                    s.cursor.col = col
+                    s.kind = .Cells
+                    ensure_col(mut s, d)
+                }
+            }
+        }
+        .Resize { col, x0, w0 } => {
+            if col < d.columns.len() {
+                s.widths.insert(col_key(d, col), std.num.min(std.num.max(w0 + x - x0, MIN_COL_W), MAX_COL_W))
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn release(mut s: grid.State, d: grid.Data, x: f32, y: f32, shift: bool, mut out: Vec<grid.Effect>) {
+    match s.grab {
+        .Header { col } => {
+            let over = match s.hit(d, x, y) {
+                .Header { col: c } | .Edge { col: c } => c == col
+                _ => false
+            }
+            if over {
+                out.push(.SortRequested { col, additive: shift })
+            } else {
+                // Dragged onto another header: the column moves there.
+                match s.hit(d, x, y) {
+                    .Header { col: onto } | .Edge { col: onto } => {
+                        if s.move_column(d, col, onto) { out.push(.ColumnsArranged) }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        .Resize { col, .. } => {
+            if col < d.columns.len() { out.push(.ColumnResized { col, width: s.width(d, col) }) }
+        }
+        _ => {}
+    }
+    s.grab = .Idle
+}
+
+priv fn wheel(mut s: grid.State, d: grid.Data, dx: f32, dy: f32) {
+    s.acc_y += dy
+    let steps = (s.acc_y / ROW_H).to_i64()
+    if steps != 0 {
+        s.acc_y -= steps.to_f64().to_f32() * ROW_H
+        let page = s.page_rows()
+        let max_top = if d.rows.len() > page { d.rows.len() - page } else { 0 }
+        if steps > 0 {
+            s.top = std.num.min(s.top + steps.to_u64(), max_top)
+        } else {
+            let up = (0 - steps).to_u64()
+            s.top = if s.top > up { s.top - up } else { 0 }
+        }
+    }
+    if dx == 0.0 { return }
+    s.acc_x += dx
+    let vis = s.visible_columns(d)
+    let max_left = last_left(s, d, vis)
+    loop {
+        if s.acc_x > 0.0 {
+            if s.left >= max_left {
+                s.acc_x = 0.0
+                break
+            }
+            let w = s.width(d, vis[s.left])
+            if s.acc_x < w / 2.0 { break }
+            s.acc_x -= w
+            s.left += 1
+        } else if s.acc_x < 0.0 {
+            if s.left == 0 {
+                s.acc_x = 0.0
+                break
+            }
+            let w = s.width(d, vis[s.left - 1])
+            if 0.0 - s.acc_x < w / 2.0 { break }
+            s.acc_x += w
+            s.left -= 1
+        } else {
+            break
+        }
+    }
+}
+
+/// The largest `left` still needed to see the last column in full.
+priv fn last_left(s: grid.State, d: grid.Data, vis: Vec<u64>) -> u64 {
+    let room = s.view_w - s.gutter(d)
+    let p = vis.len()
+    let used: f32 = 0.0
+    while p > 0 {
+        used += s.width(d, vis[p - 1])
+        if used > room { break }
+        p -= 1
+    }
+    if vis.is_empty() { 0 } else { std.num.min(p, vis.len() - 1) }
+}
+
+priv fn ensure_row(mut s: grid.State) {
+    let page = s.page_rows()
+    if s.cursor.row < s.top {
+        s.top = s.cursor.row
+    } else if s.cursor.row >= s.top + page {
+        s.top = s.cursor.row + 1 - page
+    }
+}
+
+priv fn ensure_col(mut s: grid.State, d: grid.Data) {
+    let vis = s.visible_columns(d)
+    if vis.is_empty() { return }
+    let p = position(vis, s.cursor.col)
+    if p <= s.left {
+        s.left = p
+        return
+    }
+    let room = s.view_w - s.gutter(d)
+    let used: f32 = 0.0
+    let first = p + 1
+    while first > s.left {
+        used += s.width(d, vis[first - 1])
+        if used > room { break }
+        first -= 1
+    }
+    if first > s.left { s.left = std.num.min(first, p) }
+}
+
+priv fn select_cell(mut s: grid.State, row: u64, col: u64, extend: bool) {
+    s.cursor = grid.CellRef { row, col }
+    if !extend || s.kind != .Cells { s.anchor = s.cursor }
+    s.kind = .Cells
+}
+
+priv fn select_row(mut s: grid.State, row: u64, extend: bool) {
+    s.cursor.row = row
+    if !extend || s.kind == .All { s.anchor = s.cursor }
+    s.kind = .Rows
+}
+
+priv fn is_selected(s: grid.State, d: grid.Data, row: u64, col: u64) -> bool {
+    if s.kind == .All { return true }
+    let lo = std.num.min(s.anchor.row, s.cursor.row)
+    let hi = std.num.max(s.anchor.row, s.cursor.row)
+    if row < lo || row > hi { return false }
+    s.kind == .Rows || (col >= std.num.min(s.anchor.col, s.cursor.col) && col <= std.num.max(s.anchor.col, s.cursor.col))
+}
+
+/// Moves the cursor by whole rows and visible columns, stopping at the edges.
+priv fn move_cursor(mut s: grid.State, d: grid.Data, rows: i64, cols: i64, extend: bool) {
+    let vis = s.visible_columns(d)
+    if d.rows.is_empty() || vis.is_empty() { return }
+    let row = step(s.cursor.row, rows, d.rows.len() - 1)
+    let p = step(position(vis, s.cursor.col), cols, vis.len() - 1)
+    s.cursor = grid.CellRef { row, col: vis[p] }
+    if !extend {
+        s.anchor = s.cursor
+        s.kind = .Cells
+    } else if s.kind == .All {
+        s.kind = .Cells
+    }
+    ensure_row(mut s)
+    ensure_col(mut s, d)
+}
+
+priv fn step(at: u64, by: i64, last: u64) -> u64 {
+    if by >= 0 {
+        std.num.min(at + by.to_u64(), last)
+    } else {
+        let back = (0 - by).to_u64()
+        if at > back { at - back } else { 0 }
+    }
+}
+
+priv fn keyboard(mut s: grid.State, d: grid.Data, key: ui.KeyIn, shift: bool, cmd: bool, mut out: Vec<grid.Effect>) {
+    // Larger than any table, so a move by `far` lands on the edge.
+    let far: i64 = 1_000_000_000_000
+    let page = s.page_rows().to_i64()
+    match key {
+        .Up => move_cursor(mut s, d, if cmd { 0 - far } else { 0 - 1 }, 0, shift)
+        .Down => move_cursor(mut s, d, if cmd { far } else { 1 }, 0, shift)
+        .Left => move_cursor(mut s, d, 0, if cmd { 0 - far } else { 0 - 1 }, shift)
+        .Right => move_cursor(mut s, d, 0, if cmd { far } else { 1 }, shift)
+        .PageUp => {
+            s.top = step(s.top, 0 - page, s.top)
+            move_cursor(mut s, d, 0 - page, 0, shift)
+        }
+        .PageDown => {
+            let max_top = if d.rows.len() > s.page_rows() { d.rows.len() - s.page_rows() } else { 0 }
+            s.top = step(s.top, page, max_top)
+            move_cursor(mut s, d, page, 0, shift)
+        }
+        .Home => move_cursor(mut s, d, if cmd { 0 - far } else { 0 }, 0 - far, shift)
+        .End => move_cursor(mut s, d, if cmd { far } else { 0 }, far, shift)
+        .Tab => move_cursor(mut s, d, 0, if shift { 0 - 1 } else { 1 }, false)
+        .Enter => begin_edit(mut s, d, mut out)
+        .Escape => {
+            s.anchor = s.cursor
+            s.kind = .Cells
+        }
+        .Delete | .Backspace => {
+            if cmd {
+                set_null(s, d, mut out)
+            } else if s.kind != .Cells {
+                if s.selection(d) is .Some(sel) {
+                    if d.read_only is .Some(reason) {
+                        out.push(.EditRefused { reason: reason.clone() })
+                    } else {
+                        out.push(.DeleteRowsRequested { first: sel.first_row, last: sel.last_row })
+                    }
+                }
+            }
+        }
+        .Char { ch } => {
+            if cmd && (ch == 'a' || ch == 'A') {
+                s.kind = .All
+            } else if cmd && (ch == 'c' || ch == 'C') {
+                if s.selection(d) is .Some(sel) {
+                    out.push(.CopyRequested { selection: sel.clone(), special: shift })
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Why `(row, col)` cannot be edited, or `.None`.
+priv fn refusal(d: grid.Data, row: u64, col: u64) -> Option<str> {
+    if d.read_only is .Some(reason) { return .Some(reason.clone()) }
+    if mark_of(d, row, col) == .Some(.Deleted) { return .Some("this row is marked for deletion") }
+    .None
+}
+
+priv fn begin_edit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
+    let row = s.cursor.row
+    let col = s.cursor.col
+    if row >= d.rows.len() || col >= d.columns.len() { return }
+    if refusal(d, row, col) is .Some(reason) {
+        out.push(.EditRefused { reason: reason.clone() })
+        return
+    }
+    let original = d.value(row, col)
+    let draft = ""
+    if original is .Some(t) {
+        if t.len() > MAX_INLINE_BYTES || t.contains("\n") || t.contains("\r") {
+            out.push(.ViewRequested { row, col })
+            return
+        }
+        draft = t.clone()
+    }
+    ensure_row(mut s)
+    ensure_col(mut s, d)
+    s.anchor = s.cursor
+    s.kind = .Cells
+    s.editing = .Some(grid.Editing { row, col, draft: move draft, original: move original })
+    out.push(.Focus { id: s.editor_id(row, col) })
+}
+
+/// Ends the edit, reporting it only when the value differs from the original.
+priv fn commit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
+    if s.editing is .Some(e) {
+        let same = if e.original is .Some(o) { o == e.draft } else { false }
+        if e.dirty && !same {
+            // The caller replaced the rows under the editor: writing would hit another value.
+            if d.value(e.row, e.col) != e.original {
+                out.push(.EditRefused { reason: "the value changed while it was being edited" })
+            } else {
+                out.push(.EditCommitted { row: e.row, col: e.col, value: .Some(e.draft.clone()) })
+            }
+        }
+    }
+    s.editing = .None
+}
+
+priv fn set_null(s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
+    let row = s.cursor.row
+    let col = s.cursor.col
+    if row >= d.rows.len() || col >= d.columns.len() { return }
+    if refusal(d, row, col) is .Some(reason) {
+        out.push(.EditRefused { reason: reason.clone() })
+    } else if d.value(row, col) is .Some(_) {
+        out.push(.EditCommitted { row, col, value: .None })
+    }
+}
+
+priv fn lower(t: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(t.len())
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+priv fn find_column(mut s: grid.State, d: grid.Data, query: str) {
+    let n = d.columns.len()
+    if n == 0 || query.is_empty() { return }
+    let q = lower(query)
+    for i in 1..=n {
+        let col = (s.cursor.col + i) % n
+        if lower(d.columns[col]).contains(q) {
+            if s.hidden.len() > 0 { let _ = s.hidden.remove(col_key(d, col)) }
+            s.editing = .None
+            s.cursor.col = col
+            s.anchor = s.cursor
+            s.kind = .Cells
+            ensure_col(mut s, d)
+            return
+        }
+    }
+}

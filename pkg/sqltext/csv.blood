@@ -1,0 +1,174 @@
+namespace sqltext
+
+/// Rows read from a CSV or JSON file. `lines[i]` is the 1-based source line where
+/// `rows[i]` starts, for reporting server errors during import.
+pub struct ImportTable {
+    pub columns: Vec<str>
+    pub rows: Vec<Vec<Option<str>>>
+    pub lines: Vec<u64>
+}
+
+pub struct CsvOptions {
+    pub delimiter: u8 = ','
+    /// Without a header the columns are `column1`, `column2`, ...
+    pub header: bool = true
+    /// An unquoted field equal to this is NULL; `.None` makes nothing NULL.
+    pub null_text: Option<str> = .Some("")
+    /// Also read a quoted field equal to `null_text` as NULL.
+    pub quoted_null: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum CsvFault {
+    BadDelimiter
+    UnterminatedQuote
+    TextAfterQuote
+    BareQuote
+    FieldCount { expected: u64, got: u64 }
+}
+
+@derive(Copy, Eq)
+pub struct CsvError {
+    pub line: u64
+    pub fault: CsvFault
+}
+
+priv struct CsvField {
+    text: str
+    quoted: bool
+}
+
+priv struct CsvRecord {
+    fields: Vec<CsvField>
+    line: u64
+}
+
+/// RFC 4180 with an optional BOM and LF, CRLF or CR line ends. Every record must have
+/// the header's width. Blank lines are skipped, except in one-column files where they
+/// are a row.
+pub fn parse_csv(input: str, options: CsvOptions) -> ImportTable fails { CsvError } {
+    let d = options.delimiter
+    if d == '"' || d == '\n' || d == '\r' || d == 0 || d >= 128 {
+        fail CsvError { line: 1, fault: .BadDelimiter }
+    }
+    let records = csv_records(input, d)?
+    let columns: Vec<str> = []
+    let width: u64 = 1
+    let first_data: u64 = 0
+    if options.header {
+        while first_data < records.len() && is_blank(records[first_data]) { first_data += 1 }
+        if first_data == records.len() {
+            return ImportTable { columns, rows: [], lines: [] }
+        }
+        for f in records[first_data].fields { columns.push(f.text.clone()) }
+        width = columns.len()
+        first_data += 1
+    } else {
+        if records.is_empty() { return ImportTable { columns, rows: [], lines: [] } }
+        for i in 0..records.len() {
+            if !is_blank(records[i]) {
+                width = records[i].fields.len()
+                break
+            }
+        }
+        for i in 0..width { columns.push("column${i + 1}") }
+    }
+    let rows: Vec<Vec<Option<str>>> = []
+    let lines: Vec<u64> = []
+    let i = first_data
+    while i < records.len() {
+        let blank = is_blank(records[i])
+        if !(blank && width > 1) {
+            let got = records[i].fields.len()
+            if got != width {
+                fail CsvError { line: records[i].line, fault: .FieldCount { expected: width, got } }
+            }
+            let row: Vec<Option<str>> = []
+            for f in records[i].fields { row.push(cell_value(f, options)) }
+            rows.push(move row)
+            lines.push(records[i].line)
+        }
+        i += 1
+    }
+    ImportTable { columns, rows, lines }
+}
+
+priv fn is_blank(r: CsvRecord) -> bool {
+    r.fields.len() == 1 && !r.fields[0].quoted && r.fields[0].text.is_empty()
+}
+
+priv fn cell_value(f: CsvField, options: CsvOptions) -> Option<str> {
+    if options.null_text is .Some(n) && f.text == n && (!f.quoted || options.quoted_null) {
+        .None
+    } else {
+        .Some(f.text.clone())
+    }
+}
+
+priv fn csv_records(input: str, delimiter: u8) -> Vec<CsvRecord> fails { CsvError } {
+    let out: Vec<CsvRecord> = []
+    let fields: Vec<CsvField> = []
+    let buf = std.bytes.Bytes.new()
+    let n = input.len()
+    let i: u64 = if input.starts_with("\u{FEFF}") { 3 } else { 0 }
+    let line: u64 = 1
+    let record_line: u64 = 1
+    // True after a delimiter: a field is owed even at end of input.
+    let pending = false
+    while i < n || pending {
+        pending = false
+        buf.clear()
+        let quoted = i < n && input.byte(i) == '"'
+        if quoted {
+            let open_line = line
+            i += 1
+            let closed = false
+            while i < n {
+                let c = input.byte(i)
+                if c == '"' {
+                    if i + 1 < n && input.byte(i + 1) == '"' {
+                        buf.push_byte('"')
+                        i += 2
+                    } else {
+                        i += 1
+                        closed = true
+                        break
+                    }
+                } else {
+                    if c == '\n' || (c == '\r' && !(i + 1 < n && input.byte(i + 1) == '\n')) { line += 1 }
+                    buf.push_byte(c)
+                    i += 1
+                }
+            }
+            if !closed { fail CsvError { line: open_line, fault: .UnterminatedQuote } }
+            if i < n {
+                let c = input.byte(i)
+                if c != delimiter && c != '\n' && c != '\r' {
+                    fail CsvError { line, fault: .TextAfterQuote }
+                }
+            }
+        } else {
+            while i < n {
+                let c = input.byte(i)
+                if c == delimiter || c == '\n' || c == '\r' { break }
+                if c == '"' { fail CsvError { line, fault: .BareQuote } }
+                buf.push_byte(c)
+                i += 1
+            }
+        }
+        fields.push(CsvField { text: utf8_text(buf), quoted })
+        if i < n && input.byte(i) == delimiter {
+            i += 1
+            pending = true
+        } else {
+            if i < n {
+                if input.byte(i) == '\r' && i + 1 < n && input.byte(i + 1) == '\n' { i += 1 }
+                i += 1
+                line += 1
+            }
+            out.push(CsvRecord { fields: std.mem.take(mut fields), line: record_line })
+            record_line = line
+        }
+    }
+    out
+}

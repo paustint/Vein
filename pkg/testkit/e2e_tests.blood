@@ -1,0 +1,233 @@
+/// The app, used as a person would use it.
+namespace testkit
+
+priv fn seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.item(id serial primary key, name text not null, price numeric(8,2), note text);
+        insert into shop.item(name, price, note) select 'item-' || g, g, case when g % 3 = 0 then 'third' end from generate_series(1, 650) g;
+        create table shop.loose(x int);
+        create schema other;
+        create table other.thing(id int primary key);
+        """)
+}
+
+priv fn drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "NULL" }
+}
+
+priv fn open_items(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table("item")
+}
+
+test "[CONN-07] connect from the form, see schemas, and a wrong password says why" {
+    provide { pq.Libpq, std.sys.Host } {
+        seed("dbx_e2e_conn")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        assert t.shows("Saved connections")
+        t.connect("dbx_e2e_conn")
+        assert t.shows("> shop") && t.shows("> other") && !t.shows("> pg_catalog")
+        assert t.shows("postgres@127.0.0.1:54329/dbx_e2e_conn")
+        t.click(testkit.status("disconnect"))
+        assert t.shows("Saved connections") && !t.shows("> shop")
+        t.click(testkit.form("actions").child("connect"))
+        assert t.shows("postgres@127.0.0.1:54329")
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        t.connect("dbx_no_such_db")
+        assert t.shows("does not exist")
+        drop("dbx_e2e_conn")
+    }
+}
+
+test "[CAT-04] search finds a table by schema.table, and schemas open lazily" {
+    provide { pq.Libpq, std.sys.Host } {
+        seed("dbx_e2e_cat")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_e2e_cat")
+        assert t.s.app.windows[0].sidebar.open.is_empty()
+        assert !t.shows("thing")
+        t.chord('f')
+        t.type_text("oth.thi")
+        assert t.shows("other.thing")
+        t.click_table("thing")
+        assert t.shows("other.thing") && t.shows("no rows")
+        drop("dbx_e2e_cat")
+    }
+}
+
+test "[DATA-02] a table shows 300 rows at a time and pages forward and back" {
+    provide { pq.Libpq, std.sys.Host } {
+        seed("dbx_e2e_page")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        open_items(mut t, "dbx_e2e_page")
+        assert t.shows("rows 1-300") && t.shows("item-1") && t.shows("NULL")
+        t.click(testkit.action("next"))
+        assert t.shows("rows 301-600") && t.shows("item-301")
+        t.click(testkit.action("next"))
+        assert t.shows("rows 601-650") && t.shows("(end)")
+        t.click(testkit.action("prev"))
+        assert t.shows("rows 301-600") && t.shows("item-301")
+        t.click(testkit.action("count"))
+        assert t.shows("650 rows in total")
+        let catalog: u64 = 0
+        for e in t.s.app.log { if e.sql.contains("count(*)") { catalog += 1 } }
+        assert catalog == 1
+        drop("dbx_e2e_page")
+    }
+}
+
+test "[EDIT-03] edit a cell, review the SQL, apply it in one transaction" {
+    provide { pq.Libpq, std.sys.Host } {
+        seed("dbx_e2e_edit")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        open_items(mut t, "dbx_e2e_edit")
+        t.edit_cell(0, 1, "renamed")
+        assert t.shows("renamed") && t.shows("Apply 1… (cmd-S)")
+        assert value("dbx_e2e_edit", "select name from shop.item where id = 1") == "item-1"
+        t.cmd('s')
+        assert t.shows("update \"shop\".\"item\" set \"name\" = 'renamed'")
+        t.cmd('s')
+        assert t.shows("Applied 1 changes")
+        assert value("dbx_e2e_edit", "select name from shop.item where id = 1") == "renamed"
+        drop("dbx_e2e_edit")
+    }
+}
+
+test "[EDIT-04] a row changed by someone else is not overwritten" {
+    provide { pq.Libpq, std.sys.Host } {
+        seed("dbx_e2e_conflict")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        open_items(mut t, "dbx_e2e_conflict")
+        t.edit_cell(0, 1, "mine")
+        t.edit_cell(1, 1, "also mine")
+        testkit.exec("dbx_e2e_conflict", "update shop.item set name = 'theirs' where id = 2")
+        t.cmd('s')
+        t.cmd('s')
+        assert t.shows("Not saved:") && t.shows("changed or deleted by someone else")
+        assert value("dbx_e2e_conflict", "select string_agg(name, ',' order by id) from shop.item where id < 3") == "item-1,theirs"
+        assert t.shows("Apply 2… (cmd-S)")
+        t.click(testkit.action("discard"))
+        assert t.shows("theirs") && !t.shows("also mine")
+        drop("dbx_e2e_conflict")
+    }
+}
+
+test "[EDIT-05] a table without a key is read-only and says why" {
+    provide { pq.Libpq, std.sys.Host } {
+        seed("dbx_e2e_ro")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_e2e_ro")
+        t.click_schema("shop")
+        t.click_table("loose")
+        assert t.shows("Read-only: no primary key or non-null unique index")
+        t.click(testkit.action("insert"))
+        assert t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        drop("dbx_e2e_ro")
+    }
+}
+
+test "[SQL-01] a query tab runs SQL, shows results and errors, and saves itself to a file" {
+    provide { pq.Libpq, std.sys.Host } {
+        seed("dbx_e2e_sql")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_e2e_sql")
+        t.cmd('t')
+        t.type_text("select name from shop.item where id = 7")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("item-7") && t.shows("1 rows in")
+        assert std.sys.Fs.read_text("$root/scratch/query-1.sql")? == "select name from shop.item where id = 7"
+        t.cmd('a')
+        t.type_text("select nope from shop.item")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("ERROR [42703]")
+        t.cmd('a')
+        t.type_text("delete from shop.item")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("DELETE without a WHERE clause removes every row.")
+        assert value("dbx_e2e_sql", "select count(*) from shop.item") == "650"
+        t.key(.Escape)
+        assert !t.shows("removes every row")
+        drop("dbx_e2e_sql")
+    }
+}
+
+test "[CONN-01] a saved connection keeps its password in the keychain, not in files or on screen" {
+    provide { pq.Libpq, std.sys.Host } {
+        seed("dbx_e2e_save")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_e2e_save")
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        t.fill(testkit.form("name"), "my local")
+        t.fill(testkit.form("password"), "sup3r-secret")
+        assert !t.shows("sup3r-secret") && t.shows("••••••••••••")
+        t.click(testkit.form("actions").child("save"))
+        assert t.shows("my local")
+        let saved = std.sys.Fs.read_text("$root/config/connections.json")?
+        assert saved.contains("my local") && !saved.contains("secret")
+        assert !std.sys.Fs.read_text("$root/config/log.jsonl")?.contains("secret")
+        assert t.keychain.len() == 1
+        t.fill(testkit.form("password"), "x")
+        t.click(testkit.root().child("connect").child("saved").index(0).child("use"))
+        assert t.s.app.windows[1].form.password == "sup3r-secret"
+        drop("dbx_e2e_save")
+    }
+}
+
+test "[SQL-05] a new query tab is focused; a server error marks the text and keeps the editor usable" {
+    provide { pq.Libpq, std.sys.Host } {
+        seed("dbx_e2e_focus")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_e2e_focus")
+        t.cmd('t')
+        let tab = t.active_tab()
+        assert t.w.focused() == app.editor_focus_id(tab)
+        t.type_text("select 1; select 2 as second")
+        t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        assert t.shows("Result 1") && t.shows("Result 2") && t.shows("second")
+        t.click(testkit.in_body("results_bar").child("res0"))
+        assert t.shows("?column?")
+        drop("dbx_e2e_focus")
+    }
+}

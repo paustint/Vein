@@ -1,0 +1,11 @@
+Package {
+    name: "slice"
+    version: "0.1.0"
+    entry: "slice.main"
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["dbx_*"]
+        linux: Link { c_sources: ["shim.c"], c_flags: ["-std=gnu11", "-I/usr/include/postgresql"], libs: ["pq"] }
+        macos: Link { c_sources: ["shim.c"], c_flags: ["-std=gnu11"], libs: ["pq"], ld_flags: ["-L/opt/homebrew/lib"] }
+    }
+}

@@ -1,0 +1,135 @@
+/// Saved connections: create, edit, duplicate, delete (CONN-01, CONN-02).
+namespace app
+
+pub fn form_profile(form: app.ConnForm, port: u64) -> model.Profile {
+    model.Profile {
+        name: if form.name.trim().is_empty() { "${form.dbname} @ ${form.host}" } else { form.name.trim().clone() }
+        host: form.host.trim().clone()
+        port
+        user: form.user.trim().clone()
+        dbname: form.dbname.trim().clone()
+        sslmode: form.sslmode.trim().clone()
+        sslrootcert: form.sslrootcert.trim().clone()
+        env: form.env.clone()
+        read_only: form.read_only
+        folder: form.folder.trim().clone()
+        startup_sql: form.startup_sql.trim().clone()
+        colour: form.colour.clone(), ssh: form.ssh.trim().clone()
+    }
+}
+
+priv fn name_taken(s: app.App, name: str) -> bool {
+    for p in s.profiles { if p.name == name { return true } }
+    false
+}
+
+/// Removes a saved password unless another saved connection still uses it.
+priv fn drop_password(mut s: app.App, account: str) {
+    for p in s.profiles { if p.account() == account { return } }
+    s.ctx.outbox.push(app.Effect.DeletePassword { account: account.clone() })
+}
+
+priv fn store(mut s: app.App) {
+    s.ctx.outbox.push(app.Effect.SaveProfiles { json: model.encode_profiles(s.profiles) })
+}
+
+/// Why saving `p` would replace a connection the user did not ask to change, or
+/// empty. Names are how connections are told apart, whatever their folder.
+priv fn clash(s: app.App, editing: str, p: model.Profile) -> str {
+    if p.name == editing { return "" }
+    for other in s.profiles {
+        if other.name != p.name { continue }
+        // Saving the same connection again, as typed, only updates it.
+        if editing.is_empty() && other.folder == p.folder && other.account() == p.account() { continue }
+        let place = if other.folder.is_empty() { "" } else { " in folder ${other.folder}" }
+        return "Not saved: a connection named ${p.name} already exists$place. Choose another name, or edit that one"
+    }
+    ""
+}
+
+pub fn save_profile(mut s: app.App, i: u64) {
+    let port = std.num.parse_u64(s.windows[i].form.port.trim()) catch { _ => 5432 }
+    let p = app.form_profile(s.windows[i].form, port)
+    let refusal = clash(s, s.windows[i].form.editing, p)
+    if !refusal.is_empty() {
+        s.windows[i].form.error = refusal.clone()
+        s.windows[i].status = move refusal
+        return
+    }
+    s.windows[i].form.error = ""
+    if !s.windows[i].form.password.is_empty() {
+        s.ctx.outbox.push(app.Effect.SavePassword { account: p.account(), password: s.windows[i].form.password.clone() })
+    }
+    // Editing replaces the entry that was loaded, even when its name changed.
+    let target = if s.windows[i].form.editing.is_empty() { p.name.clone() } else { s.windows[i].form.editing.clone() }
+    let old = ""
+    let found = false
+    for k in 0..s.profiles.len() {
+        if s.profiles[k].name == target {
+            old = s.profiles[k].account()
+            s.profiles[k] = p.duplicate()
+            found = true
+        }
+    }
+    if !found { s.profiles.push(p.duplicate()) }
+    if !old.is_empty() && old != p.account() { drop_password(mut s, old) }
+    s.windows[i].form.editing = p.name.clone()
+    store(mut s)
+    s.windows[i].status = "Saved"
+}
+
+pub fn load_profile(mut s: app.App, i: u64, index: u64, editing: bool) {
+    if index >= s.profiles.len() { return }
+    let form = app.form_of(s.profiles[index])
+    if editing { form.editing = s.profiles[index].name.clone() }
+    s.windows[i].form = move form
+    s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: s.profiles[index].account() })
+}
+
+pub fn duplicate_profile(mut s: app.App, i: u64, index: u64) {
+    if index >= s.profiles.len() { return }
+    let p = s.profiles[index].duplicate()
+    let name = "${p.name} copy"
+    let n: u64 = 2
+    while name_taken(s, name) {
+        name = "${p.name} copy $n"
+        n += 1
+    }
+    p.name = name.clone()
+    s.profiles.push(p.duplicate())
+    store(mut s)
+    let form = app.form_of(p)
+    form.editing = name.clone()
+    s.windows[i].form = move form
+    s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: p.account() })
+}
+
+pub fn forget_profile(mut s: app.App, index: u64) {
+    if index >= s.profiles.len() { return }
+    let account = s.profiles[index].account()
+    let _ = try s.profiles.remove(index)
+    drop_password(mut s, account)
+    store(mut s)
+}
+
+pub fn copy_url(mut s: app.App, i: u64, p: model.Profile) {
+    s.ctx.outbox.push(app.Effect.Copy { text: p.url() })
+    s.windows[i].status = "Copied the URL, without the password"
+}
+
+/// Saved connections matching the search box, grouped by folder.
+pub fn listed_profiles(s: app.App, i: u64) -> Vec<u64> {
+    let term = std.text.ascii_lower_str(s.windows[i].conn_search.trim().clone())
+    let folders: Vec<str> = []
+    for p in s.profiles { if !folders.contains(p.folder) { folders.push(p.folder.clone()) } }
+    folders.sort()
+    let out: Vec<u64> = []
+    for f in folders {
+        for k in 0..s.profiles.len() {
+            if s.profiles[k].folder != f { continue }
+            let text = std.text.ascii_lower_str("${s.profiles[k].folder} ${s.profiles[k].name} ${s.profiles[k].host} ${s.profiles[k].dbname} ${s.profiles[k].env}")
+            if term.is_empty() || text.contains(term) { out.push(k) }
+        }
+    }
+    out
+}

@@ -1,0 +1,702 @@
+namespace app
+
+/// Rows kept from each result of a user query (SQL-07). The SQL itself is never rewritten.
+pub const QUERY_ROW_CAP: u64 = 1000
+pub const LOG_KEEP: u64 = 500
+
+@derive(Copy, Eq)
+pub enum ConnState { Disconnected, Connecting, Connected, Failed }
+
+pub struct SchemaNode {
+    pub oid: str
+    pub name: str = ""
+    pub relations: Vec<model.Relation> = []
+    pub loading: bool = true
+}
+
+pub struct Sidebar {
+    pub schemas: Vec<model.Schema> = []
+    pub open: Vec<app.SchemaNode> = []
+    pub search: str = ""
+    /// Server-side table matches for `search`.
+    pub matches: Vec<model.Relation> = []
+    pub search_job: u64 = 0
+    pub show_system: bool = false
+    pub top: u64 = 0
+    pub loading: bool = false
+    /// The schema filter box (CAT-05).
+    pub filter: str = ""
+    pub show_hidden: bool = false
+    pub closed_folders: Vec<str> = []
+    pub cache: model.CatalogCache = model.CatalogCache {}
+    /// The schemas listed came from disk and the server has not answered yet.
+    pub stale: bool = false
+    /// The opened object lists, by schema.
+    pub objects: Vec<model.ObjectGroup> = []
+    /// Columns of the tables opened so far, for completion.
+    pub columns: Vec<model.TableColumns> = []
+    pub pinned_only: bool = false
+    /// Keyboard position among the listed schemas; `.None` until the arrows are used.
+    pub cursor: Option<u64> = .None
+}
+
+pub struct TableTab {
+    pub rel: model.Relation
+    pub meta: Option<model.TableMeta> = .None
+    /// Column types of the rows on screen.
+    pub columns_result: Option<dbcore.ResultSet> = .None
+    /// The catalog's columns, waiting for the keys.
+    pub catalog_columns: Option<dbcore.ResultSet> = .None
+    pub query: model.Query = model.Query {}
+    /// Server values of the page on screen, without the hidden xmin column.
+    pub base: Vec<Vec<Option<str>>> = []
+    pub xmins: Vec<str> = []
+    /// Cells of `base` whose bytes are not text: what is shown for them
+    /// describes the bytes and must never be written anywhere.
+    pub bad: Vec<dbcore.CellPos> = []
+    pub data: grid.Data = grid.Data {}
+    pub staged: model.Staged = model.Staged {}
+    pub has_more: bool = false
+    pub loading: bool = true
+    pub load_job: u64 = 0
+    pub error: str = ""
+    pub notice: str = ""
+    pub count: str = ""
+    pub show_structure: bool = false
+    pub filter_column: str = ""
+    pub filter_op: model.FilterOp = .Eq
+    pub filter_value: str = ""
+    pub where_draft: str = ""
+    /// Position while stepping through the WHERE history with the arrows.
+    pub history_at: Option<u64> = .None
+    /// The connection is read-only, whatever the table allows (SAFE-01).
+    pub locked: bool = false
+    pub show_hidden_columns: bool = false
+    pub fks: Vec<model.ForeignKey> = []
+    /// Indexes, constraints and view text, loaded when the structure is first shown.
+    pub parts: Option<Vec<model.StructurePart>> = .None
+    pub parts_loading: bool = false
+    /// Row of the last apply that someone else had changed, by key.
+    pub conflict: Vec<str> = []
+    /// Staged changes are being written: nothing may be staged or discarded.
+    pub applying: bool = false
+    /// A page load that waits for the apply to finish.
+    pub deferred: bool = false
+    pub count_job: u64 = 0
+    /// A WHERE brought back from the last run: it runs read-only until the user
+    /// applies one.
+    pub restored_where: str = ""
+    /// The load whose rows are on screen.
+    pub loaded: u64 = 0
+}
+
+pub struct QueryTab {
+    /// Scratch file name inside the scratch folder; empty until the tab is first edited.
+    pub file: str = ""
+    pub editor: editor.State
+    pub spans: Vec<editor.Span> = []
+    pub results: Vec<dbcore.ResultSet> = []
+    pub shown: u64 = 0
+    pub data: grid.Data = grid.Data {}
+    pub running: bool = false
+    pub job: u64 = 0
+    /// Byte offset of the statement last sent, to place server error positions.
+    pub ran_at: u64 = 0
+    /// The text last sent, for exporting its whole result.
+    pub ran_sql: str = ""
+    /// The text that produced `results`.
+    pub results_sql: str = ""
+    pub message: str = ""
+    pub notices: str = ""
+    /// Scratch folder a new file is made in, ending in `/`; empty for the top.
+    pub folder: str = ""
+    /// The file changed on disk and so did the text here; neither is overwritten.
+    pub conflicted: bool = false
+    /// The last save wrote the text nowhere.
+    pub unsaved: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum TabKind { Table, Query }
+
+pub struct Tab {
+    pub id: u64
+    pub kind: app.TabKind
+    pub title: str
+    pub table: app.TableTab
+    pub query: app.QueryTab
+    pub grid: grid.State
+}
+
+pub struct ConnForm {
+    pub name: str = ""
+    pub host: str = "localhost"
+    pub port: str = "5432"
+    pub user: str = "postgres"
+    pub password: str = ""
+    pub dbname: str = "postgres"
+    pub sslmode: str = "prefer"
+    pub sslrootcert: str = ""
+    pub env: str = "dev"
+    pub read_only: bool = false
+    pub folder: str = ""
+    pub startup_sql: str = ""
+    pub colour: str = ""
+    pub ssh: str = ""
+    pub url: str = ""
+    pub error: str = ""
+    /// Name of the saved connection being edited; saving replaces it.
+    pub editing: str = ""
+}
+
+pub enum Dialog {
+    Closed
+    /// Show the SQL that will run before applying staged changes (EDIT-03).
+    Review { tab: u64, preview: str }
+    /// Ask before running something destructive (SAFE-03).
+    Confirm { tab: u64, sql: str, at: u64, reason: str }
+    CopyAs { tab: u64, selection: grid.Selection }
+    Value { title: str, text: str }
+    Import { tab: u64, path: str, error: str }
+    /// `replace`: the file exists and pressing export again overwrites it.
+    Export { tab: u64, path: str, replace: bool = false }
+    DiscardTab { tab: u64 }
+    /// Closing the window, or quitting, would lose work (EDIT-08).
+    Leave { quit: bool }
+    /// Show, hide and find columns (DATA-06).
+    Columns { tab: u64, find: str, cursor: u64 }
+    /// Earlier WHERE texts for this table (DATA-05).
+    History { tab: u64, cursor: u64 }
+    /// Rename a scratch file, or open a file by path when `from` is empty.
+    FileName { from: str, text: str, error: str }
+    /// Make a scratch folder, or rename the one named `from`.
+    FolderName { from: str, text: str, error: str }
+    DeleteFile { file: str }
+    ForgetConnection { index: u64 }
+    Dump { dump: app.Dump }
+    QueryLog
+    Ddl { ddl: app.Ddl }
+}
+
+/// Where the apply state machine is (EDIT-04).
+@derive(Copy, Eq)
+pub enum ApplyStage { Begin, Statement, Commit, Rollback }
+
+pub struct Apply {
+    pub tab: u64
+    pub steps: Vec<model.Sql>
+    pub next: u64 = 0
+    pub stage: app.ApplyStage = .Begin
+    /// Inside a transaction the user opened: use a savepoint and leave it open.
+    pub nested: bool = false
+    pub failure: str = ""
+    /// How to name the row each step touches, for conflict messages (EDIT-04).
+    pub rows: Vec<model.StepRow> = []
+}
+
+pub struct Win {
+    pub id: u64
+    pub conn: app.ConnState = .Disconnected
+    pub profile: model.Profile = model.Profile {}
+    /// In memory only; saved passwords live in the system keychain.
+    priv password: str = ""
+    pub conn_error: str = ""
+    /// The connection form is showing over a disconnected window's tabs.
+    pub editing_connection: bool = false,
+    pub server_version: i32 = 0
+    pub form: app.ConnForm = app.ConnForm {}
+    pub sidebar: app.Sidebar = app.Sidebar {}
+    pub tabs: Vec<app.Tab> = []
+    pub active: u64 = 0
+    pub tx: dbcore.TxState = .Idle
+    pub apply: Option<app.Apply> = .None
+    pub dialog: app.Dialog = .Closed
+    /// The file read for the import dialog on screen.
+    pub import_plan: Option<app.ImportPlan> = .None
+    /// What the query history dialog lists.
+    pub query_log: Option<app.QueryLog> = .None
+    /// The ssh tunnel of this window: its number, and its local port once open.
+    pub tunnel: u64 = 0
+    pub tunnel_port: u64 = 0
+    pub completion: Option<app.Completion> = .None
+    /// Names offered while typing (SQL-09); shown only while the caret stays put.
+    pub suggest: Option<app.Completion> = .None
+    /// The size the window was last seen at, for the next run.
+    pub width: f32 = 1200.0
+    pub height: f32 = 800.0
+    pub show_log: bool = false
+    /// Origin shown in the log panel; empty for all (LOG-02).
+    pub log_origin: str = ""
+    pub status: str = ""
+    pub palette: Option<app.Palette> = .None
+    pub show_record: bool = false
+    /// Manual commit: statements run inside a transaction until Commit (SAFE-02).
+    pub manual: bool = false
+    /// When the open transaction was first seen, and the latest time heard, in ms.
+    pub tx_since: u64 = 0
+    pub now: u64 = 0
+    /// Text in the saved-connection search box.
+    pub conn_search: str = ""
+}
+
+/// What a finished job was for.
+pub enum Purpose {
+    Schemas
+    Relations { oid: str, schema: str }
+    Search
+    Columns { tab: u64 }
+    Keys { tab: u64 }
+    Page { tab: u64 }
+    Count { tab: u64 }
+    Query { tab: u64 }
+    Apply
+    Tx
+    /// The user's Commit, whose answer may never arrive.
+    Commit
+    Export { tab: u64, path: str }
+    PaletteSearch
+    ForeignKeys { tab: u64 }
+    Structure { tab: u64 }
+    /// The oid of a table known by name.
+    Resolve { tab: u64 }
+    Startup
+    Objects { schema: str, kind: str }
+    FunctionSource { name: str }
+    /// What the statement was, whatever dialog is open by the time it answers.
+    Ddl { op: app.DdlOp, schema: str, table: str, name: str }
+}
+
+pub struct Pending {
+    pub job: u64
+    pub win: u64
+    pub purpose: app.Purpose
+    /// Sent on the metadata connection, so it does not touch the user's session.
+    pub meta: bool = false
+}
+
+/// Side effects, performed by the host and never by `update`.
+pub enum Effect {
+    Db { command: dbcore.Command }
+    Copy { text: str }
+    /// Keychain. Passwords are never written anywhere else.
+    SavePassword { account: str, password: str }
+    LoadPassword { win: u64, account: str }
+    DeletePassword { account: str }
+    SaveProfiles { json: str }
+    /// Write a tab's file, unless it holds something other than `base` or `text`.
+    /// `fresh`: the name was just chosen, so a file that already has it is left alone.
+    SaveScratch { win: u64, tab: u64, file: str, base: str, text: str, fresh: bool }
+    ListScratch
+    OpenScratch { win: u64, file: str }
+    ReadImport { win: u64, tab: u64, path: str }
+    /// Answer with `Act.Editor { msg: Paste }`.
+    Paste { win: u64, tab: u64 }
+    /// Answers with `ExportExists` rather than overwriting unless `replace`.
+    WriteExport { win: u64, tab: u64, path: str, text: str, replace: bool, note: str }
+    SavePrefs { json: str }
+    /// Reload a tab's file if it changed on disk and the tab has nothing unsaved (SQL-03).
+    CheckScratch { win: u64, tab: u64, file: str, text: str }
+    RenameScratch { win: u64, from: str, to: str }
+    DeleteScratch { win: u64, file: str }
+    MakeFolder { win: u64, name: str }
+    RenameFolder { win: u64, from: str, to: str }
+    /// Only an empty folder is removed.
+    DeleteFolder { win: u64, name: str }
+    /// Look for a PostgreSQL client program such as pg_dump.
+    FindTool { win: u64, name: str }
+    /// Start a program without waiting; the password travels in the environment only.
+    /// `creates`: a file the program writes, which must not exist unless replacing.
+    RunTool { win: u64, run: u64, program: str, args: Vec<str>, password: str, env: Vec<str>, creates: str, replace: bool }
+    /// Answer with `Act.Clock`.
+    ReadClock { win: u64 }
+    SaveSession { json: str }
+    /// Answers `TunnelReady` or `TunnelFailed`.
+    OpenTunnel { win: u64, tunnel: u64, ssh: str, host: str, port: u64 }
+    CloseTunnel { tunnel: u64 }
+    /// Answers `CatalogLoaded` when there is a cache for the account.
+    LoadCatalog { win: u64, account: str }
+    SaveCatalog { account: str, json: str }
+    /// Fill a restored query tab from its file; answers `ScratchRestored`.
+    RestoreScratch { win: u64, tab: u64, file: str }
+    /// Keychain. Always answers `PasswordRestored`, with an empty one when none is saved.
+    RestorePassword { win: u64, account: str, connect: bool }
+    /// Read the statement log; answers `QueryLogLoaded`.
+    LoadQueryLog { win: u64 }
+}
+
+/// What window updates need besides their own window.
+pub struct Ctx {
+    pub outbox: Vec<app.Effect> = []
+    pub pending: Vec<app.Pending> = []
+    /// Paths relative to the scratch folder, `/` between folders.
+    pub scratch_files: Vec<str> = []
+    pub scratch_folders: Vec<str> = []
+    pub prefs: model.Prefs = model.Prefs {}
+    /// The session file as last saved, and whether the windows are being torn down.
+    pub saved_session: str = ""
+    pub quitting: bool = false
+    priv last_job: u64 = 0
+    priv last_tab: u64 = 0
+}
+
+pub struct App {
+    pub windows: Vec<app.Win> = []
+    pub profiles: Vec<model.Profile> = []
+    pub log: Vec<dbcore.LogEntry> = []
+    pub ctx: app.Ctx = app.Ctx {}
+    priv last_window: u64 = 0
+}
+
+pub struct Msg {
+    pub win: u64
+    pub act: app.Act
+}
+
+pub enum Act {
+    // Connection dialog
+    FormName { text: str }
+    FormHost { text: str }
+    FormPort { text: str }
+    FormUser { text: str }
+    FormPassword { text: str }
+    FormDbname { text: str }
+    FormSslmode { text: str }
+    FormUrl { text: str }
+    ApplyUrl
+    CycleEnv
+    ToggleReadOnly
+    CycleColour
+    FormFolder { text: str }
+    FormRootCert { text: str }
+    FormStartup { text: str }
+    ConnSearch { text: str }
+    NewConnection
+    EditProfile { index: u64 }
+    DuplicateProfile { index: u64 }
+    CopyProfileUrl { index: u64 }
+    CopyConnectionUrl
+    AskForgetProfile { index: u64 }
+    Connect
+    SaveProfile
+    UseProfile { index: u64 }
+    ForgetProfile { index: u64 }
+    PasswordLoaded { password: str }
+    Disconnect
+    // Windows and tabs
+    NewWindow
+    CloseWindow
+    NewQueryTab
+    CloseTab { tab: u64 }
+    CloseActiveTab
+    SelectTab { index: u64 }
+    NextTab
+    PrevTab
+    FocusGrid
+    FocusEditor
+    Quit
+    // Palette (WIN-03)
+    OpenPalette
+    PaletteText { text: str }
+    PaletteMove { delta: i64 }
+    PaletteAccept
+    PalettePick { index: u64 }
+    PalettePin
+    PaletteHide
+    ClosePalette
+    // Schema list (CAT-05)
+    FilterSchemas { text: str }
+    FocusSchemaFilter
+    SchemaCursor { delta: i64 }
+    ToggleCursorSchema
+    PinCursor
+    HideCursor
+    RevealSchema { name: str }
+    PinSchema { name: str }
+    HideSchema { name: str }
+    PinMatching
+    HideMatching
+    UnhideAll
+    ToggleShowHidden
+    TogglePinnedOnly
+    // Sidebar
+    SearchText { text: str }
+    FocusSearch
+    ToggleSchema { oid: str }
+    OpenRelation { rel: model.Relation }
+    ToggleSystem
+    ScrollSidebar { rows: i64 }
+    Refresh
+    // Table tab
+    Grid { tab: u64, msg: grid.Msg }
+    NextPage
+    PrevPage
+    Reload
+    CountRows
+    ToggleStructure
+    FilterColumn { text: str }
+    CycleFilterOp
+    FilterValue { text: str }
+    AddFilter
+    RemoveFilter { index: u64 }
+    WhereText { text: str }
+    ApplyWhere
+    FocusWhere
+    HistoryDialog
+    HistoryMove { delta: i64 }
+    HistoryAccept
+    UseHistory { index: u64 }
+    HistoryStep { delta: i64 }
+    FilterByCell { exclude: bool }
+    FilterFromMenu { exclude: bool }
+    ClearFilters
+    SortCurrent { additive: bool }
+    ClearSort
+    ColumnsDialog
+    ColumnsText { text: str }
+    ColumnsMove { delta: i64 }
+    ColumnsAccept
+    ColumnsToggle { col: u64 }
+    ColumnsToggleCursor
+    HideCurrentColumn
+    ShowAllColumns
+    FollowKey
+    ToggleRecord
+    /// `page` is the load the row was drawn from.
+    RecordField { row: u64, col: u64, page: u64, text: str }
+    CopyDdl
+    InsertRow
+    DuplicateRow
+    DeleteRows
+    SetNull
+    Review
+    ApplyChanges
+    Discard
+    CopyAs { format: app.CopyFormat }
+    CopyCells
+    CopySpecial
+    ImportDialog
+    ImportHeader
+    ImportNullRule
+    ImportNullText { text: str }
+    ImportEmptyIsNull
+    ImportMap { col: u64 }
+    ExportDialog
+    DialogPath { text: str }
+    Import
+    Export { format: dbcore.ExportFormat }
+    ImportLoaded { tab: u64, text: str }
+    ImportFailed { reason: str }
+    // Query tab
+    Editor { tab: u64, msg: editor.Msg }
+    RunStatement
+    RunAll
+    ConfirmRun
+    Cancel
+    ShowResult { index: u64 }
+    OpenScratch { file: str }
+    ScratchLoaded { file: str, text: str }
+    /// `lost`: the text is nowhere on disk.
+    ScratchConflict { tab: u64, reason: str, lost: bool }
+    /// A save succeeded after one that lost the text.
+    ScratchSaved { tab: u64 }
+    /// The folder is gone from disk.
+    FolderDeleted { name: str }
+    Pasted { text: str }
+    RenameScratch { file: str }
+    DeleteScratch { file: str }
+    OpenFileDialog
+    NameText { text: str }
+    NameAccept
+    ConfirmDelete
+    ScratchRenamed { from: str, to: str }
+    ScratchDeleted { file: str }
+    ScratchReloaded { tab: u64, text: str }
+    ReloadScratch
+    ToggleFolder { name: str }
+    NewQueryIn { folder: str }
+    NewFolderDialog
+    RenameFolderDialog { name: str }
+    FolderText { text: str }
+    FolderAccept
+    DeleteFolder { name: str }
+    FolderRenamed { from: str, to: str }
+    ScratchFolders { folders: Vec<str> }
+    // Transactions
+    Begin
+    Commit
+    Rollback
+    ToggleManual
+    Clock { ms: u64 }
+    // pg_dump and pg_restore (IO-05)
+    DumpDialog { restore: bool }
+    DumpSchema { name: str }
+    DumpPath { text: str }
+    DumpCycleFormat
+    DumpCycleContent
+    DumpRun
+    ToolFound { name: str, path: str, version: str }
+    ToolDone { run: u64, ok: bool, output: str }
+    DumpExists { run: u64 }
+    ExportExists { tab: u64, path: str }
+    /// The host saved a new tab under another name, the chosen one being taken.
+    ScratchNamed { tab: u64, file: str }
+    // Misc
+    ToggleLog
+    ToggleObjects { schema: str, kind: str }
+    ShowObject { schema: str, kind: str, oid: str }
+    OpenDdl { op: app.DdlOp }
+    DdlSchema { text: str }
+    DdlTable { text: str }
+    DdlName { text: str }
+    DdlValue { text: str }
+    DdlFlag
+    DdlRun
+    FormSsh { text: str }
+    TunnelReady { tunnel: u64, port: u64 }
+    TunnelFailed { tunnel: u64, message: str }
+    Explain { analyze: bool }
+    FormatSql
+    Complete
+    CompleteText { text: str }
+    CompleteMove { delta: i64 }
+    CompleteAccept
+    CompletePick { index: u64 }
+    CompleteClose
+    SuggestPick { index: u64 }
+    SuggestClose
+    /// The platform reports the window's size.
+    WindowResized { w: f32, h: f32 }
+    ViewCell
+    ResizeColumn { delta: f32 }
+    FocusFilter
+    FocusRecord
+    PageSidebar { pages: i64 }
+    CatalogLoaded { cache: model.CatalogCache }
+    MoveColumn { delta: i64 }
+    ScratchRestored { tab: u64, text: Option<str> }
+    PasswordRestored { password: str, connect: bool }
+    /// Shows or leaves the connection form of a window that has tabs open.
+    EditConnection { open: bool }
+    QueryHistory
+    QueryLogLoaded { entries: Vec<dbcore.LogEntry> }
+    QueryLogText { text: str }
+    QueryLogMove { delta: i64 }
+    QueryLogAccept
+    UseQuery { index: u64 }
+    LogFilter { origin: str }
+    CloseDialog
+    DiscardAndClose
+    Primary
+    Status { text: str }
+    /// A report from the database driver; `win` is ignored.
+    Db { event: dbcore.Event }
+    ScratchListed { files: Vec<str> }
+    /// Wakes the app so the host can read the database; changes nothing.
+    Tick
+}
+
+@derive(Copy, Eq, Show)
+pub enum CopyFormat { Tsv, Csv, Json, Insert, Update, InList, Where, Markdown }
+
+pub fn App.new(move profiles: Vec<model.Profile> = [], move prefs: model.Prefs = model.Prefs {}) -> app.App {
+    let s = app.App { profiles: move profiles }
+    s.ctx.prefs = move prefs
+    let _ = s.add_window()
+    s
+}
+
+pub fn App.add_window(mut s: app.App) -> u64 {
+    s.last_window += 1
+    let w = app.Win { id: s.last_window }
+    if !s.profiles.is_empty() { w.form = app.form_of(s.profiles[0]) }
+    s.windows.push(move w)
+    s.last_window
+}
+
+pub fn App.find_window(s: app.App, id: u64) -> Option<u64> {
+    for i in 0..s.windows.len() { if s.windows[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Win.find_tab(w: app.Win, id: u64) -> Option<u64> {
+    for i in 0..w.tabs.len() { if w.tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Ctx.new_job(mut c: app.Ctx) -> u64 {
+    c.last_job += 1
+    c.last_job
+}
+
+pub fn Ctx.new_tab_id(mut c: app.Ctx) -> u64 {
+    c.last_tab += 1
+    c.last_tab
+}
+
+pub fn App.take_effects(mut s: app.App) -> Vec<app.Effect> {
+    std.mem.replace(mut s.ctx.outbox, [])
+}
+
+pub fn Win.set_password(mut w: app.Win, password: str) { w.password = password.clone() }
+
+pub fn Win.conninfo(w: app.Win) -> str { w.profile.conninfo(w.password, w.tunnel_port) }
+
+/// The connection as pg_dump and friends must be told it: through the tunnel's
+/// local port when there is one.
+pub fn Win.tool_profile(w: app.Win) -> model.Profile {
+    let p = w.profile.duplicate()
+    if !p.ssh.is_empty() && w.tunnel_port > 0 { p.port = w.tunnel_port }
+    move p
+}
+
+pub fn form_of(p: model.Profile) -> app.ConnForm {
+    app.ConnForm {
+        name: p.name.clone()
+        host: p.host.clone()
+        port: "${p.port}"
+        user: p.user.clone()
+        dbname: p.dbname.clone()
+        sslmode: p.sslmode.clone()
+        sslrootcert: p.sslrootcert.clone()
+        env: p.env.clone()
+        read_only: p.read_only
+        folder: p.folder.clone()
+        startup_sql: p.startup_sql.clone()
+        colour: p.colour.clone(), ssh: p.ssh.clone()
+    }
+}
+
+/// Unsaved work that closing the window would lose (WIN-04, SAFE-02).
+pub fn Win.unsaved(w: app.Win) -> u64 {
+    let n: u64 = 0
+    for t in w.tabs {
+        if t.kind is .Table { n += t.table.staged.count() }
+        else if t.query.unsaved { n += 1 }
+    }
+    if !(w.tx is .Idle) && !(w.tx is .Unknown) { n += 1 }
+    n
+}
+
+/// A transaction is open on the session connection.
+pub fn Win.in_transaction(w: app.Win) -> bool { w.tx is .InTransaction || w.tx is .Failed }
+
+/// How long the open transaction has been open (EDIT-07).
+pub fn Win.tx_age(w: app.Win) -> str {
+    if !w.in_transaction() || w.tx_since == 0 || w.now < w.tx_since { return "" }
+    let secs = (w.now - w.tx_since) / 1000
+    if secs < 60 { return "${secs}s" }
+    let m = secs / 60
+    let r = secs - m * 60
+    if m < 60 { return "${m}m ${r}s" }
+    let h = m / 60
+    let mm = m - h * 60
+    "${h}h ${mm}m"
+}
+
+pub fn window_title(w: app.Win) -> str {
+    if w.conn is .Connected {
+        let mark = if w.profile.production() { "PRODUCTION: " } else { "" }
+        return "$mark${w.profile.dbname} @ ${w.profile.host}"
+    }
+    "dbx"
+}

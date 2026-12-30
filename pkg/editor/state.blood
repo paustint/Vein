@@ -1,0 +1,613 @@
+/// Editor state and the pure `update`. No I/O: clipboard work leaves as `editor.Effect`.
+namespace editor
+
+/// What a highlight span is. The caller's tokenizer maps its token types onto these.
+@derive(Copy, Eq, Show)
+pub enum SpanKind {
+    Plain
+    Keyword
+    Ident
+    Type
+    Function
+    String
+    Number
+    Comment
+    Operator
+}
+
+/// A highlight run over byte offsets of `State.text_lf()`. Spans must be sorted by `start`
+/// and must not overlap; gaps draw as plain text.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u64
+    pub end: u64
+    pub kind: editor.SpanKind
+}
+
+/// Caret destinations. `extend` on `Act.Move` keeps the anchor (shift).
+@derive(Copy, Eq, Show)
+pub enum Motion {
+    Left
+    Right
+    WordLeft
+    WordRight
+    LineStart
+    LineEnd
+    Up
+    Down
+    PageUp
+    PageDown
+    DocStart
+    DocEnd
+}
+
+@derive(Copy, Eq, Show)
+pub enum Grain {
+    Cluster
+    Word
+    Line
+}
+
+/// One editor action. Offsets are bytes; `cell` is a fractional display column.
+@derive(Eq, Show)
+pub enum Act {
+    /// Typed or committed text; replaces the selection.
+    Insert { text: str }
+    Newline
+    Indent
+    Outdent
+    Delete { forward: bool, grain: editor.Grain }
+    Move { to: editor.Motion, extend: bool }
+    SelectAll
+    Copy
+    Cut
+    /// Ask the host for clipboard text; it answers with `Paste`.
+    RequestPaste
+    Paste { text: str }
+    Undo
+    Redo
+    /// IME marked text (empty clears it).
+    Compose { text: str, caret: u64 }
+    Press { line: u64, cell: f32, clicks: u32, shift: bool, gutter: bool }
+    Drag { line: u64, cell: f32 }
+    Release
+    /// Scroll by points (`+dy` down, `+dx` right) without moving the caret.
+    Scroll { dy: f32, dx: f32 }
+    Focus
+    Blur
+    /// Select `anchor..caret` (snapped to grapheme edges) and scroll to the caret.
+    Select { anchor: u64, caret: u64 }
+    /// Mark a server error at byte `at` and bring it into view.
+    ShowError { at: u64 }
+    ClearError
+    /// Replace the whole document (file load). Resets undo history.
+    Load { text: str }
+    /// Only reports the viewport size.
+    Resized
+}
+
+/// The message type: an action, plus the viewport in lines and columns when the widget
+/// knows it (0 keeps the previous size). Hosts write `editor.Msg { act: .SelectAll }`.
+@derive(Eq, Show)
+pub struct Msg {
+    pub act: editor.Act
+    pub rows: u64 = 0
+    pub cols: u64 = 0
+}
+
+/// Work the host must do for the editor.
+@derive(Eq, Show)
+pub enum Effect {
+    /// Put `text` on the clipboard.
+    WriteClipboard { text: str }
+    /// Read the clipboard and send `Act.Paste` back to this editor.
+    ReadClipboard
+}
+
+@derive(Copy, Eq)
+priv enum Burst {
+    None
+    Typing
+    Deleting
+}
+
+/// One user-visible undo step: `steps` document edits plus the selection either side.
+@derive(Copy)
+priv struct Group {
+    steps: u64
+    before: ui.doc.Selection
+    after: ui.doc.Selection
+    burst: Burst
+    ends_blank: bool
+}
+
+pub struct State {
+    priv doc: ui.doc.Document
+    priv lines: Vec<u64>
+    priv sel: ui.doc.Selection
+    priv crlf: bool
+    priv undo: Vec<Group> = []
+    priv redo: Vec<Group> = []
+    /// Goal column for consecutive vertical moves.
+    priv goal: Option<u64> = .None
+    pub top: u64 = 0
+    pub left: u64 = 0
+    /// Viewport size last reported by the widget. The defaults are deliberately small so
+    /// that a jump made before the first input event still lands on screen.
+    pub rows: u64 = 10
+    pub cols: u64 = 60
+    pub focused: bool = false
+    pub dragging: bool = false
+    pub composing: str = ""
+    pub composing_caret: u64 = 0
+    pub error_at: Option<u64> = .None
+    priv wheel_y: f32 = 0.0
+    priv wheel_x: f32 = 0.0
+}
+
+priv fn history_limit() -> ui.doc.HistoryLimit {
+    ui.doc.HistoryLimit { edits: 100_000, bytes: 67_108_864 }
+}
+
+pub fn State.new(text: str) -> editor.State {
+    let lf = normalize_newlines(text)
+    let lines = index_lines(lf)
+    editor.State {
+        doc: ui.doc.Document.new(move lf, history_limit())
+        lines: move lines
+        sel: ui.doc.Selection {}
+        crlf: text.contains("\r\n")
+    }
+}
+
+/// The document as it should be saved (CRLF restored if the loaded file used it).
+pub fn State.text(s: editor.State) -> str {
+    let lf = s.doc.to_str()
+    if s.crlf { lf.replace("\n", "\r\n") } else { move lf }
+}
+
+/// The LF-only buffer that all byte offsets (spans, selection, errors) refer to.
+pub fn State.text_lf(s: editor.State) -> view str from { s } { s.doc.text() }
+
+/// Changes on every edit, undo and redo; compare it to decide when to autosave or retokenize.
+pub fn State.revision(s: editor.State) -> u64 { s.doc.rev() }
+
+pub fn State.caret(s: editor.State) -> u64 { s.sel.caret }
+
+pub fn State.anchor(s: editor.State) -> u64 { s.sel.anchor }
+
+pub fn State.has_selection(s: editor.State) -> bool { !s.sel.is_empty() }
+
+pub fn State.selected_text(s: editor.State) -> str {
+    let out: str = ""
+    out.push(s.doc.text()[s.sel.start()..s.sel.end()])
+    out
+}
+
+pub fn State.line_count(s: editor.State) -> u64 { s.lines.len() }
+
+/// Zero-based (line, display column) of the caret.
+pub fn State.caret_position(s: editor.State) -> (u64, u64) {
+    let n = line_of(s.lines, s.sel.caret)
+    (n, column_of(s.doc.text(), s.lines[n], s.sel.caret))
+}
+
+/// Byte offset `chars` Unicode scalars after `from`: turns a PostgreSQL error position
+/// (1-based, in characters of the statement starting at byte `from`) into a byte offset
+/// via `s.byte_after_chars(from, position - 1)`.
+pub fn State.byte_after_chars(s: editor.State, from: u64, chars: u64) -> u64 {
+    let text = s.doc.text()
+    let i = if from > text.len() { text.len() } else { from }
+    while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+    let left = chars
+    while left > 0 && i < text.len() {
+        i += 1
+        while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+        left -= 1
+    }
+    i
+}
+
+priv fn caret_line(s: editor.State) -> u64 { line_of(s.lines, s.sel.caret) }
+
+priv fn set_caret(mut s: editor.State, at: u64, extend: bool) {
+    let anchor = if extend { s.sel.anchor } else { at }
+    s.sel = ui.doc.Selection { anchor, caret: at }
+}
+
+/// Keep the caret inside the viewport.
+priv fn reveal(mut s: editor.State) {
+    let n = caret_line(s)
+    let col = column_of(s.doc.text(), s.lines[n], s.sel.caret)
+    if n < s.top { s.top = n }
+    if n >= s.top + s.rows { s.top = n + 1 - s.rows }
+    if col < s.left { s.left = if col > 8 { col - 8 } else { 0 } }
+    if col >= s.left + s.cols { s.left = col + 1 - s.cols }
+}
+
+/// Apply one splice to the document and line index; returns the post-edit end of the insertion.
+priv fn splice(mut s: editor.State, from: u64, to: u64, text: str) -> Option<u64> {
+    let edit = ui.doc.Edit.Replace { selection: ui.doc.Selection { anchor: from, caret: to }, text: text.clone() }
+    let .Some(delta) = s.doc.apply(s.doc.rev(), edit) else { return .None }
+    s.lines = splice_lines(s.lines, s.doc.text(), delta)
+    s.error_at = .None
+    let end = delta.at + delta.inserted_len
+    .Some(ui.doc.boundary(s.doc.text(), end, .After))
+}
+
+/// Start a new undo step, or extend the previous one when `burst` continues it.
+priv fn record(mut s: editor.State, before: ui.doc.Selection, steps: u64, burst: Burst, blank: bool) {
+    s.redo.clear()
+    let n = s.undo.len()
+    if burst != .None && n > 0 {
+        let g = s.undo[n - 1]
+        // A new word after whitespace starts a new step.
+        if g.burst == burst && g.after == before && !(burst == .Typing && g.ends_blank && !blank) {
+            s.undo[n - 1] = Group { steps: g.steps + steps, after: s.sel, ends_blank: blank, ..g }
+            return
+        }
+    }
+    s.undo.push(Group { steps, before, after: s.sel, burst, ends_blank: blank })
+}
+
+/// Replace `[from, to)` with `text` as one undo step, caret after the insertion.
+priv fn edit_range(mut s: editor.State, from: u64, to: u64, text: str, burst: Burst) {
+    let before = s.sel
+    match splice(mut s, from, to, text) {
+        .Some(end) => {
+            set_caret(mut s, end, false)
+            let blank = text.ends_with(" ") || text.ends_with("\t")
+            record(mut s, before, 1, burst, blank)
+        }
+        // Replacing text with itself changes nothing but still collapses the selection.
+        .None => set_caret(mut s, to, false)
+    }
+}
+
+priv fn insert_text(mut s: editor.State, text: str, burst: Burst) {
+    let lo = s.sel.start()
+    let hi = s.sel.end()
+    if lo == hi && text.is_empty() { return }
+    edit_range(mut s, lo, hi, text, burst)
+}
+
+priv fn newline(mut s: editor.State) {
+    let lo = s.sel.start()
+    let from = s.lines[line_of(s.lines, lo)]
+    let text = s.doc.text()
+    let i = from
+    while i < lo && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    let ins: str = "\n"
+    ins.push(text[from..i])
+    insert_text(mut s, ins, .None)
+}
+
+/// Indent (`dir` true) or outdent every line the selection touches, as one undo step.
+priv fn shift_lines(mut s: editor.State, indent: bool) {
+    let before = s.sel
+    let first = line_of(s.lines, s.sel.start())
+    let last = line_of(s.lines, s.sel.end())
+    // A selection ending at column 0 does not include that line.
+    if last > first && s.sel.end() == s.lines[last] { last -= 1 }
+    let anchor = s.sel.anchor
+    let caret = s.sel.caret
+    let steps: u64 = 0
+    let n = last + 1
+    while n > first {
+        n -= 1
+        let from = s.lines[n]
+        let to = line_end(s.lines, s.doc.len(), n)
+        if indent {
+            if from == to && first != last { continue }
+            if splice(mut s, from, from, spaces(TAB_WIDTH)) is .Some(_) {
+                steps += 1
+                if anchor > from || (anchor == from && anchor == caret) { anchor += TAB_WIDTH }
+                if caret > from || (anchor == caret + TAB_WIDTH && caret == from) { caret += TAB_WIDTH }
+            }
+        } else {
+            let text = s.doc.text()
+            let k: u64 = 0
+            if from < to && text.byte(from) == '\t' {
+                k = 1
+            } else {
+                while k < TAB_WIDTH && from + k < to && text.byte(from + k) == ' ' { k += 1 }
+            }
+            if k > 0 && splice(mut s, from, from + k, "") is .Some(_) {
+                steps += 1
+                if anchor > from { anchor = if anchor >= from + k { anchor - k } else { from } }
+                if caret > from { caret = if caret >= from + k { caret - k } else { from } }
+            }
+        }
+    }
+    if steps > 0 {
+        s.sel = ui.doc.Selection { anchor, caret }
+        record(mut s, before, steps, .None, false)
+    }
+}
+
+priv fn tab(mut s: editor.State) {
+    if line_of(s.lines, s.sel.start()) != line_of(s.lines, s.sel.end()) {
+        shift_lines(mut s, true)
+        return
+    }
+    let lo = s.sel.start()
+    let col = column_of(s.doc.text(), s.lines[line_of(s.lines, lo)], lo)
+    insert_text(mut s, spaces(TAB_WIDTH - col % TAB_WIDTH), .None)
+}
+
+priv fn delete(mut s: editor.State, forward: bool, grain: editor.Grain) {
+    if !s.sel.is_empty() {
+        edit_range(mut s, s.sel.start(), s.sel.end(), "", .None)
+        return
+    }
+    let at = s.sel.caret
+    let n = line_of(s.lines, at)
+    let text = s.doc.text()
+    let to: u64 = match grain {
+        .Cluster => if forward { step_right(text, at) } else { step_left(text, at) }
+        .Word => if forward { word_right(text, at) } else { word_left(text, at) }
+        .Line => if forward {
+            let e = line_end(s.lines, text.len(), n)
+            if e == at { step_right(text, at) } else { e }
+        } else {
+            if at == s.lines[n] { step_left(text, at) } else { s.lines[n] }
+        }
+    }
+    if to == at { return }
+    let burst: Burst = if grain == .Cluster { .Deleting } else { .None }
+    edit_range(mut s, std.num.min(at, to), std.num.max(at, to), "", burst)
+}
+
+priv fn vertical(mut s: editor.State, down: bool, by: u64, extend: bool) {
+    let n = caret_line(s)
+    let goal = s.goal ?? column_of(s.doc.text(), s.lines[n], s.sel.caret)
+    s.goal = .Some(goal)
+    if !down && n < by {
+        set_caret(mut s, 0, extend)
+    } else if down && n + by >= s.lines.len() {
+        set_caret(mut s, s.doc.len(), extend)
+    } else {
+        let m = if down { n + by } else { n - by }
+        let at = byte_at_column(s.doc.text(), s.lines[m], line_end(s.lines, s.doc.len(), m), goal)
+        set_caret(mut s, at, extend)
+    }
+}
+
+priv fn motion(mut s: editor.State, to: editor.Motion, extend: bool) {
+    let at = s.sel.caret
+    let n = line_of(s.lines, at)
+    let page = if s.rows > 1 { s.rows - 1 } else { 1 }
+    match to {
+        .Up => vertical(mut s, false, 1, extend)
+        .Down => vertical(mut s, true, 1, extend)
+        .PageUp => vertical(mut s, false, page, extend)
+        .PageDown => vertical(mut s, true, page, extend)
+        _ => {
+            s.goal = .None
+            let text = s.doc.text()
+            let collapse = !extend && !s.sel.is_empty()
+            let dest: u64 = match to {
+                .Left => if collapse { s.sel.start() } else { step_left(text, at) }
+                .Right => if collapse { s.sel.end() } else { step_right(text, at) }
+                .WordLeft => word_left(text, at)
+                .WordRight => word_right(text, at)
+                .LineStart => s.lines[n]
+                .LineEnd => line_end(s.lines, text.len(), n)
+                .DocStart => 0
+                .DocEnd => text.len()
+                _ => at
+            }
+            set_caret(mut s, dest, extend)
+        }
+    }
+}
+
+priv fn select_line(mut s: editor.State, n: u64) {
+    let end = if n + 1 < s.lines.len() { s.lines[n + 1] } else { s.doc.len() }
+    s.sel = ui.doc.Selection { anchor: s.lines[n], caret: end }
+}
+
+priv fn press(mut s: editor.State, line: u64, cell: f32, clicks: u32, shift: bool, gutter: bool) {
+    s.goal = .None
+    s.dragging = true
+    if line >= s.lines.len() {
+        set_caret(mut s, s.doc.len(), shift)
+        return
+    }
+    if gutter {
+        select_line(mut s, line)
+        return
+    }
+    let text = s.doc.text()
+    let from = s.lines[line]
+    let to = line_end(s.lines, text.len(), line)
+    if shift {
+        set_caret(mut s, byte_at_point(text, from, to, cell, false), true)
+        return
+    }
+    let kind = if clicks == 0 { 1 } else { (clicks - 1) % 3 + 1 }
+    if kind == 2 {
+        let (lo, hi) = word_around(text, from, to, byte_at_point(text, from, to, cell, true))
+        s.sel = ui.doc.Selection { anchor: lo, caret: hi }
+    } else if kind == 3 {
+        select_line(mut s, line)
+    } else {
+        set_caret(mut s, byte_at_point(text, from, to, cell, false), false)
+    }
+}
+
+priv fn drag(mut s: editor.State, line: u64, cell: f32) {
+    if line >= s.lines.len() {
+        set_caret(mut s, s.doc.len(), true)
+        return
+    }
+    let text = s.doc.text()
+    let at = byte_at_point(text, s.lines[line], line_end(s.lines, text.len(), line), cell, false)
+    set_caret(mut s, at, true)
+}
+
+priv fn history(mut s: editor.State, undoing: bool) {
+    let g: Group = try {
+        if undoing { s.undo.pop()? } else { s.redo.pop()? }
+    } catch { NotFound { .. } => return }
+    let applied: u64 = 0
+    for _i in 0..g.steps {
+        let edit: ui.doc.Edit = if undoing { .Undo } else { .Redo }
+        let .Some(delta) = s.doc.apply(s.doc.rev(), edit) else { break }
+        s.lines = splice_lines(s.lines, s.doc.text(), delta)
+        applied += 1
+    }
+    if applied != g.steps { return }
+    s.error_at = .None
+    s.sel = if undoing { g.before } else { g.after }
+    // A replayed step never absorbs further typing.
+    let sealed = Group { burst: .None, ..g }
+    if undoing { s.redo.push(sealed) } else { s.undo.push(sealed) }
+}
+
+priv fn scroll_by(mut s: editor.State, dy: f32, dx: f32) {
+    s.wheel_y += dy
+    s.wheel_x += dx
+    let max_top = if s.lines.len() > 1 { s.lines.len() - 1 } else { 0 }
+    while s.wheel_y >= LINE_H {
+        s.wheel_y -= LINE_H
+        if s.top < max_top { s.top += 1 }
+    }
+    while s.wheel_y <= -LINE_H {
+        s.wheel_y += LINE_H
+        if s.top > 0 { s.top -= 1 }
+    }
+    while s.wheel_x >= 8.0 {
+        s.wheel_x -= 8.0
+        if s.left < 10_000 { s.left += 1 }
+    }
+    while s.wheel_x <= -8.0 {
+        s.wheel_x += 8.0
+        if s.left > 0 { s.left -= 1 }
+    }
+}
+
+priv fn copy_selection(s: editor.State) -> Option<editor.Effect> {
+    if s.sel.is_empty() { return .None }
+    .Some(editor.Effect.WriteClipboard { text: s.selected_text() })
+}
+
+/// The only way editor state changes. Pure: clipboard work is returned to the host.
+pub fn update(mut s: editor.State, move msg: editor.Msg) -> Option<editor.Effect> {
+    if msg.rows > 0 { s.rows = msg.rows }
+    if msg.cols > 0 { s.cols = msg.cols }
+    let out: Option<editor.Effect> = .None
+    let follow = true
+    let vertical_move = false
+    match msg.act {
+        .Insert { text } => {
+            // A commit ends any marked text.
+            s.composing = ""
+            insert_text(mut s, normalize_newlines(text), if text.len() <= 4 { .Typing } else { .None })
+        }
+        .Newline => newline(mut s)
+        .Indent => tab(mut s)
+        .Outdent => shift_lines(mut s, false)
+        .Delete { forward, grain } => delete(mut s, forward, grain)
+        .Move { to, extend } => {
+            vertical_move = to == .Up || to == .Down || to == .PageUp || to == .PageDown
+            motion(mut s, to, extend)
+        }
+        .SelectAll => {
+            s.sel = ui.doc.Selection { anchor: 0, caret: s.doc.len() }
+            follow = false
+        }
+        .Copy => {
+            out = copy_selection(s)
+            follow = false
+        }
+        .Cut => {
+            out = copy_selection(s)
+            if !s.sel.is_empty() { edit_range(mut s, s.sel.start(), s.sel.end(), "", .None) }
+        }
+        .RequestPaste => {
+            out = .Some(.ReadClipboard)
+            follow = false
+        }
+        .Paste { text } => {
+            s.composing = ""
+            insert_text(mut s, normalize_newlines(text), .None)
+        }
+        .Undo => history(mut s, true)
+        .Redo => history(mut s, false)
+        .Compose { text, caret } => {
+            // Marked text replaces the selection, as macOS text views do.
+            if !text.is_empty() && !s.sel.is_empty() { edit_range(mut s, s.sel.start(), s.sel.end(), "", .None) }
+            s.composing = text.clone()
+            let c = if caret > text.len() { text.len() } else { caret }
+            while c > 0 && !text.is_char_boundary(c) { c -= 1 }
+            s.composing_caret = c
+        }
+        .Press { line, cell, clicks, shift, gutter } => {
+            press(mut s, line, cell, clicks, shift, gutter)
+            follow = !gutter && clicks < 3
+        }
+        .Drag { line, cell } => if s.dragging { drag(mut s, line, cell) }
+        .Release => {
+            s.dragging = false
+            follow = false
+        }
+        .Scroll { dy, dx } => {
+            scroll_by(mut s, dy, dx)
+            follow = false
+        }
+        .Focus => {
+            s.focused = true
+            follow = false
+        }
+        .Blur => {
+            s.focused = false
+            s.dragging = false
+            s.composing = ""
+            follow = false
+        }
+        .Select { anchor, caret } => {
+            let text = s.doc.text()
+            let a = ui.doc.boundary(text, anchor, .Before)
+            let c = ui.doc.boundary(text, caret, .Before)
+            s.sel = ui.doc.Selection { anchor: a, caret: c }
+        }
+        .ShowError { at } => {
+            let p = ui.doc.boundary(s.doc.text(), at, .Before)
+            s.error_at = .Some(p)
+            set_caret(mut s, p, false)
+            // Jumping off screen centres the error instead of pinning it to an edge.
+            let n = caret_line(s)
+            if n < s.top || n >= s.top + s.rows { s.top = if n > s.rows / 2 { n - s.rows / 2 } else { 0 } }
+        }
+        .ClearError => {
+            s.error_at = .None
+            follow = false
+        }
+        .Load { text } => {
+            let fresh = State.new(text)
+            fresh.rows = s.rows
+            fresh.cols = s.cols
+            fresh.focused = s.focused
+            // Revisions must keep moving forward for autosave/retokenize checks.
+            let rev = s.doc.rev()
+            let all = ui.doc.Selection { anchor: 0, caret: s.doc.len() }
+            let edit = ui.doc.Edit.Replace { selection: all, text: fresh.doc.to_str() }
+            if s.doc.apply(rev, edit) is .Some(_) {}
+            s.lines = index_lines(s.doc.text())
+            s.crlf = fresh.crlf
+            s.sel = ui.doc.Selection {}
+            s.undo = []
+            s.redo = []
+            s.top = 0
+            s.left = 0
+            s.error_at = .None
+            s.composing = ""
+            follow = false
+        }
+        .Resized => follow = false
+    }
+    if !vertical_move && follow { s.goal = .None }
+    if follow { reveal(mut s) }
+    out
+}

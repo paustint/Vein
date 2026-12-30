@@ -1,0 +1,24 @@
+namespace model
+
+test "[CAT-05] the schema filter takes words, globs and exclusions" {
+    assert model.schema_matches("tenant_001", "")
+    assert model.schema_matches("tenant_001", "TEN")
+    assert model.schema_matches("billing", "tenant bill")
+    assert model.schema_matches("tenant_001", "tenant_*1") && !model.schema_matches("tenant_002", "tenant_*1")
+    assert !model.schema_matches("tenant_001", "tenant -001") && model.schema_matches("tenant_002", "tenant, -001")
+    assert !model.schema_matches("public", "ten*")
+}
+
+test "[CAT-05] pins and hidden schemas are kept per connection" {
+    let p = model.Prefs {}
+    p.set_pinned("a", "shop", true)
+    p.set_hidden("b", "shop", true)
+    assert p.is_pinned("a", "shop") && !p.is_pinned("b", "shop") && p.is_hidden("b", "shop")
+    p.set_hidden("a", "shop", true)
+    assert !p.is_pinned("a", "shop")
+    let .Some(back) = model.decode_prefs(model.encode_prefs(p)) else {
+        assert false
+        return
+    }
+    assert back.is_hidden("a", "shop")
+}

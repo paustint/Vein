@@ -1,0 +1,226 @@
+/// Importing CSV, TSV and JSON: preview, column mapping and what counts as NULL,
+/// then staged inserts that apply in one transaction (IO-04).
+namespace app
+
+/// What an unquoted field has to hold to mean NULL.
+@derive(Copy, Eq)
+pub enum NullRule { Unquoted, Quoted, Never }
+
+pub const PREVIEW_ROWS: u64 = 8
+
+pub struct ImportPlan {
+    pub tab: u64
+    pub path: str
+    priv text: str
+    /// CSV and TSV: the first record names the columns.
+    pub header: bool = true
+    pub null_rule: app.NullRule = .Unquoted
+    pub null_text: str = ""
+    /// JSON: `""` is read as NULL.
+    pub empty_is_null: bool = false
+    /// Column names in the file.
+    pub columns: Vec<str> = []
+    /// The first rows, as they would be staged.
+    pub sample: Vec<Vec<Option<str>>> = []
+    pub total: u64 = 0
+    /// Table column each file column goes to; empty to leave it out.
+    pub mapping: Vec<str> = []
+    pub error: str = ""
+}
+
+pub fn ImportPlan.is_json(p: app.ImportPlan) -> bool { std.text.ascii_lower_str(p.path.clone()).ends_with(".json") }
+
+priv fn parsed(p: app.ImportPlan) -> Result<sqltext.ImportTable, str> {
+    if p.is_json() {
+        let table = sqltext.parse_json_rows(p.text) catch { sqltext.JsonImportError { line, .. } => return .Err("Invalid JSON near line $line") }
+        if p.empty_is_null {
+            for r in 0..table.rows.len() {
+                for c in 0..table.rows[r].len() {
+                    if table.rows[r][c] == .Some("") { table.rows[r][c] = .None }
+                }
+            }
+        }
+        return .Ok(move table)
+    }
+    let delimiter: u8 = if std.text.ascii_lower_str(p.path.clone()).ends_with(".tsv") { '\t' } else { ',' }
+    let options = sqltext.CsvOptions {
+        delimiter
+        header: p.header
+        null_text: if p.null_rule is .Never { .None } else { .Some(p.null_text.clone()) }
+        quoted_null: p.null_rule is .Quoted
+    }
+    let table = sqltext.parse_csv(p.text, options) catch { sqltext.CsvError { line, .. } => return .Err("Invalid CSV at line $line") }
+    .Ok(move table)
+}
+
+/// The table column a file column most likely means.
+priv fn guess(targets: Vec<str>, name: str) -> str {
+    for t in targets { if t == name { return t.clone() } }
+    let lower = std.text.ascii_lower_str(name.trim().clone())
+    for t in targets { if std.text.ascii_lower_str(t.clone()) == lower { return t.clone() } }
+    ""
+}
+
+/// Reads the file again after an option changed, keeping the mapping where the
+/// file's columns stayed the same.
+pub fn reparse(mut p: app.ImportPlan, targets: Vec<str>) {
+    match parsed(p) {
+        .Err(reason) => {
+            p.error = reason.clone()
+            p.columns = []
+            p.sample = []
+            p.mapping = []
+            p.total = 0
+        }
+        .Ok(table) => {
+            p.error = ""
+            let same = p.columns.len() == table.columns.len()
+            if same { for i in 0..p.columns.len() { if p.columns[i] != table.columns[i] { same = false } } }
+            p.total = table.rows.len()
+            p.sample = [table.rows[r].clone() for r in 0..std.num.min(table.rows.len(), app.PREVIEW_ROWS)]
+            if !same {
+                p.mapping = [guess(targets, c) for c in table.columns]
+                p.columns = [c.clone() for c in table.columns]
+            }
+        }
+    }
+}
+
+pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>) -> app.ImportPlan {
+    let p = app.ImportPlan { tab, path: path.clone(), text: text.clone() }
+    app.reparse(mut p, targets)
+    p
+}
+
+/// The next target for file column `col`: each table column in turn, then none.
+pub fn cycle_target(mut p: app.ImportPlan, col: u64, targets: Vec<str>) {
+    if col >= p.mapping.len() { return }
+    let next = ""
+    if p.mapping[col].is_empty() {
+        if !targets.is_empty() { next = targets[0].clone() }
+    } else {
+        for i in 0..targets.len() {
+            if targets[i] == p.mapping[col] && i + 1 < targets.len() { next = targets[i + 1].clone() }
+        }
+    }
+    p.mapping[col] = move next
+}
+
+priv fn file_name(path: str) -> str { app.file_title(path) }
+
+/// Turns the file into staged inserts, for review before applying.
+/// Answers why not when the file does not fit the table.
+pub fn stage_import(mut t: app.TableTab, p: app.ImportPlan) -> Option<str> {
+    if t.applying { return .Some("Wait for the changes being applied") }
+    if !t.editable() { return .Some("This table is read-only") }
+    let table = match parsed(p) { .Ok(table) => table, .Err(reason) => return .Some(reason.clone()) }
+    if table.columns.len() != p.mapping.len() { return .Some("Preview the file again") }
+    let used: Vec<str> = []
+    for c in 0..p.mapping.len() {
+        let name = p.mapping[c].clone()
+        if name.is_empty() { continue }
+        if !t.data.columns.contains(name) { return .Some("The table has no column named $name") }
+        if used.contains(name) { return .Some("Two file columns go to $name") }
+        if t.meta is .Some(m) {
+            for column in m.columns {
+                if column.name == name && column.generated { return .Some("$name is generated by the database: leave it out") }
+            }
+        }
+        used.push(move name)
+    }
+    if used.is_empty() { return .Some("Map at least one column: none of the file's names match the table") }
+    if table.rows.is_empty() { return .Some("The file has no rows") }
+    let source = file_name(p.path)
+    for r in 0..table.rows.len() {
+        let cells: Vec<model.CellEdit> = []
+        for c in 0..p.mapping.len() {
+            if p.mapping[c].is_empty() || c >= table.rows[r].len() { continue }
+            cells.push(model.CellEdit { column: p.mapping[c].clone(), value: table.rows[r][c].clone() })
+        }
+        t.staged.push_insert(move cells, "line ${table.lines[r]} of $source")
+    }
+    let n = table.rows.len()
+    t.notice = "$n rows staged from the file. Review, then apply."
+    t.refresh()
+    .None
+}
+
+/// Applies `body` to the open import's plan and reads the file again.
+pub fn edit_import(mut w: app.Win, body: |mut app.ImportPlan| -> ()) {
+    let .Some(plan) = std.mem.replace(mut w.import_plan, .None) else { return }
+    let p = move plan
+    if w.find_tab(p.tab) is .Some(t) {
+        body(mut p)
+        app.reparse(mut p, w.tabs[t].table.data.columns)
+        w.import_plan = .Some(move p)
+    }
+}
+
+/// The plan belongs to the dialog on screen.
+pub fn Win.current_plan(w: app.Win) -> bool {
+    let .Some(p) = w.import_plan else { return false }
+    match w.dialog {
+        .Import { tab, path, .. } => tab == p.tab && path.trim() == p.path
+        _ => false
+    }
+}
+
+priv fn shown(value: Option<str>) -> str {
+    match value {
+        .None => "NULL"
+        .Some(v) => if v.is_empty() { "''" } else { grid.display_text(v, 30) }
+    }
+}
+
+pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.View<app.Act>) {
+    app.text_line(mut v, "title", "Import a .csv, .tsv or .json file. Rows are staged for review.", l.dim)
+    v.field("path", "File path", path, ui.FieldSpec { h: .Fixed(28.0) }, { move x => app.Act.DialogPath { text: x } })
+    v.on_key(.Enter, ui.Mods {}, app.Act.Import)
+    let ready = w.current_plan()
+    if ready {
+        if w.import_plan is .Some(p) {
+            if p.is_json() {
+                app.bar(mut v, "options", l.bar) { mut v =>
+                    app.button(mut v, "empty", if p.empty_is_null { "Empty strings: NULL" } else { "Empty strings: kept empty" }, l.item, .ImportEmptyIsNull)
+                    v.label("JSON null and missing keys are NULL")
+                }
+            } else {
+                app.bar(mut v, "options", l.bar) { mut v =>
+                    app.button(mut v, "header", if p.header { "[x] First line is a header" } else { "[ ] First line is a header" }, l.item, .ImportHeader)
+                    let rule = match p.null_rule {
+                        .Unquoted => "NULL: unquoted only"
+                        .Quoted => "NULL: quoted or not"
+                        .Never => "NULL: never"
+                    }
+                    app.button(mut v, "nulls", rule, l.item, .ImportNullRule)
+                    if !(p.null_rule is .Never) {
+                        v.field("nulltext", "NULL is written as (empty field)", p.null_text, ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(app.LINE_H) }, { move x => app.Act.ImportNullText { text: x } })
+                    }
+                }
+            }
+            if !p.error.is_empty() { app.text_line(mut v, "parse", p.error, l.bad) }
+            v.scroll("plan", ui.Box { h: .Fill }) { mut v =>
+                app.text_line(mut v, "mapping", "File column -> table column (click to change)", l.dim)
+                for c in 0..p.columns.len() {
+                    let target = if p.mapping[c].is_empty() { "(leave out)" } else { p.mapping[c].clone() }
+                    app.wide(mut v, "map$c", "${p.columns[c]}  ->  $target", l.item, .ImportMap { col: c })
+                }
+                let count = std.num.min(p.total, app.PREVIEW_ROWS)
+                app.text_line(mut v, "preview", "First $count of ${p.total} rows", l.dim)
+                for r in 0..p.sample.len() {
+                    let cells: Vec<str> = []
+                    for c in 0..p.sample[r].len() {
+                        if c < p.mapping.len() && !p.mapping[c].is_empty() { cells.push("${p.mapping[c]}=${shown(p.sample[r][c])}") }
+                    }
+                    app.text_line(mut v, "row$r", std.text.join(cells, "   "), l.item)
+                }
+            }
+        }
+    }
+    app.text_line(mut v, "error", error, l.bad)
+    app.bar(mut v, "actions", l.bar) { mut v =>
+        let label = if ready { "Stage rows" } else { "Preview" }
+        app.button(mut v, "import", label, l.primary, .Import)
+        app.button(mut v, "close", "Cancel", l.item, .CloseDialog)
+    }
+}

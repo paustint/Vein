@@ -1,0 +1,44 @@
+namespace model
+
+test "[CONN-01] profiles round-trip through JSON and hold no password" {
+    let p = model.Profile { name: "prod", host: "db.example", port: 6432, env: "prod" }
+    let text = model.encode_profiles([p.duplicate()])
+    assert !text.contains("password")
+    let .Some(back) = model.decode_profiles(text) else { assert false; return }
+    assert back.len() == 1 && back[0].host == "db.example" && back[0].port == 6432 && back[0].production()
+    assert model.decode_profiles("{ nonsense").is_none()
+}
+
+test "[CONN-02] a postgres URL fills a profile and keeps the password apart" {
+    let .Some(pair) = model.profile_from_url("postgres://me:s3%20cret@db.example:6543/app?sslmode=require") else { assert false; return }
+    assert pair.0.host == "db.example" && pair.0.port == 6543 && pair.0.user == "me" && pair.0.dbname == "app" && pair.0.sslmode == "require"
+    assert pair.1 == "s3 cret"
+    assert !model.encode_profiles([pair.0.duplicate()]).contains("cret")
+    assert model.profile_from_url("mysql://x").is_none()
+}
+
+test "[CONN-03] a masked password field keeps the real value through edits" {
+    assert model.mask("s3é") == "•••"
+    assert model.unmask("", "a") == "a"
+    assert model.unmask("abc", "•••d") == "abcd"
+    assert model.unmask("abc", "••") == "ab"
+    assert model.unmask("abc", "•X••") == "aXbc"
+    assert model.unmask("abc", "new") == "new"
+    assert model.unmask("abc", "") == ""
+}
+
+test "[CONN-01] an older file with production: true still loads as a production profile" {
+    let text = "{\"version\":1,\"profiles\":[{\"name\":\"live\",\"host\":\"db\",\"port\":5432,\"user\":\"u\",\"dbname\":\"d\",\"sslmode\":\"require\",\"production\":true},{\"name\":\"test\",\"host\":\"db\",\"production\":false}]}"
+    let .Some(found) = model.decode_profiles(text) else {
+        assert false
+        return
+    }
+    assert found.len() == 2 && found[0].env == "prod" && found[0].production() && found[1].env == "dev"
+    let saved = model.encode_profiles(found)
+    assert !saved.contains("production") && saved.contains("\"env\":\"prod\"")
+}
+
+test "[EDIT-03] R25 the preview puts values only where the placeholders are" {
+    let preview = model.preview_sql([model.Sql { text: "update t set \"a$$1\" = $$1, b = $$2 where id = $$3", params: [.Some("costs $$2 and $$3"), .Some("x"), .Some("7")] }])
+    assert preview == "update t set \"a$$1\" = 'costs $$2 and $$3', b = 'x' where id = '7';"
+}

@@ -1,0 +1,99 @@
+/// The model's SQL, run for real.
+namespace testkit
+
+priv fn setup(schema: str) needs { pq.Libpq } {
+    testkit.exec("postgres", """
+        drop schema if exists "$schema" cascade;
+        create schema "$schema";
+        create table "$schema"."Odd ""T"(a int, b text, note text, primary key (a, b));
+        insert into "$schema"."Odd ""T" select g, 'k' || g, case when g % 2 = 0 then 'even' end from generate_series(1, 25) g;
+        create table "$schema".loose(x int);
+        create unique index on "$schema".loose(x) where x > 0;
+        """)
+}
+
+priv fn meta_of(schema: str, table: str) -> (model.Relation, model.TableMeta) needs { pq.Libpq } {
+    let found = testkit.query("postgres", "select c.oid::text from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname=$$1 and c.relname=$$2", [.Some(schema.clone()), .Some(table.clone())])
+    let oid = match found.rows[0][0] { .Some(s) => s.clone(), .None => "" }
+    let columns = testkit.query("postgres", model.COLUMNS_SQL, [.Some(oid.clone())])
+    let keys = testkit.query("postgres", model.KEYS_SQL, [.Some(oid.clone())])
+    (model.Relation { oid, schema: schema.clone(), name: table.clone(), kind: "r" }, model.parse_meta(columns, keys))
+}
+
+test "[DATA-02] keyset pages walk a composite key without gaps" {
+    provide { pq.Libpq } {
+        setup("tk_page")
+        let pair = meta_of("tk_page", "Odd \"T")
+        assert pair.1.key == ["a", "b"] && pair.1.columns.len() == 3
+        let q = model.Query { page_size: 10 }
+        let seen: u64 = 0
+        loop {
+            let sql = model.page_sql(pair.0, pair.1, q)
+            let r = testkit.query("postgres", sql.text, sql.params.clone())
+            assert r.error.is_none()
+            assert r.columns[0].name == "__xmin"
+            let more = r.rows.len() > q.page_size
+            let take = if more { q.page_size } else { r.rows.len() }
+            seen += take
+            if !more { break }
+            let last = r.rows[take - 1].clone()
+            let a = match last[1] { .Some(s) => s.clone(), .None => "" }
+            let b = match last[2] { .Some(s) => s.clone(), .None => "" }
+            q.after.push([a, b])
+            q.page += 1
+        }
+        assert seen == 25 && q.page == 2
+        testkit.exec("postgres", "drop schema tk_page cascade")
+    }
+}
+
+test "[EDIT-05] a partial unique index is not a row identity" {
+    provide { pq.Libpq } {
+        setup("tk_loose")
+        let pair = meta_of("tk_loose", "loose")
+        assert pair.1.key.is_empty() && !model.editable(pair.0, pair.1)
+        testkit.exec("postgres", "drop schema tk_loose cascade")
+    }
+}
+
+priv fn xmin_of(a: str) -> str needs { pq.Libpq } {
+    let r = testkit.query("postgres", "select xmin::text from tk_edit.\"Odd \"\"T\" where a = $$1", [.Some(a.clone())])
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "" }
+}
+
+test "[EDIT-04] apply statements change exactly their row, and a concurrent change matches none" {
+    provide { pq.Libpq } {
+        setup("tk_edit")
+        let pair = meta_of("tk_edit", "Odd \"T")
+        let st = model.Staged {}
+        st.set(model.RowRef { key: ["1", "k1"], xmin: xmin_of("1") }, "note", .Some("it's $$2"), .None)
+        st.toggle_delete(model.RowRef { key: ["2", "k2"], xmin: xmin_of("2") })
+        st.set(model.RowRef { key: ["3", "k3"], xmin: xmin_of("3") }, "note", .Some("mine"), .None)
+        st.inserts.push([model.CellEdit { column: "a", value: .Some("99") }, model.CellEdit { column: "b", value: .Some("new") }])
+        testkit.exec("postgres", "update tk_edit.\"Odd \"\"T\" set note = 'theirs' where a = 3")
+        let touched: Vec<u64> = []
+        for s in model.apply_sql(pair.0, pair.1, st) {
+            let r = testkit.query("postgres", s.text, s.params.clone())
+            assert r.error.is_none()
+            touched.push(r.rows.len())
+        }
+        assert touched == [1, 1, 0, 1]
+        let after = testkit.query("postgres", "select note from tk_edit.\"Odd \"\"T\" where a in (1, 3) order by a")
+        assert after.rows[0][0] == .Some("it's $$2") && after.rows[1][0] == .Some("theirs")
+        testkit.exec("postgres", "drop schema tk_edit cascade")
+    }
+}
+
+test "[CAT-01] catalog queries list schemas, relations and search by schema.table" {
+    provide { pq.Libpq } {
+        setup("tk_cat")
+        let schemas = model.parse_schemas(testkit.query("postgres", model.SCHEMAS_SQL))
+        let oid = ""
+        for s in schemas { if s.name == "tk_cat" { oid = s.oid.clone() } }
+        let rels = model.parse_relations(testkit.query("postgres", model.RELATIONS_SQL, [.Some(oid.clone())]), "tk_cat")
+        assert rels.len() == 2 && rels[0].name == "Odd \"T"
+        let found = model.parse_search(testkit.query("postgres", model.SEARCH_SQL, model.search_params("tk_cat.loo")))
+        assert found.len() == 1 && found[0].name == "loose" && found[0].schema == "tk_cat"
+        testkit.exec("postgres", "drop schema tk_cat cascade")
+    }
+}

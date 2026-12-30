@@ -1,0 +1,80 @@
+namespace model
+
+priv fn table() -> model.Relation { model.Relation { oid: "1", schema: "Te nant", name: "t\"1", kind: "r" } }
+
+priv fn meta() -> model.TableMeta {
+    model.TableMeta { columns: [model.ColumnInfo { name: "id", type_name: "bigint" }, model.ColumnInfo { name: "name", type_name: "text" }], key: ["id"] }
+}
+
+test "[DATA-02] pages use keyset on the key, offset when sorted, and never count" {
+    let q = model.Query {}
+    let first = model.page_sql(table(), meta(), q)
+    assert first.text == "select xmin::text as \"__xmin\", * from \"Te nant\".\"t\"\"1\" order by \"id\" limit 301"
+    q.after = [["300"]]
+    q.page = 1
+    let second = model.page_sql(table(), meta(), q)
+    assert second.text.contains("where (\"id\") > ($$1) order by") && !second.text.contains("offset")
+    assert second.params[0] == .Some("300")
+    q.sort = [model.Sort { column: "name", descending: true }]
+    let sorted = model.page_sql(table(), meta(), q)
+    assert sorted.text.ends_with("order by \"name\" desc, \"id\" limit 301 offset 300")
+    assert !sorted.text.contains("count(")
+}
+
+test "[DATA-04] filters bind their values; raw WHERE is bracketed" {
+    let q = model.Query {
+        filters: [
+            model.Filter { column: "name", op: .Contains, value: "50%_off" }
+            model.Filter { column: "id", op: .In, value: "1, 2" }
+            model.Filter { column: "name", op: .NotNull }
+        ]
+        raw_where: "id > 0 -- note"
+    }
+    let s = model.page_sql(table(), meta(), q)
+    assert s.text.contains("\"name\"::text ilike $$1 and \"id\" in ($$2, $$3) and \"name\" is not null and (id > 0 -- note\n)")
+    assert s.params[0] == .Some("%50\\%\\_off%")
+    assert s.params[2] == .Some("2")
+}
+
+test "[EDIT-01] staged changes merge per row, and reverting removes them" {
+    let st = model.Staged {}
+    let row = model.RowRef { key: ["7"], xmin: "900" }
+    st.set(row, "name", .Some("new"), .Some("old"))
+    st.set(row, "id", .Some("8"), .Some("7"))
+    assert st.count() == 1 && st.value_of(["7"], "name") == .Some(.Some("new"))
+    st.set(row, "name", .Some("old"), .Some("old"))
+    st.set(row, "id", .Some("7"), .Some("7"))
+    assert st.is_empty()
+    st.toggle_delete(row)
+    assert st.count() == 1
+    st.toggle_delete(row)
+    assert st.is_empty()
+}
+
+test "[EDIT-02] apply statements bind values, check xmin, and preview safely" {
+    let st = model.Staged {}
+    st.set(model.RowRef { key: ["7"], xmin: "900" }, "name", .Some("o'brien $$1"), .None)
+    st.toggle_delete(model.RowRef { key: ["9"], xmin: "901" })
+    st.inserts.push([model.CellEdit { column: "name", value: .None }])
+    let sql = model.apply_sql(table(), meta(), st)
+    assert sql.len() == 3
+    assert sql[0].text.starts_with("delete from ")
+    assert sql[1].text.contains("set \"name\" = $$1 where \"id\" = $$2 and xmin = $$3::text::xid returning 1")
+    let preview = model.preview_sql(sql)
+    assert preview.contains("set \"name\" = 'o''brien $$1' where \"id\" = '7' and xmin = '900'::text::xid")
+    assert preview.contains("values (NULL)")
+}
+
+test "[EDIT-05] tables without a key, and views, are read-only and say why" {
+    let keyless = model.TableMeta { columns: [] }
+    assert !model.editable(table(), keyless)
+    assert model.read_only_reason(table(), keyless).contains("primary key")
+    let view = model.Relation { oid: "2", schema: "s", name: "v", kind: "v" }
+    assert !model.editable(view, meta()) && model.read_only_reason(view, meta()).contains("views")
+    assert !model.page_sql(view, meta(), model.Query {}).text.contains("xmin")
+}
+
+test "[CAT-04] search splits schema.table and escapes wildcards" {
+    assert model.search_params("ten.t_1") == [.Some("%t\\_1%"), .Some("%ten%")]
+    assert model.search_params(" acct ")[1] == .Some("%")
+}

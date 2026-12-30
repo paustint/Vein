@@ -1,0 +1,90 @@
+namespace pq
+
+const DSN: str = "host=127.0.0.1 port=54329 user=postgres password=testpw dbname=postgres"
+
+test "connect, run several statements, and map columns to their table" {
+    provide { pq.Libpq } {
+        let c = pq.connect_blocking(DSN)
+        defer c.close()
+        assert c.is_ok()
+        let rs = c.run("create temp table t(id int primary key, note text); insert into t values (1, null), (2, ''); select * from t order by id")
+        assert rs.len() == 3
+        assert rs[1].affected == 2
+        assert rs[2].columns[1].name == "note"
+        assert rs[2].columns[0].table_oid != 0 && rs[2].columns[1].attnum == 2
+        assert rs[2].rows[0][1].is_none()
+        assert rs[2].rows[1][1] == .Some("")
+    }
+}
+
+test "errors carry sqlstate and position, and the connection stays usable" {
+    provide { pq.Libpq } {
+        let c = pq.connect_blocking(DSN)
+        defer c.close()
+        let rs = c.run("select nope from pg_class")
+        let .Some(e) = rs[0].error else { assert false; return }
+        assert e.sqlstate == "42703" && e.position == 8
+        assert c.run("select 1")[0].rows.len() == 1
+    }
+}
+
+test "bound parameters, including NULL and quotes" {
+    provide { pq.Libpq } {
+        let c = pq.connect_blocking(DSN)
+        defer c.close()
+        assert c.send_params("select $1::text, $2::text is null, $3::int + 1", [.Some("o'brien; --"), .None, .Some("41")])
+        let rs = c.drain()
+        assert rs[0].rows[0][0] == .Some("o'brien; --")
+        assert rs[0].rows[0][1] == .Some("t")
+        assert rs[0].rows[0][2] == .Some("42")
+    }
+}
+
+test "row cap stops keeping rows without rewriting the SQL" {
+    provide { pq.Libpq } {
+        let c = pq.connect_blocking(DSN)
+        defer c.close()
+        let rs = c.run("select generate_series(1, 5000); select 2", 100)
+        assert rs[0].rows.len() == 100 && rs[0].truncated
+        assert rs[1].rows.len() == 1 && !rs[1].truncated
+    }
+}
+
+test "cancel stops a running query" {
+    provide { pq.Libpq } {
+        let c = pq.connect_blocking(DSN)
+        defer c.close()
+        assert c.send("select pg_sleep(30)")
+        let _ = c.wait(false, 100)
+        assert c.cancel()
+        let rs = c.drain()
+        let .Some(e) = rs[0].error else { assert false; return }
+        assert e.sqlstate == "57014"
+    }
+}
+
+test "a failed connect reports why, and an unreachable server cannot hang us" {
+    provide { pq.Libpq } {
+        let started = std.perf.now_ns()
+        let c = pq.connect_blocking("host=127.0.0.1 port=1 user=nobody", 1000)
+        defer c.close()
+        assert !c.is_ok()
+        assert !c.last_error().is_empty()
+        assert (std.perf.now_ns() - started) / 1000000 < 5000
+        let bad = pq.connect_blocking("host=127.0.0.1 port=54329 user=postgres password=wrong dbname=postgres")
+        defer bad.close()
+        assert !bad.is_ok() && bad.last_error().contains("password authentication failed")
+    }
+}
+
+test "large values and notices survive" {
+    provide { pq.Libpq } {
+        let c = pq.connect_blocking(DSN)
+        defer c.close()
+        let rs = c.run("select repeat('x', 100000)")
+        let .Some(v) = rs[0].rows[0][0] else { assert false; return }
+        assert v.len() == 100000
+        let _ = c.run("do $$$$ begin raise notice 'hello from server'; end $$$$")
+        assert c.take_notices().contains("hello from server")
+    }
+}

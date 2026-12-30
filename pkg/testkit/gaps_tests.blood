@@ -1,0 +1,691 @@
+/// Suggestions while typing, keyboard reach, dumps, TLS, a real sshd and what a
+/// restart brings back. The TLS server and sshd are started by scripts/check.sh
+/// (`pg-test.sh start-tls`, `ssh-test.sh start`).
+namespace testkit
+
+priv const GP_TLS_PORT: str = "54330"
+
+priv fn gp_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.item(id serial primary key, name text not null, price int);
+        create table shop.tag(id int primary key);
+        create view shop.cheap as select * from shop.item where price < 3;
+        create function shop.twice(n int) returns int language sql as 'select n * 2 /* doubled */';
+        insert into shop.item(name, price) select 'item-' || g, g % 5 from generate_series(1, 20) g;
+        create schema billing;
+        create table billing.invoice(id int primary key);
+        insert into billing.invoice values (7);
+        """)
+}
+
+priv fn gp_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn gp_value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "NULL" }
+}
+
+/// The repository, wherever under it the tests were started.
+priv fn gp_root() -> str needs { std.sys.Fs } {
+    let up = "."
+    for _ in 0..6 {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat("$up/scripts/pg-test.sh")
+        if found.is_some() {
+            // Relative paths would be read against another folder by pg_dump and ssh.
+            let real: Option<str> = try std.sys.Fs.read_text("$up/.local/ssh/config")
+            if real is .Some(config) {
+                for line in config.lines() {
+                    let text: str = line.trim().clone()
+                    if text.starts_with("IdentityFile ") && text.ends_with("/.local/ssh/user_key") {
+                        let root: str = text[13..text.len() - 20].clone()
+                        return move root
+                    }
+                }
+            }
+        }
+        up = "$up/.."
+    }
+    let _ = dbg("run scripts/ssh-test.sh start first")
+    assert false
+    ""
+}
+
+priv fn gp_read(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match move text { .Some(s) => s, .None => "<missing>" }
+}
+
+priv fn gp_count(text: str, part: str) -> u64 { std.text.split(text, part).len() - 1 }
+
+priv fn gp_text(t: testkit.Harness) -> str {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active].query.editor.text_lf().to_owned()
+}
+
+priv fn gp_suggest(n: u64) -> ui.Id { testkit.in_body("suggest").child("s$n") }
+
+priv fn gp_dialog(name: str) -> ui.Id { testkit.in_body("dialog").child("actions").child(name) }
+
+priv fn gp_path() -> ui.Id { testkit.in_body("dialog").child("path") }
+
+priv fn gp_clear(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.cmd('a')
+    t.key(.Backspace)
+}
+
+priv fn gp_type(mut t: testkit.Harness, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for i in 0..text.len() {
+        let one: str = text[i..i + 1].clone()
+        t.type_text(one)
+    }
+}
+
+test "[SQL-09] names are offered while typing, without taking Enter, Tab or the keyboard" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_sql9")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_gp_sql9")
+        t.click_schema("shop")
+        t.cmd('t')
+        let editor = app.editor_focus_id(t.active_tab())
+        t.click(editor)
+        let asked = t.s.app.log.len()
+        // One letter is not enough.
+        gp_type(mut t, "s")
+        assert !t.shows("cmd-J:")
+        gp_type(mut t, "el")
+        assert t.shows("cmd-J:") && t.shows("select") && ui.Scene.focused(t.w) == editor
+        // Enter and Tab stay the editor's.
+        t.key(.Enter)
+        assert gp_text(t) == "sel\n" && !t.shows("cmd-J:")
+        gp_clear(mut t)
+        gp_type(mut t, "sel")
+        t.key(.Tab)
+        assert gp_text(t).starts_with("sel ") && gp_text(t).trim() == "sel" && !t.shows("cmd-J:")
+        // Escape puts the offer away; backspace brings it back.
+        gp_clear(mut t)
+        gp_type(mut t, "sele")
+        t.key(.Escape)
+        assert !t.shows("cmd-J:") && gp_text(t) == "sele"
+        t.key(.Backspace)
+        assert t.shows("cmd-J:")
+        // Moving the caret away puts it away too.
+        t.key(.Left)
+        assert !t.shows("cmd-J:")
+        // Clicking takes a name, and the keyboard goes back to the editor.
+        gp_clear(mut t)
+        gp_type(mut t, "select * from shop.")
+        assert t.shows("cmd-J:") && t.shows("item") && t.shows("tag") && !t.shows("invoice")
+        t.click(gp_suggest(1))
+        assert gp_text(t) == "select * from shop.item" && ui.Scene.focused(t.w) == editor
+        // Nothing for a name already whole, inside a string or a comment.
+        assert !t.shows("cmd-J:")
+        gp_clear(mut t)
+        gp_type(mut t, "select 'sel")
+        assert !t.shows("cmd-J:")
+        gp_clear(mut t)
+        gp_type(mut t, "-- sel")
+        assert !t.shows("cmd-J:")
+        // Pasting does not offer anything.
+        gp_clear(mut t)
+        t.clipboard = "sel"
+        t.cmd('v')
+        assert gp_text(t) == "sel" && !t.shows("cmd-J:")
+        // cmd-J still opens the list that takes Enter, filtered by the word.
+        gp_clear(mut t)
+        gp_type(mut t, "sel")
+        t.cmd('j')
+        assert t.shows("select    (keyword)") && !t.shows("cmd-J:")
+        t.key(.Enter)
+        assert gp_text(t) == "select"
+        // Typing asked the server nothing.
+        assert t.s.app.log.len() == asked
+        gp_drop("dbx_gp_sql9")
+    }
+}
+
+/// Where each act that a control sends can be had without the pointer. "key" is a
+/// binding on the field or window, "tab" a control that Tab reaches and Enter
+/// presses, "field" a field that Tab reaches, anything else a palette command.
+priv const GP_ROUTES: str = """
+FormName=field;FormHost=field;FormPort=field;FormUser=field;FormPassword=field;FormDbname=field;FormSslmode=field;FormUrl=field
+FormFolder=field;FormRootCert=field;FormStartup=field;FormSsh=field;ConnSearch=field
+ApplyUrl=Fill form from URL;CycleEnv=Change environment;ToggleReadOnly=Toggle read-only;CycleColour=Change connection colour
+NewConnection=New connection form;SaveProfile=Save connection;Connect=Connect;UseProfile=Use connection
+EditProfile=Edit connection ;DuplicateProfile=Duplicate connection;CopyProfileUrl=Copy URL of connection;AskForgetProfile=Delete connection
+EditConnection=Edit connection;Disconnect=Disconnect;NewWindow=New window;NewQueryTab=New query tab
+CloseTab=Close tab;CloseActiveTab=Close tab;SelectTab=Next tab;NextTab=Next tab;PrevTab=Previous tab
+OpenPalette=key;PaletteText=field;PaletteMove=key;PaletteAccept=key;PalettePick=key;PalettePin=key;PaletteHide=key;ClosePalette=key
+SearchText=field;FilterSchemas=field;SchemaCursor=key;ToggleCursorSchema=key;PinCursor=key;HideCursor=key
+FocusSearch=Search tables;FocusSchemaFilter=Filter schemas;ToggleSchema=key;OpenRelation=key;PinSchema=key;HideSchema=key
+HideMatching=Schemas: hide all;ToggleShowHidden=Schemas: show or conceal;TogglePinnedOnly=Schemas: only pinned
+PageSidebar=Scroll the sidebar;ScrollSidebar=Scroll the sidebar
+ToggleObjects=Objects: list;ShowObject=Objects: show;ToggleFolder=Open or close folder;OpenScratch=key
+NewFolderDialog=New scratch folder;NewQueryIn=New query in folder;RenameFolderDialog=Rename folder;DeleteFolder=Delete empty folder
+RenameScratch=Rename scratch file;DeleteScratch=Delete scratch file;OpenFileDialog=Open SQL file
+Grid=Focus results grid;NextPage=Next page;PrevPage=Previous page;CountRows=Count rows;ToggleStructure=Show structure
+InsertRow=Insert row;DuplicateRow=Duplicate row;DeleteRows=Delete rows;SetNull=Set cell to NULL;ColumnsDialog=Columns:;ShowAllColumns=Show all columns
+ImportDialog=Import CSV;ExportDialog=Export to file;Review=Apply staged;Discard=Discard staged
+FilterColumn=field;FilterValue=field;WhereText=field;CycleFilterOp=Change filter operator;AddFilter=key;ApplyWhere=key
+HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;CopyDdl=Copy table DDL;RecordField=Edit the row in the record
+Editor=Focus editor;RunStatement=Run statement;RunAll=Run all;Cancel=Cancel running;ReloadScratch=Reload file;ShowResult=Show result
+SuggestPick=key;SuggestClose=key;Complete=Complete name;QueryHistory=Query history;FocusWhere=Edit WHERE
+FilterByCell=Filter by this cell;FilterFromMenu=Filter by this cell;FollowKey=Follow foreign;ToggleRecord=Record sidebar
+ToggleLog=Show or hide the statement log;LogFilter=Log: show;Refresh=Refresh;Begin=Begin transaction;Commit=Commit;Rollback=Rollback;ToggleManual=Switch to
+CopySpecial=Copy special;CopyAs=key;CloseDialog=key;Primary=key
+HistoryMove=key;HistoryAccept=key;UseHistory=key;ColumnsText=field;ColumnsMove=key;ColumnsAccept=key;ColumnsToggle=key;ColumnsToggleCursor=key
+ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab;ConfirmDelete=tab
+NameText=field;NameAccept=key;FolderText=field;FolderAccept=key
+DumpPath=field;DumpCycleFormat=tab;DumpCycleContent=tab;DumpRun=tab
+DialogPath=field;Import=key;Export=tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab
+DdlSchema=field;DdlTable=field;DdlName=field;DdlValue=field;DdlFlag=tab;DdlRun=tab
+QueryLogText=field;QueryLogMove=key;QueryLogAccept=key;UseQuery=key
+CompleteText=field;CompleteMove=key;CompleteAccept=key;CompletePick=key;CompleteClose=key
+"""
+
+priv fn gp_route(act: str) -> str {
+    let table = GP_ROUTES.replace("\n", ";")
+    for entry in std.text.split(table, ";") {
+        let pair = std.text.split(entry, "=")
+        if pair.len() == 2 && pair[0] == act { return pair[1].clone() }
+    }
+    ""
+}
+
+priv fn gp_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+
+/// `.name` appears in `source` as a whole word.
+priv fn gp_sends(source: str, name: str) -> bool {
+    let parts = std.text.split(source, ".$name")
+    for k in 1..parts.len() {
+        if parts[k].is_empty() || !gp_word(parts[k].byte(0)) { return true }
+    }
+    false
+}
+
+priv fn gp_labels(t: testkit.Harness, mut out: Vec<str>) {
+    for c in app.commands(t.s.app, t.window()) { out.push(c.label.clone()) }
+}
+
+/// Every control Tab visits from `start`, forwards and backwards. The grid and the
+/// editor keep Tab for themselves, so each direction starts over.
+priv fn gp_tabbed(mut t: testkit.Harness, start: Option<ui.Id>) -> Vec<u64> needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let seen: Vec<u64> = []
+    for back in [false, true] {
+        if start is .Some(id) { t.click(id) }
+        for _ in 0..90 {
+            t.key(.Tab, ui.Mods { shift: back })
+            seen.push(ui.Scene.focused(t.w).bits)
+        }
+    }
+    move seen
+}
+
+priv fn gp_reaches(mut t: testkit.Harness, wanted: Vec<ui.Id>, start: Option<ui.Id> = .None) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let seen = gp_tabbed(mut t, start)
+    for k in 0..wanted.len() {
+        if !seen.contains(wanted[k].bits) {
+            let _ = dbg("Tab never reaches control $k of this list")
+            let _ = dbg(t.screen())
+            assert false
+        }
+    }
+}
+
+test "[WIN-04] every act a control sends has a way in from the keyboard" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_win4")
+        let root = gp_root()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let here = dir.join(".")?
+        std.sys.Fs.make_dir_all("$here/scratch/reports")?
+        std.sys.write_text("$here/scratch/old.sql", "select 1")?
+
+        // The list: every variant of `app.Act` named in a file that draws.
+        let state = gp_read("$root/pkg/app/state.blood")
+        let from = std.text.split(state, "pub enum Act {")[1].clone()
+        let body = std.text.split(from, "\n}")[0].clone()
+        let drawn = ""
+        for file in ["draw", "draw_side", "draw_table", "draw_dialog", "import", "ddl", "history", "complete"] {
+            let source = gp_read("$root/pkg/app/$file.blood")
+            assert source != "<missing>"
+            drawn.push(source)
+        }
+        let acts: Vec<str> = []
+        for line in body.lines() {
+            let text: str = line.trim().clone()
+            if text.is_empty() || text.starts_with("//") { continue }
+            let n: u64 = 0
+            while n < text.len() && gp_word(text.byte(n)) { n += 1 }
+            let name: str = text[0..n].clone()
+            if !name.is_empty() && gp_sends(drawn, name) { acts.push(move name) }
+        }
+        assert acts.len() > 120
+
+        // The commands on offer in the states that have them.
+        let t = testkit.start(here)
+        defer t.close()
+        let labels: Vec<str> = []
+        t.fill(testkit.form("name"), "local")
+        t.click(testkit.form("actions").child("save"))
+        gp_labels(t, mut labels)
+        t.connect("dbx_gp_win4")
+        t.click_schema("shop")
+        t.click(testkit.side("g${gp_oid(t)}-Functions"))
+        t.click_table("item")
+        t.fill(testkit.in_body("filter").child("column"), "price")
+        t.fill(testkit.in_body("filter").child("value"), "1")
+        t.key(.Enter)
+        gp_labels(t, mut labels)
+        t.cmd('t')
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("select 1; select 2")
+        t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        gp_labels(t, mut labels)
+        t.run_command("disconnect")
+        gp_labels(t, mut labels)
+
+        for act in acts {
+            let route = gp_route(act)
+            if route.is_empty() {
+                let _ = dbg("no keyboard route recorded for Act.$act")
+                assert false
+            }
+            if route == "key" || route == "tab" || route == "field" { continue }
+            if !labels.any({ label => label.starts_with(route) }) {
+                let _ = dbg("Act.$act: no palette command starts with '$route'")
+                assert false
+            }
+        }
+        gp_drop("dbx_gp_win4")
+    }
+}
+
+priv fn gp_oid(t: testkit.Harness) -> str {
+    for n in t.s.app.windows[t.window()].sidebar.open { return n.oid.clone() }
+    ""
+}
+
+test "[WIN-04] Tab reaches the form, the record sidebar and the buttons of every dialog" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_tab")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let here = dir.join(".")?
+        std.sys.write_text("$here/in.csv", "name,price\nfig,1\n")?
+        let t = testkit.start(here)
+        defer t.close()
+        let form: Vec<ui.Id> = [testkit.form("url"), testkit.form("apply_url"), testkit.form("name"), testkit.form("folder"), testkit.form("host"), testkit.form("port"), testkit.form("user"), testkit.form("password"), testkit.form("dbname"), testkit.form("sslmode"), testkit.form("rootcert"), testkit.form("ssh"), testkit.form("startup"), testkit.form("env"), testkit.form("colour_row").child("colour"), testkit.form("readonly"), testkit.form("actions").child("connect"), testkit.form("actions").child("save"), testkit.form("actions").child("new")]
+        gp_reaches(mut t, form)
+        t.connect("dbx_gp_tab")
+        t.click_schema("shop")
+        t.click_table("item")
+        // The record sidebar's fields.
+        let (x, y) = t.cell(0, 1)
+        t.click_at(x, y)
+        t.cmd('i')
+        let page = t.s.app.windows[0].tabs[0].table.loaded
+        let record = testkit.root().child("cols").child("record").child("fields")
+        gp_reaches(mut t, [record.child("f1-$page"), record.child("f2-$page")], .Some(testkit.filter_field()))
+        // And straight there from the grid.
+        t.run_command("edit the row in the record sidebar")
+        let at = t.s.app.windows[0].tabs[0].grid.cursor.col
+        assert ui.Scene.focused(t.w) == record.child("f$at-$page")
+        t.cmd('i')
+        t.run_command("export to file")
+        gp_reaches(mut t, [gp_path(), gp_dialog("csv"), gp_dialog("json"), gp_dialog("sql"), gp_dialog("close")])
+        t.key(.Escape)
+        t.run_command("import csv")
+        t.fill(gp_path(), "$here/in.csv")
+        t.key(.Enter)
+        let options = testkit.in_body("dialog").child("options")
+        gp_reaches(mut t, [gp_path(), options.child("header"), options.child("nulls"), options.child("nulltext"), testkit.in_body("dialog").child("plan").child("map0"), gp_dialog("import"), gp_dialog("close")])
+        t.key(.Escape)
+        t.run_command("dump with pg_dump")
+        let dump = testkit.in_body("dialog").child("options")
+        gp_reaches(mut t, [gp_path(), dump.child("format"), dump.child("content"), gp_dialog("run"), gp_dialog("close")])
+        t.key(.Escape)
+        t.run_command("create index")
+        gp_reaches(mut t, [testkit.in_body("dialog").child("flag"), gp_dialog("run"), gp_dialog("close")])
+        t.key(.Escape)
+        t.cmd('t')
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("delete from shop.tag")
+        t.key(.Enter, ui.Mods { cmd: true })
+        gp_reaches(mut t, [gp_dialog("confirm"), gp_dialog("close")])
+        t.key(.Escape)
+        gp_drop("dbx_gp_tab")
+    }
+}
+
+test "[WIN-04] columns, values, objects, the sidebar and folders without the pointer" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_keys")
+        testkit.exec("dbx_gp_keys", "do $$$$ begin for i in 1..60 loop execute format('create table shop.z%s(id int)', lpad(i::text, 2, '0')); end loop; end $$$$")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let here = dir.join(".")?
+        std.sys.Fs.make_dir_all("$here/scratch/reports")?
+        std.sys.write_text("$here/scratch/old.sql", "select 1")?
+        let t = testkit.start(here)
+        defer t.close()
+        t.connect("dbx_gp_keys")
+        // Schema, its functions, and one's text, from the keyboard alone.
+        t.cmd('l')
+        t.type_text("shop")
+        t.key(.Enter)
+        assert t.shows("item")
+        t.run_command("objects: list functions of shop")
+        t.run_command("objects: show twice")
+        assert t.shows("doubled")
+        t.key(.Escape)
+        // The list scrolls from the filter box.
+        t.cmd('l')
+        assert !t.shows("z60")
+        for _ in 0..4 { t.key(.PageDown) }
+        assert t.shows("z60")
+        for _ in 0..4 { t.key(.PageUp) }
+        assert t.shows("Schemas") && !t.shows("z60")
+        t.run_command("open or close folder reports")
+        assert t.s.app.windows[0].sidebar.closed_folders.contains("reports")
+        t.run_command("rename scratch file old.sql")
+        assert t.shows("Rename old.sql")
+        t.key(.Escape)
+        // A column filter, typed; then width and the value under the cursor.
+        t.run_command("shop.item")
+        t.run_command("add a column filter")
+        t.cmd('a')
+        t.type_text("name")
+        assert t.s.app.windows[0].tabs[0].table.filter_column == "name"
+        t.run_command("focus results grid")
+        t.key(.Right)
+        let before = t.s.app.windows[0].tabs[0]
+        let width = before.grid.width(before.table.data, 1)
+        t.run_command("widen current column")
+        let after = t.s.app.windows[0].tabs[0]
+        assert after.grid.width(after.table.data, 1) == width + 40.0
+        t.run_command("narrow current column")
+        t.run_command("narrow current column")
+        let narrow = t.s.app.windows[0].tabs[0]
+        assert narrow.grid.width(narrow.table.data, 1) < width
+        t.run_command("view cell value")
+        assert t.shows("item-1") && t.s.app.windows[0].dialog is .Value { .. }
+        t.key(.Escape)
+        // A window that lost its server goes to the connection form and back.
+        t.run_command("disconnect")
+        t.run_command("edit connection")
+        assert t.shows("Back to tabs")
+        t.run_command("back to tabs")
+        assert !t.shows("Back to tabs") && t.shows("Reconnect")
+        gp_drop("dbx_gp_keys")
+    }
+}
+
+test "[IO-05] a custom-format dump of the database and of one schema restore with pg_restore" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_dump")
+        for db in ["dbx_gp_restore_all", "dbx_gp_restore_schema"] {
+            gp_drop(db)
+            testkit.exec("postgres", "create database $db")
+        }
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let here = dir.join(".")?
+        let t = testkit.start(here)
+        defer t.close()
+        t.connect("dbx_gp_dump")
+        t.run_command("dump with pg_dump")
+        t.click(testkit.in_body("dialog").child("options").child("format"))
+        assert t.shows("--format=custom")
+        t.fill(gp_path(), "$here/all.dump")
+        t.click(gp_dialog("run"))
+        assert t.shows("Finished")
+        // pg_dump's own archive, which psql cannot read.
+        assert std.sys.Fs.read("$here/all.dump")?.view_of()[0..5] == std.bytes.of_str("PGDMP").view_of()
+        t.click(gp_dialog("close"))
+
+        t.run_command("dump schema shop")
+        assert t.shows("Dump schema shop") && t.shows("--schema=")
+        t.click(testkit.in_body("dialog").child("options").child("format"))
+        t.fill(gp_path(), "$here/shop.dump")
+        t.click(gp_dialog("run"))
+        assert t.shows("Finished")
+        t.click(gp_dialog("close"))
+
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        t.connect("dbx_gp_restore_all")
+        t.run_command("restore a dump")
+        t.fill(gp_path(), "$here/all.dump")
+        assert t.shows("pg_restore") && t.shows("--exit-on-error")
+        t.click(gp_dialog("run"))
+        assert t.shows("Finished")
+        assert gp_value("dbx_gp_restore_all", "select count(*) from shop.item") == "20"
+        assert gp_value("dbx_gp_restore_all", "select count(*) from shop.cheap") == gp_value("dbx_gp_dump", "select count(*) from shop.cheap")
+        assert gp_value("dbx_gp_restore_all", "select id from billing.invoice") == "7"
+        // A second run fails as a whole and says why.
+        t.click(gp_dialog("run"))
+        assert t.shows("Failed") && t.shows("already exists")
+        t.click(gp_dialog("close"))
+
+        t.cmd('n')
+        t.s.win = 3
+        t.paint()
+        t.connect("dbx_gp_restore_schema")
+        t.run_command("restore a dump")
+        t.fill(gp_path(), "$here/shop.dump")
+        t.click(gp_dialog("run"))
+        assert t.shows("Finished")
+        assert gp_value("dbx_gp_restore_schema", "select count(*) from shop.item") == "20"
+        assert gp_value("dbx_gp_restore_schema", "select to_regclass('billing.invoice') is null") == "t"
+        for db in ["dbx_gp_dump", "dbx_gp_restore_all", "dbx_gp_restore_schema"] { gp_drop(db) }
+    }
+}
+
+priv fn gp_tls_form(mut t: testkit.Harness, host: str, mode: str, ca: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.fill(testkit.form("port"), GP_TLS_PORT)
+    t.fill(testkit.form("host"), host)
+    t.fill(testkit.form("password"), testkit.PASSWORD)
+    t.fill(testkit.form("sslmode"), mode)
+    t.fill(testkit.form("rootcert"), ca)
+    t.click(testkit.form("actions").child("connect"))
+}
+
+/// Whether the server says this window's session is encrypted.
+priv fn gp_encrypted(mut t: testkit.Harness) -> bool needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.cmd('t')
+    t.click(app.editor_focus_id(t.active_tab()))
+    t.type_text("select ssl from pg_stat_ssl where pid = pg_backend_pid()")
+    t.key(.Enter, ui.Mods { cmd: true })
+    let w = t.s.app.windows[t.window()]
+    let rows = w.tabs[w.active].query.data.rows
+    !rows.is_empty() && rows[0][0] == .Some("t")
+}
+
+/// One attempt in a fresh program: the message it failed with, or empty.
+priv fn gp_tls_try(here: str, host: str, mode: str, ca: str) -> str needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let t = testkit.start(here)
+    defer t.close()
+    gp_tls_form(mut t, host, mode, ca)
+    if t.s.app.windows[0].conn is .Connected {
+        if !gp_encrypted(mut t) { return "connected without encryption" }
+        return ""
+    }
+    assert t.s.app.windows[0].conn is .Failed
+    // Shown as libpq said it.
+    assert t.shows(t.s.app.windows[0].conn_error.trim().clone())
+    t.s.app.windows[0].conn_error.clone()
+}
+
+test "[CONN-04] require, verify-ca and verify-full against a server that only speaks TLS" {
+    provide { pq.Libpq, std.sys.Host } {
+        let root = gp_root()
+        let ca = "$root/.local/tls/ca.crt"
+        let other = "$root/.local/tls/other-ca.crt"
+        assert gp_read(ca).contains("BEGIN CERTIFICATE")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let here = dir.join(".")?
+        // The server takes nothing unencrypted.
+        let plain = gp_tls_try(here, "127.0.0.1", "disable", "")
+        assert plain.contains("no encryption")
+        assert gp_tls_try(here, "127.0.0.1", "require", "") == ""
+        assert gp_tls_try(here, "127.0.0.1", "verify-ca", ca) == ""
+        assert gp_tls_try(here, "127.0.0.1", "verify-ca", other).contains("certificate verify failed")
+        assert gp_tls_try(here, "localhost", "verify-full", ca) == ""
+        assert gp_tls_try(here, "localhost", "verify-full", other).contains("certificate verify failed")
+        // The certificate names `localhost`, not the address.
+        assert gp_tls_try(here, "127.0.0.1", "verify-full", ca).contains("does not match host name")
+        assert gp_tls_try(here, "127.0.0.1", "verify-ca", "$root/.local/tls/none.crt").contains("does not exist")
+    }
+}
+
+test "[CONN-04] [IO-05] pg_dump is told the same SSL mode and root certificate" {
+    provide { pq.Libpq, std.sys.Host } {
+        let root = gp_root()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let here = dir.join(".")?
+        let t = testkit.start(here)
+        defer t.close()
+        gp_tls_form(mut t, "localhost", "verify-full", "$root/.local/tls/ca.crt")
+        assert t.s.app.windows[0].conn is .Connected
+        t.run_command("dump with pg_dump")
+        t.fill(gp_path(), "$here/tls.sql")
+        t.click(gp_dialog("run"))
+        assert t.shows("Finished") && gp_read("$here/tls.sql").contains("PostgreSQL database dump")
+    }
+}
+
+priv fn gp_ssh_form(mut t: testkit.Harness, root: str, host: str, port: str, dest: str, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    // The client reads this file only, never ~/.ssh.
+    t.host.ssh = ["ssh", "-F", "$root/.local/ssh/config"]
+    t.fill(testkit.form("port"), port)
+    t.fill(testkit.form("host"), host)
+    t.fill(testkit.form("password"), testkit.PASSWORD)
+    t.fill(testkit.form("dbname"), db)
+    t.fill(testkit.form("ssh"), dest)
+    t.click(testkit.form("actions").child("connect"))
+}
+
+/// Connections sshd has been asked to forward to `port` so far.
+priv fn gp_forwards(root: str, port: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    let log = gp_read("$root/.local/ssh/sshd.log")
+    for line in log.lines() {
+        if line.contains("server_request_direct_tcpip") && line.contains("port $port") { n += 1 }
+    }
+    n
+}
+
+test "[CONN-05] a tunnel through a real sshd carries the session, pg_dump and TLS" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_ssh")
+        let root = gp_root()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let here = dir.join(".")?
+        let before = gp_forwards(root, "54329")
+        let t = testkit.start(here)
+        defer t.close()
+        t.fill(testkit.form("sslmode"), "disable")
+        gp_ssh_form(mut t, root, "127.0.0.1", "54329", "testbox", "dbx_gp_ssh")
+        assert t.s.app.windows[0].conn is .Connected
+        let local = t.s.app.windows[0].tunnel_port
+        assert local >= 20000 && t.s.app.windows[0].conninfo().contains("port='$local'")
+        // Both the session and the catalog connection went through sshd.
+        assert gp_forwards(root, "54329") >= before + 2
+        t.click_schema("shop")
+        t.click_table("item")
+        assert t.shows("item-7")
+        let asked = gp_forwards(root, "54329")
+        t.run_command("dump with pg_dump")
+        t.fill(gp_path(), "$here/ssh.sql")
+        t.click(gp_dialog("run"))
+        assert t.shows("Finished") && gp_read("$here/ssh.sql").contains("item-7")
+        assert gp_forwards(root, "54329") > asked
+        t.click(gp_dialog("close"))
+        t.run_command("disconnect")
+        assert t.s.app.windows[0].tunnel_port == 0
+
+        // Through a jump host, from ssh's own configuration.
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        t.fill(testkit.form("sslmode"), "disable")
+        gp_ssh_form(mut t, root, "127.0.0.1", "54329", "behind", "dbx_gp_ssh")
+        assert t.s.app.windows[1].conn is .Connected
+        t.run_command("disconnect")
+
+        // A host whose key nobody has seen is refused, in ssh's words.
+        t.cmd('n')
+        t.s.win = 3
+        t.paint()
+        t.fill(testkit.form("sslmode"), "disable")
+        gp_ssh_form(mut t, root, "127.0.0.1", "54329", "stranger", "dbx_gp_ssh")
+        assert t.s.app.windows[2].conn is .Failed && t.shows("Host key verification failed")
+
+        // verify-full still checks the server's name, not the tunnel's address.
+        t.cmd('n')
+        t.s.win = 4
+        t.paint()
+        t.fill(testkit.form("sslmode"), "verify-full")
+        t.fill(testkit.form("rootcert"), "$root/.local/tls/ca.crt")
+        gp_ssh_form(mut t, root, "localhost", GP_TLS_PORT, "testbox", "postgres")
+        assert t.s.app.windows[3].conn is .Connected && gp_encrypted(mut t)
+        gp_drop("dbx_gp_ssh")
+    }
+}
+
+test "[WIN-05] filters, WHERE, sort and the window's size come back after a restart" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_gp_restore")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let here = dir.join(".")?
+        let keys: Map<str, str> = []
+        {
+            let t = testkit.start(here)
+            defer t.close()
+            t.connect("dbx_gp_restore")
+            let _ = t.keychain.insert(t.s.app.windows[0].profile.account(), testkit.PASSWORD.clone())
+            t.click_schema("shop")
+            t.click_table("item")
+            t.fill(testkit.in_body("filter").child("column"), "price")
+            t.fill(testkit.in_body("filter").child("value"), "1")
+            t.key(.Enter)
+            t.fill(app.where_field_id(), "id > 5")
+            t.key(.Enter)
+            // Descending by id: two clicks on its header.
+            let (x, y) = t.cell(0, 0)
+            t.click_at(x, y - grid.ROW_H)
+            t.click_at(x, y - grid.ROW_H)
+            assert t.s.app.windows[0].tabs[0].table.base[0][0] == .Some("16")
+            // As the platform reports a resize.
+            app.update(mut t.s.app, app.Msg { win: 1, act: .WindowResized { w: 1440.0, h: 900.0 } }, mut ui.Cmds.new())
+            t.pump()
+            keys = std.mem.replace(mut t.keychain, [])
+            t.cmd('q')
+        }
+        let t = testkit.restart(here, move keys)
+        defer t.close()
+        let w = t.s.app.windows[0]
+        assert w.width == 1440.0 && w.height == 900.0
+        let table = w.tabs[0].table
+        assert table.query.filters.len() == 1 && table.query.raw_where == "id > 5" && table.where_draft == "id > 5"
+        assert table.query.sort.len() == 1 && table.query.sort[0].column == "id" && table.query.sort[0].descending
+        assert table.base.len() == 3 && table.base[0][0] == .Some("16") && table.base[2][0] == .Some("6")
+        assert t.shows("price = 1")
+        gp_drop("dbx_gp_restore")
+    }
+}

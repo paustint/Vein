@@ -1,0 +1,178 @@
+/// The SQL behind a table tab: filters, sort and pages (DATA-01..06).
+namespace model
+
+pub const PAGE_SIZE: u64 = 300
+
+@derive(Copy, Eq, Show)
+pub enum FilterOp { Eq, Ne, Lt, Le, Gt, Ge, Contains, StartsWith, IsNull, NotNull, In, NotIn }
+
+pub fn FilterOp.label(op: model.FilterOp) -> str {
+    match op {
+        .Eq => "="
+        .Ne => "!="
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+        .Contains => "contains"
+        .StartsWith => "starts with"
+        .IsNull => "is null"
+        .NotNull => "is not null"
+        .In => "in"
+        .NotIn => "not in"
+    }
+}
+
+pub struct Filter {
+    pub column: str
+    pub op: model.FilterOp
+    /// Ignored for IsNull and NotNull; comma separated for In and NotIn.
+    pub value: str = ""
+}
+
+pub struct Sort {
+    pub column: str
+    pub descending: bool = false
+}
+
+pub struct Query {
+    pub filters: Vec<model.Filter> = []
+    /// SQL the user typed after WHERE.
+    pub raw_where: str = ""
+    /// Most significant first (DATA-03).
+    pub sort: Vec<model.Sort> = []
+    pub page_size: u64 = model.PAGE_SIZE
+    pub page: u64 = 0
+    /// Keyset paging: the last key of each earlier page, newest last.
+    pub after: Vec<Vec<str>> = []
+}
+
+pub struct Sql {
+    pub text: str
+    pub params: Vec<Option<str>> = []
+}
+
+priv fn ident(name: str) -> str { sqltext.quote_ident(name) ?? "\"\"" }
+
+pub fn relation_name(rel: model.Relation) -> str { "${ident(rel.schema)}.${ident(rel.name)}" }
+
+/// Keyset paging applies when rows are ordered by the key alone.
+pub fn keyset(meta: model.TableMeta, q: model.Query) -> bool {
+    !meta.key.is_empty() && q.sort.is_empty()
+}
+
+/// Appends the WHERE conditions of filters and raw text, adding their parameters.
+priv fn conditions(q: model.Query, mut params: Vec<Option<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in q.filters {
+        let col = ident(f.column)
+        let n = params.len() + 1
+        match f.op {
+            .IsNull => out.push("$col is null")
+            .NotNull => out.push("$col is not null")
+            .Contains => {
+                out.push("$col::text ilike $$$n")
+                params.push(.Some(model.like_contains(f.value)))
+            }
+            .StartsWith => {
+                out.push("$col::text ilike $$$n")
+                let pattern = model.like_contains(f.value)
+                params.push(.Some(pattern[1..pattern.len()].clone()))
+            }
+            .In | .NotIn => {
+                let places: Vec<str> = []
+                for part in f.value.split(",") {
+                    let m = params.len() + 1
+                    places.push("$$$m")
+                    params.push(.Some(part.trim().clone()))
+                }
+                let list = std.text.join(places, ", ")
+                let not = if f.op is .NotIn { "not " } else { "" }
+                out.push("$col ${not}in ($list)")
+            }
+            _ => {
+                let op = if f.op is .Ne { "<>" } else { f.op.label() }
+                out.push("$col $op $$$n")
+                params.push(.Some(f.value.clone()))
+            }
+        }
+    }
+    let raw = q.raw_where.trim()
+    // The newline keeps a trailing `--` comment from swallowing the closing bracket.
+    if !raw.is_empty() { out.push("($raw\n)") }
+    out
+}
+
+/// One page plus one extra row, which only says whether there is a next page.
+/// `xmin` comes first when the rows can be edited.
+pub fn page_sql(rel: model.Relation, meta: model.TableMeta, q: model.Query) -> model.Sql {
+    let params: Vec<Option<str>> = []
+    let cond = conditions(q, mut params)
+    let order: Vec<str> = []
+    for s in q.sort {
+        let dir = if s.descending { " desc" } else { "" }
+        order.push("${ident(s.column)}$dir")
+    }
+    for k in meta.key { order.push(ident(k)) }
+    let use_keyset = model.keyset(meta, q)
+    if use_keyset && !q.after.is_empty() {
+        let last = q.after[q.after.len() - 1].clone()
+        let cols: Vec<str> = []
+        let places: Vec<str> = []
+        for i in 0..meta.key.len() {
+            if i >= last.len() { break }
+            cols.push(ident(meta.key[i]))
+            let n = params.len() + 1
+            places.push("$$$n")
+            params.push(.Some(last[i].clone()))
+        }
+        let left = std.text.join(cols, ", ")
+        let right = std.text.join(places, ", ")
+        cond.push("($left) > ($right)")
+    }
+    let select = if model.editable(rel, meta) { "xmin::text as \"__xmin\", *" } else { "*" }
+    let text = "select $select from ${model.relation_name(rel)}"
+    if !cond.is_empty() {
+        let all = std.text.join(cond, " and ")
+        text.push(" where $all")
+    }
+    if !order.is_empty() {
+        let by = std.text.join(order, ", ")
+        text.push(" order by $by")
+    }
+    // A page size of 0 means every row.
+    if q.page_size > 0 {
+        let limit = q.page_size + 1
+        text.push(" limit $limit")
+    }
+    if !use_keyset && q.page > 0 {
+        let offset = q.page * q.page_size
+        text.push(" offset $offset")
+    }
+    model.Sql { text, params }
+}
+
+/// Exact count, only ever run when the user asks (DATA-02).
+pub fn count_sql(rel: model.Relation, q: model.Query) -> model.Sql {
+    let params: Vec<Option<str>> = []
+    let cond = conditions(q, mut params)
+    let text = "select count(*) from ${model.relation_name(rel)}"
+    if !cond.is_empty() {
+        let all = std.text.join(cond, " and ")
+        text.push(" where $all")
+    }
+    model.Sql { text, params }
+}
+
+/// Only ordinary tables with a row identity can be edited (EDIT-06).
+pub fn editable(rel: model.Relation, meta: model.TableMeta) -> bool {
+    (rel.kind == "r" || rel.kind == "p") && !meta.key.is_empty()
+}
+
+pub fn read_only_reason(rel: model.Relation, meta: model.TableMeta) -> str {
+    if rel.kind == "v" { return "Read-only: views cannot be edited" }
+    if rel.kind == "m" { return "Read-only: materialized views cannot be edited" }
+    if rel.kind == "f" { return "Read-only: foreign tables cannot be edited" }
+    if meta.key.is_empty() { return "Read-only: no primary key or non-null unique index" }
+    ""
+}

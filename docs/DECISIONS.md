@@ -1,0 +1,21 @@
+# Decision log (append only; supersede, do not rewrite)
+
+| # | Date | Decision | Why | Revisit if |
+|---|---|---|---|---|
+| 1 | 2026-12-29 | Blood 0.0.26, pinned | User wants to try it; POCs pass | a blocker with no workaround |
+| 2 | 2026-12-29 | libpq via a C shim, not `pkg/pg` | pg: IPv4 only, no MD5/verify-ca/sslrootcert, TLS 1.3 only and unaudited, no cancel API. libpq POC passed | libpq packaging on macOS proves painful |
+| 3 | 2026-12-29 | Single thread, non-blocking libpq, fd wake | No thread-safety issues; same code path testable | CPU work (large import) stalls UI |
+| 4 | 2026-12-29 | update/draw pure, I/O as Effect values | Headless testability; callbacks cannot declare `needs` anyway | never |
+| 5 | 2026-12-29 | Own grid and SQL editor widgets | No data grid, no horizontal scroll, built-in fields are single-line | upstream ships them |
+| 6 | 2026-12-29 | Test at `ui.Scene` level | Headless `Runner` still needs Linux window headers | headers installed everywhere |
+| 7 | 2026-12-29 | Lazy catalog with server-side search | 3-21 ms on 300 schemas; core complaint about Postico | |
+| 8 | 2026-12-29 | App is called `dbx` for now | A placeholder so there is a binary name and config folder; the user has not chosen | the user names it |
+| 9 | 2026-12-29 | `ui` has no password field: the form shows bullets and maps edits back (`model/secret.blood`) | A plaintext password showed up in a screenshot | upstream adds a secure field |
+| 10 | 2026-12-29 | Apply runs one statement per row, each must affect exactly one row, inside BEGIN or a SAVEPOINT | Conflicts and bad keys roll back everything | large batches are too slow |
+| 11 | 2026-12-29 | Code review by a second agent before any real database use | It found 28 data-safety bugs that 164 passing tests had missed | |
+| 12 | 2026-12-29 | A query's full export runs the same single read again, read-only and row by row; statements that may write are never re-run | Exports everything without rewriting the user's SQL | the app keeps a server cursor |
+| 13 | 2026-12-29 | SSH tunnel is a system `ssh -L` child per window, watched by a shell that ends it with the app | Uses ~/.ssh/config and the agent; nothing user-typed is parsed by a shell | `std` gains long-running child processes |
+| 14 | 2026-12-29 | Autocomplete is asked for (cmd-J), from what has been loaded only | No queries while typing; the editor has no popup hook | the editor supports inline popups |
+| 15 | 2026-12-29 | Supersedes 14 in part: while typing, a one-line strip under the editor offers prefix matches from what is loaded; it never takes focus. cmd-J still opens the list that takes Enter | Enter, Tab and arrows must stay the editor's; no query per keystroke | the editor supports inline popups |
+| 16 | 2026-12-29 | The session file keeps each table's filters, sort and applied WHERE, and the window's size (not position) | Restart brings the view back; these may contain data values, never passwords | `ui` reports window position, or values in the file are unwanted |
+| 17 | 2026-12-29 | The app is named Vein (supersedes #8) | The user's choice; pairs with Blood | |

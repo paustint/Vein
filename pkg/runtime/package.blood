@@ -1,0 +1,4 @@
+Package {
+    name: "runtime"
+    deps: [Dep { name: "dbcore" }, Dep { name: "sqltext" }, Dep { name: "pq", allow_ffi: true }]
+}

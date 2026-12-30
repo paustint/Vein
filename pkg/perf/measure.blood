@@ -1,0 +1,92 @@
+/// Timing and reporting for the budget tests.
+namespace perf
+
+/// The 300-schema, 6000-table fixture (`scripts/pg-test.sh seed-big`). Never written to.
+pub const BIG: str = "bigcat"
+/// A database with next to no schemas, to compare against.
+pub const SMALL: str = "postgres"
+
+/// Debug builds only have to stay within this many times the budget.
+priv const DEBUG_SLACK: u64 = 20
+
+priv fn spin(n: u64) -> u64 {
+    let acc: u64 = 0
+    for i in 0..n { acc ^= i.wrapping_mul(2654435761) }
+    acc
+}
+
+/// Blood has no build-mode query, so time a loop that the optimizer shrinks: about 1 ms
+/// with `--release` and 30 ms without. A loaded machine can only make this answer "debug",
+/// which loosens the budgets and never fails a good build.
+pub fn optimized() -> bool {
+    let best: u64 = 1_000_000_000
+    for _ in 0..3 {
+        let n: u64 = 20_000_000
+        let t0 = std.perf.now_ns()
+        let _ = spin(n.black_box()).black_box()
+        best = std.num.min(best, (std.perf.now_ns() - t0) / 1000)
+    }
+    best < 8000
+}
+
+pub fn since_us(t0: u64) -> u64 { (std.perf.now_ns() - t0) / 1000 }
+
+pub fn ms(us: u64) -> str {
+    let tenths = (us % 1000) / 100
+    "${us / 1000}.$tenths"
+}
+
+@derive(Copy)
+pub struct Stats {
+    pub median: u64
+    pub worst: u64
+}
+
+pub fn stats(samples: Vec<u64>) -> perf.Stats {
+    let sorted: Vec<u64> = []
+    for s in samples {
+        let at: u64 = 0
+        while at < sorted.len() && sorted[at] <= s { at += 1 }
+        sorted.push(s)
+        let i = sorted.len() - 1
+        while i > at {
+            sorted[i] = sorted[i - 1]
+            i -= 1
+        }
+        sorted[at] = s
+    }
+    assert !sorted.is_empty()
+    perf.Stats { median: sorted[sorted.len() / 2], worst: sorted[sorted.len() - 1] }
+}
+
+/// Prints a measurement (seen with `--show-output`).
+pub fn note(line: str) needs { std.sys.Stdio } {
+    let mode = if perf.optimized() { "release" } else { "debug" }
+    let written = try std.sys.Stdio.write_out("PERF [$mode] $line\n")
+    assert written is .Ok(_)
+}
+
+/// Prints the samples and holds the median to the budget (scaled up in debug builds).
+pub fn budget(label: str, samples: Vec<u64>, limit_ms: u64) needs { std.sys.Stdio } {
+    let s = perf.stats(samples)
+    perf.note("$label: median ${perf.ms(s.median)} ms, worst ${perf.ms(s.worst)} ms, budget $limit_ms ms (${samples.len()} runs)")
+    let slack = if perf.optimized() { 1 } else { DEBUG_SLACK }
+    assert s.median < limit_ms * 1000 * slack
+}
+
+/// Resident memory of this process in kB; `.None` where there is no /proc.
+pub fn rss_kb() -> Option<u64> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text("/proc/self/status")
+    let .Some(text) = read else { return .None }
+    let owned = text.clone()
+    for line in owned.lines() {
+        if !line.starts_with("VmRSS:") { continue }
+        let n: u64 = 0
+        for i in 0..line.len() {
+            let b = line.byte(i)
+            if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u64() }
+        }
+        return .Some(n)
+    }
+    .None
+}

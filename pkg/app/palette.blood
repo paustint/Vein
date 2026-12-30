@@ -1,0 +1,300 @@
+/// The command palette and quick open (WIN-03, WIN-04).
+namespace app
+
+pub struct Palette {
+    pub query: str = ""
+    pub selected: u64 = 0
+    /// Server-side table matches for `query`.
+    pub matches: Vec<model.Relation> = []
+    pub job: u64 = 0
+}
+
+pub struct PaletteItem {
+    pub label: str
+    /// The keyboard shortcut, or what kind of thing this is.
+    pub hint: str
+    pub act: app.Act
+    /// Set for schema entries, which can also be pinned and hidden.
+    pub schema: str = ""
+}
+
+priv struct Ranked {
+    rank: u64
+    group: u64
+    order: u64
+}
+
+pub fn palette_field_id() -> ui.Id { ui.key("win").child("all").child("float").child("palette").child("query") }
+
+pub fn copy_relation(r: model.Relation) -> model.Relation {
+    model.Relation { oid: r.oid.clone(), schema: r.schema.clone(), name: r.name.clone(), kind: r.kind.clone() }
+}
+
+priv fn item(mut out: Vec<app.PaletteItem>, label: str, hint: str, move act: app.Act) {
+    out.push(app.PaletteItem { label: label.clone(), hint: hint.clone(), act: move act })
+}
+
+/// Every action that makes sense in window `i` right now.
+pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
+    let w = s.windows[i]
+    let out: Vec<app.PaletteItem> = []
+    let connected = w.conn is .Connected
+    let has_tab = w.active < w.tabs.len()
+    let table = has_tab && w.tabs[w.active].kind is .Table
+    let query = has_tab && w.tabs[w.active].kind is .Query
+    if has_tab {
+        item(mut out, "Run statement at cursor", "cmd-Enter", .RunStatement)
+        item(mut out, "Run all statements", "cmd-shift-Enter", .RunAll)
+        if query {
+            item(mut out, "Explain statement", "", .Explain { analyze: false })
+            item(mut out, "Explain analyze (runs the statement)", "", .Explain { analyze: true })
+            item(mut out, "Format SQL", "", .FormatSql)
+        }
+        item(mut out, "Cancel running query", "cmd-.", .Cancel)
+        item(mut out, "Close tab", "cmd-W", .CloseActiveTab)
+        item(mut out, "Next tab", "cmd-shift-]", .NextTab)
+        item(mut out, "Previous tab", "cmd-shift-[", .PrevTab)
+        item(mut out, "Focus results grid", "", .FocusGrid)
+        item(mut out, "Copy selection", "cmd-C", .CopyCells)
+        item(mut out, "Copy special… (INSERT, UPDATE, IN list, Markdown)", "cmd-shift-C", .CopySpecial)
+        item(mut out, "Columns: show, hide, find…", "cmd-F", .ColumnsDialog)
+        item(mut out, "Show all columns", "", .ShowAllColumns)
+        item(mut out, "Hide current column", "", .HideCurrentColumn)
+        item(mut out, "Move current column left", "", .MoveColumn { delta: -1 })
+        item(mut out, "Move current column right", "", .MoveColumn { delta: 1 })
+        item(mut out, "Widen current column", "", .ResizeColumn { delta: 40.0 })
+        item(mut out, "Narrow current column", "", .ResizeColumn { delta: -40.0 })
+        item(mut out, "View cell value", "", .ViewCell)
+        item(mut out, "Export to file…", "", .ExportDialog)
+    }
+    if table {
+        item(mut out, "Apply staged changes…", "cmd-S", .Review)
+        item(mut out, "Discard staged changes", "", .Discard)
+        item(mut out, "Insert row", "", .InsertRow)
+        item(mut out, "Duplicate row", "", .DuplicateRow)
+        item(mut out, "Delete rows", "", .DeleteRows)
+        item(mut out, "Set cell to NULL", "cmd-Backspace", .SetNull)
+        item(mut out, "Import CSV or JSON…", "", .ImportDialog)
+        item(mut out, "Next page", "", .NextPage)
+        item(mut out, "Previous page", "", .PrevPage)
+        item(mut out, "Reload page", "", .Reload)
+        item(mut out, "Count rows", "", .CountRows)
+        item(mut out, "Show structure or data", "", .ToggleStructure)
+        item(mut out, "Copy table DDL", "", .CopyDdl)
+        item(mut out, "Filter by this cell's value", "cmd-K", .FilterByCell { exclude: false })
+        item(mut out, "Exclude this cell's value", "cmd-shift-K", .FilterByCell { exclude: true })
+        item(mut out, "Clear filters and WHERE", "", .ClearFilters)
+        item(mut out, "Edit WHERE", "cmd-E", .FocusWhere)
+        item(mut out, "WHERE history…", "", .HistoryDialog)
+        item(mut out, "Add a column filter…", "", .FocusFilter)
+        item(mut out, "Change filter operator", "", .CycleFilterOp)
+        item(mut out, "Sort by this column", "", .SortCurrent { additive: false })
+        item(mut out, "Add this column to the sort", "", .SortCurrent { additive: true })
+        item(mut out, "Clear sort", "", .ClearSort)
+        item(mut out, "Follow foreign key", "cmd-B", .FollowKey)
+        item(mut out, "Record sidebar", "cmd-I", .ToggleRecord)
+        item(mut out, "Edit the row in the record sidebar", "", .FocusRecord)
+    }
+    if query {
+        item(mut out, "Focus editor", "", .FocusEditor)
+        if !w.tabs[w.active].query.file.is_empty() {
+            let file = w.tabs[w.active].query.file
+            item(mut out, "Rename this scratch file…", "", .RenameScratch { file: file.clone() })
+            item(mut out, "Delete this scratch file…", "", .DeleteScratch { file: file.clone() })
+            item(mut out, "Reload file from disk", "", .ReloadScratch)
+        }
+    }
+    if table {
+        let filters = w.tabs[w.active].table.query.filters
+        for n in 0..filters.len() {
+            item(mut out, "Remove filter ${filters[n].column} ${filters[n].op.label()} ${filters[n].value}", "", .RemoveFilter { index: n })
+        }
+    }
+    if query {
+        for n in 0..w.tabs[w.active].query.results.len() {
+            item(mut out, "Show result ${n + 1}", "", .ShowResult { index: n })
+        }
+    }
+    item(mut out, "New query tab", "cmd-T", .NewQueryTab)
+    item(mut out, "Query history…", "cmd-Y", .QueryHistory)
+    item(mut out, "Complete name", "cmd-J", .Complete)
+    item(mut out, "New window", "cmd-N", .NewWindow)
+    item(mut out, "Close window", "", .CloseWindow)
+    item(mut out, "Quit", "cmd-Q", .Quit)
+    item(mut out, "Open SQL file…", "cmd-O", .OpenFileDialog)
+    item(mut out, "New scratch folder…", "", .NewFolderDialog)
+    for d in s.ctx.scratch_folders {
+        item(mut out, "New query in folder $d", "", .NewQueryIn { folder: d.clone() })
+        item(mut out, "Rename folder $d…", "", .RenameFolderDialog { name: d.clone() })
+        item(mut out, "Delete empty folder $d", "", .DeleteFolder { name: d.clone() })
+        item(mut out, "Open or close folder $d", "", .ToggleFolder { name: d.clone() })
+    }
+    for f in s.ctx.scratch_files {
+        item(mut out, "Rename scratch file $f…", "", .RenameScratch { file: f.clone() })
+        item(mut out, "Delete scratch file $f…", "", .DeleteScratch { file: f.clone() })
+    }
+    if !connected && !w.tabs.is_empty() {
+        item(mut out, "Edit connection", "", .EditConnection { open: true })
+        item(mut out, "Back to tabs", "", .EditConnection { open: false })
+    }
+    item(mut out, "Scroll the sidebar down", "PageDown", .PageSidebar { pages: 1 })
+    item(mut out, "Scroll the sidebar up", "PageUp", .PageSidebar { pages: -1 })
+    item(mut out, "Show or hide the statement log", "cmd-shift-L", .ToggleLog)
+    for origin in ["", "user", "data", "edit", "catalog", "system"] {
+        let shown = if origin.is_empty() { "all" } else { origin }
+        item(mut out, "Log: show $shown statements", "", .LogFilter { origin: origin.clone() })
+    }
+    if connected {
+        item(mut out, "Refresh", "cmd-R", .Refresh)
+        item(mut out, "Disconnect", "", .Disconnect)
+        item(mut out, "Begin transaction", "", .Begin)
+        item(mut out, "Commit", "", .Commit)
+        item(mut out, "Rollback", "", .Rollback)
+        item(mut out, if w.manual { "Switch to auto commit" } else { "Switch to manual commit" }, "", .ToggleManual)
+        item(mut out, "Copy this connection as URL", "", .CopyConnectionUrl)
+        item(mut out, "Search tables in the sidebar", "cmd-shift-F", .FocusSearch)
+        item(mut out, "Filter schemas", "cmd-L", .FocusSchemaFilter)
+        item(mut out, "Schemas: pin all that match the filter", "", .PinMatching)
+        item(mut out, "Schemas: hide all that match the filter", "", .HideMatching)
+        item(mut out, "Schemas: unhide all", "", .UnhideAll)
+        item(mut out, "Schemas: show or conceal hidden ones", "", .ToggleShowHidden)
+        item(mut out, "Schemas: only pinned", "", .TogglePinnedOnly)
+        item(mut out, "Schemas: system schemas", "", .ToggleSystem)
+        for op in app.DDL_OPS { item(mut out, "${app.ddl_title(op)}…", "", .OpenDdl { op }) }
+        item(mut out, "Dump with pg_dump…", "", .DumpDialog { restore: false })
+        item(mut out, "Restore a dump…", "", .DumpDialog { restore: true })
+        item(mut out, "Objects: list ${model.EXTENSIONS}", "", .ToggleObjects { schema: "", kind: model.EXTENSIONS.clone() })
+        for node in w.sidebar.open {
+            for kind in model.OBJECT_KINDS { item(mut out, "Objects: list $kind of ${node.name}", "", .ToggleObjects { schema: node.oid.clone(), kind: kind.clone() }) }
+        }
+        for group in w.sidebar.objects {
+            for o in group.items { item(mut out, "Objects: show ${o.name} (${group.kind})", "", .ShowObject { schema: group.schema.clone(), kind: group.kind.clone(), oid: o.oid.clone() }) }
+        }
+    } else {
+        item(mut out, "Connect", "", .Connect)
+        item(mut out, "Save connection", "", .SaveProfile)
+        item(mut out, "New connection form", "", .NewConnection)
+        item(mut out, "Fill form from URL", "", .ApplyUrl)
+        item(mut out, "Change environment (dev, staging, prod)", "", .CycleEnv)
+        item(mut out, "Toggle read-only connection", "", .ToggleReadOnly)
+        item(mut out, "Change connection colour", "", .CycleColour)
+    }
+    for p in 0..s.profiles.len() {
+        let name = s.profiles[p].name
+        if !connected {
+            item(mut out, "Use connection $name", "", .UseProfile { index: p })
+            item(mut out, "Edit connection $name", "", .EditProfile { index: p })
+            item(mut out, "Duplicate connection $name", "", .DuplicateProfile { index: p })
+            item(mut out, "Delete connection $name", "", .AskForgetProfile { index: p })
+        }
+        item(mut out, "Copy URL of connection $name", "", .CopyProfileUrl { index: p })
+    }
+    // Last: there may be hundreds, and they are found by typing.
+    if connected {
+        for schema in w.sidebar.schemas {
+            if !schema.system { item(mut out, "Dump schema ${schema.name} with pg_dump…", "", .DumpSchema { name: schema.name.clone() }) }
+        }
+    }
+    out
+}
+
+/// What the palette lists for what has been typed: best matches first.
+pub fn palette_items(s: app.App, i: u64) -> Vec<app.PaletteItem> {
+    let w = s.windows[i]
+    let .Some(p) = w.palette else { return [] }
+    let term = p.query.trim().clone()
+    let found: Vec<app.PaletteItem> = []
+    let ranks: Vec<app.Ranked> = []
+    let order: u64 = 0
+
+    for r in p.matches {
+        let full = "${r.schema}.${r.name}"
+        let rank = model.match_rank(r.name, term) ?? (model.match_rank(full, term) ?? 1)
+        found.push(app.PaletteItem { label: move full, hint: "table", act: .OpenRelation { rel: app.copy_relation(r) } })
+        ranks.push(app.Ranked { rank, group: if term.is_empty() { 3 } else { 0 }, order })
+        order += 1
+    }
+    for f in s.ctx.scratch_files {
+        if model.match_rank(f, term) is .Some(rank) {
+            found.push(app.PaletteItem { label: f.clone(), hint: "scratch file", act: .OpenScratch { file: f.clone() } })
+            ranks.push(app.Ranked { rank, group: 1, order })
+            order += 1
+        }
+    }
+    if w.conn is .Connected {
+        for schema in w.sidebar.schemas {
+            if schema.system && !w.sidebar.show_system { continue }
+            if model.match_rank(schema.name, term) is .Some(rank) {
+                found.push(app.PaletteItem { label: schema.name.clone(), hint: "schema", act: .RevealSchema { name: schema.name.clone() }, schema: schema.name.clone() })
+                ranks.push(app.Ranked { rank, group: 2, order })
+                order += 1
+            }
+        }
+    }
+    let all = app.commands(s, i)
+    while !all.is_empty() {
+        let .Ok(c) = try all.remove(0) else { break }
+        if model.match_rank(c.label, term) is .Some(rank) {
+            ranks.push(app.Ranked { rank, group: if term.is_empty() { 0 } else { 3 }, order })
+            found.push(move c)
+            order += 1
+        }
+    }
+    // Selection sort of the indexes: the items themselves cannot be copied.
+    let keys: Vec<u64> = []
+    for k in 0..ranks.len() { keys.push(ranks[k].rank * 1_000_000_000 + ranks[k].group * 1_000_000 + ranks[k].order) }
+    let sorted: Vec<u64> = keys.clone()
+    sorted.sort()
+    // Letters-in-order matches are only a last resort.
+    let good = !sorted.is_empty() && sorted[0] < 3_000_000_000
+    let at: Map<u64, u64> = []
+    for k in 0..keys.len() { let _ = at.insert(keys[k], k) }
+    let out: Vec<app.PaletteItem> = []
+    let taken: Vec<Option<app.PaletteItem>> = []
+    while !found.is_empty() {
+        let .Ok(one) = try found.remove(0) else { break }
+        taken.push(.Some(move one))
+    }
+    for n in 0..std.num.min(sorted.len(), 200) {
+        if good && sorted[n] >= 3_000_000_000 { break }
+        if at.lookup(sorted[n]) is .Some(k) {
+            if std.mem.replace(mut taken[k], .None) is .Some(one) { out.push(one) }
+        }
+    }
+    out
+}
+
+pub fn open_palette(mut w: app.Win, mut cmds: ui.Cmds<app.Msg>) {
+    w.palette = .Some(app.Palette {})
+    cmds.focus(app.palette_field_id())
+}
+
+pub fn palette_text(mut x: app.Ctx, mut w: app.Win, text: str) {
+    let .Some(p) = std.mem.replace(mut w.palette, .None) else { return }
+    let p = move p
+    p.query = text.clone()
+    p.selected = 0
+    p.matches = []
+    p.job = 0
+    if !text.trim().is_empty() && w.conn is .Connected {
+        p.job = app.catalog(mut x, w, model.SEARCH_SQL, model.search_params(text), .PaletteSearch)
+    }
+    w.palette = .Some(move p)
+}
+
+pub fn palette_found(mut w: app.Win, job: u64, result: dbcore.ResultSet) {
+    let .Some(p) = std.mem.replace(mut w.palette, .None) else { return }
+    let p = move p
+    if p.job == job {
+        p.matches = model.parse_search(result)
+        p.selected = 0
+    }
+    w.palette = .Some(move p)
+}
+
+pub fn palette_select(mut w: app.Win, selected: u64) {
+    let .Some(p) = std.mem.replace(mut w.palette, .None) else { return }
+    let p = move p
+    p.selected = selected
+    w.palette = .Some(move p)
+}

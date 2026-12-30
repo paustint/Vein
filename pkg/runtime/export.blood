@@ -1,0 +1,133 @@
+/// Writing a statement's rows to a file as they arrive (IO-03). The rows go to a
+/// temporary file beside the target, which takes its place only when all of them
+/// are there.
+namespace runtime
+
+pub struct Writer {
+    pub tmp: str = ""
+    pub rows: u64 = 0
+    /// The header, or the opening bracket, has been written.
+    pub begun: bool = false
+    pub failed: str = ""
+}
+
+/// SQLSTATE of an export refused because the file exists.
+pub const EXISTS: str = "58P02"
+
+priv fn export_exists(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    found.is_some()
+}
+
+/// Why the export cannot start, as a message and SQLSTATE; `tmp` is made otherwise.
+priv fn open_writer(to: dbcore.ExportTo, job: u64, mut w: Writer) -> Option<(str, str)> needs { std.sys.Fs } {
+    if !to.replace && export_exists(to.path) { return .Some(("${to.path} exists", runtime.EXISTS)) }
+    w.tmp = "${to.path}.dbx-partial-$job"
+    let made = try std.sys.write_text(w.tmp, "")
+    if made is .Err(_) {
+        w.tmp = ""
+        return .Some(("Could not write ${to.path}", "58030"))
+    }
+    .None
+}
+
+priv fn kept(columns: Vec<dbcore.Column>, skip: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in 0..columns.len() { if !skip.contains(columns[c].name) { out.push(c) } }
+    out
+}
+
+priv fn format_rows(to: dbcore.ExportTo, mut w: Writer, set: dbcore.ResultSet) -> str {
+    let out = ""
+    let cols: Vec<u64> = if to.format is .Sql { kept(set.columns, to.skip) } else { [c for c in 0..set.columns.len()] }
+    let names = [set.columns[c].name.clone() for c in cols]
+    let kinds = [sqltext.kind_of_oid(set.columns[c].type_oid) for c in cols]
+    let rows: Vec<Vec<Option<str>>> = []
+    for r in set.rows { rows.push([r[c].clone() for c in cols]) }
+    match to.format {
+        .Csv => {
+            let text = sqltext.copy_csv(names, rows, !w.begun)
+            out.push(text)
+        }
+        .Json => {
+            if !rows.is_empty() {
+                // `[\n` and `\n]` frame each batch; the file has one pair.
+                let batch = sqltext.copy_json(names, kinds, rows)
+                out.push(if w.rows == 0 { "[\n" } else { ",\n" })
+                let inner = batch[2..batch.len() - 2].clone()
+                out.push(inner)
+            }
+        }
+        .Sql => {
+            if !rows.is_empty() {
+                let table = sqltext.TableRef { schema: to.schema.clone(), name: to.table.clone() }
+                let text = sqltext.copy_insert(table, names, kinds, rows) catch { _ => "" }
+                if text.is_empty() { w.failed = "Could not write these rows as INSERT statements" }
+                out.push(text)
+                out.push("\n")
+            }
+        }
+    }
+    w.begun = true
+    out
+}
+
+/// Appends the rows of `set`, which then holds none.
+priv fn write_batch(to: dbcore.ExportTo, mut w: Writer, mut set: dbcore.ResultSet) needs { std.sys.Fs } {
+    if w.tmp.is_empty() || !w.failed.is_empty() || set.columns.is_empty() {
+        set.rows = []
+        return
+    }
+    if !set.invalid.is_empty() {
+        let at = set.invalid[0]
+        let name = set.columns[at.col].name.clone()
+        w.failed = "Not exported: row ${w.rows + at.row + 1}, column $name holds bytes that are not UTF-8 text"
+    } else if !set.rows.is_empty() || !w.begun {
+        let text = format_rows(to, mut w, set)
+        let done = try append(w.tmp, text)
+        if done is .Err(_) { w.failed = "Could not write ${to.path}" }
+        w.rows += set.rows.len()
+    }
+    set.rows = []
+    set.invalid = []
+}
+
+priv fn discard_writer(mut w: Writer) needs { std.sys.Fs } {
+    if !w.tmp.is_empty() { let _ = try std.sys.Fs.remove(w.tmp) }
+    w.tmp = ""
+}
+
+/// Puts the finished file in place, or removes what there is of it.
+priv fn finish_writer(to: dbcore.ExportTo, mut w: Writer, mut results: Vec<dbcore.ResultSet>) needs { std.sys.Fs } {
+    if w.tmp.is_empty() { return }
+    for i in 0..results.len() {
+        let done = std.mem.replace(mut results[i], dbcore.ResultSet {})
+        write_batch(to, mut w, mut done)
+        results[i] = move done
+    }
+    let failed = dbcore.first_error(results).is_some()
+    if !failed && w.failed.is_empty() {
+        let tail = match to.format {
+            .Json => if w.rows == 0 { "[]\n" } else { "\n]\n" }
+            _ => ""
+        }
+        let closed = try append(w.tmp, tail)
+        if closed is .Err(_) { w.failed = "Could not write ${to.path}" }
+    }
+    if !failed && w.failed.is_empty() {
+        if !to.replace && export_exists(to.path) {
+            discard_writer(mut w)
+            results = [dbcore.ResultSet { error: .Some(dbcore.PgError { message: "${to.path} exists", sqlstate: runtime.EXISTS }) }]
+            return
+        }
+        let moved = try std.sys.Fs.rename(w.tmp, to.path)
+        if moved is .Err(_) { w.failed = "Could not write ${to.path}" }
+        else { w.tmp = "" }
+    }
+    discard_writer(mut w)
+    if !w.failed.is_empty() {
+        results = [dbcore.ResultSet { error: .Some(dbcore.PgError { message: w.failed.clone(), sqlstate: "58030" }) }]
+    } else if !failed {
+        results = [dbcore.ResultSet { affected: w.rows.to_i64(), tag: "EXPORT" }]
+    }
+}

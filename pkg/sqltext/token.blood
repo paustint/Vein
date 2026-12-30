@@ -1,0 +1,261 @@
+namespace sqltext
+
+@derive(Copy, Eq)
+pub enum TokenKind { Keyword, Ident, Str, Number, Comment, Punct }
+
+/// Half-open byte range `start..end` of the source. Whitespace has no token.
+@derive(Copy, Eq)
+pub struct Token {
+    pub start: u64
+    pub end: u64
+    pub kind: TokenKind
+}
+
+/// Lexes Postgres SQL (standard_conforming_strings on). Never fails: an unterminated
+/// string, quoted identifier or comment runs to the end of the input.
+pub fn tokenize(sql: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    while i < sql.len() {
+        if is_space(sql.byte(i)) {
+            i += 1
+        } else {
+            let t = next_token(sql, i)
+            out.push(t)
+            i = t.end
+        }
+    }
+    out
+}
+
+priv fn next_token(sql: str, i: u64) -> Token {
+    let c = sql.byte(i)
+    let d = byte_or_zero(sql, i + 1)
+    if c == '-' && d == '-' {
+        return Token { start: i, end: line_end(sql, i), kind: .Comment }
+    }
+    if c == '/' && d == '*' {
+        return Token { start: i, end: block_comment_end(sql, i), kind: .Comment }
+    }
+    if c == '\'' {
+        return Token { start: i, end: quoted_end(sql, i, '\'', false), kind: .Str }
+    }
+    if c == '"' {
+        return Token { start: i, end: quoted_end(sql, i, '"', false), kind: .Ident }
+    }
+    if d == '\'' && (c == 'e' || c == 'E') {
+        return Token { start: i, end: quoted_end(sql, i + 1, '\'', true), kind: .Str }
+    }
+    if d == '\'' && (c == 'b' || c == 'B' || c == 'x' || c == 'X' || c == 'n' || c == 'N') {
+        return Token { start: i, end: quoted_end(sql, i + 1, '\'', false), kind: .Str }
+    }
+    if (c == 'u' || c == 'U') && d == '&' {
+        let q = byte_or_zero(sql, i + 2)
+        if q == '\'' { return Token { start: i, end: quoted_end(sql, i + 2, '\'', false), kind: .Str } }
+        if q == '"' { return Token { start: i, end: quoted_end(sql, i + 2, '"', false), kind: .Ident } }
+    }
+    if c == '$' {
+        return dollar_token(sql, i)
+    }
+    if is_digit(c) || (c == '.' && is_digit(d)) {
+        return Token { start: i, end: number_end(sql, i), kind: .Number }
+    }
+    if is_word_start(c) {
+        let j = i + 1
+        while j < sql.len() && is_word_part(sql.byte(j)) { j += 1 }
+        let kind: TokenKind = if is_keyword(sql, i, j) { .Keyword } else { .Ident }
+        return Token { start: i, end: j, kind }
+    }
+    Token { start: i, end: punct_end(sql, i), kind: .Punct }
+}
+
+priv fn byte_or_zero(s: str, i: u64) -> u8 {
+    if i < s.len() { s.byte(i) } else { 0 }
+}
+
+priv fn is_space(c: u8) -> bool {
+    c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 || c == 11
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_word_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128
+}
+
+/// Tag characters of a dollar quote; identifiers additionally allow `$`.
+priv fn is_tag_part(c: u8) -> bool { is_word_start(c) || is_digit(c) }
+
+priv fn is_word_part(c: u8) -> bool { is_tag_part(c) || c == '$' }
+
+priv fn line_end(sql: str, i: u64) -> u64 {
+    let j = i
+    while j < sql.len() && sql.byte(j) != '\n' && sql.byte(j) != '\r' { j += 1 }
+    j
+}
+
+/// Postgres block comments nest.
+priv fn block_comment_end(sql: str, i: u64) -> u64 {
+    let depth: u64 = 1
+    let j = i + 2
+    while j < sql.len() {
+        let c = sql.byte(j)
+        let d = byte_or_zero(sql, j + 1)
+        if c == '/' && d == '*' {
+            depth += 1
+            j += 2
+        } else if c == '*' && d == '/' {
+            depth -= 1
+            j += 2
+            if depth == 0 { return j }
+        } else {
+            j += 1
+        }
+    }
+    sql.len()
+}
+
+/// `open` is the offset of the opening quote; a doubled quote stays inside.
+priv fn quoted_end(sql: str, open: u64, q: u8, backslash: bool) -> u64 {
+    let j = open + 1
+    while j < sql.len() {
+        let c = sql.byte(j)
+        if backslash && c == '\\' {
+            j += 2
+        } else if c == q {
+            if byte_or_zero(sql, j + 1) == q {
+                j += 2
+            } else {
+                return j + 1
+            }
+        } else {
+            j += 1
+        }
+    }
+    sql.len()
+}
+
+/// `$1` parameter, `$tag$ .. $tag$` string, or a lone `$`.
+priv fn dollar_token(sql: str, i: u64) -> Token {
+    let j = i + 1
+    if j < sql.len() && is_digit(sql.byte(j)) {
+        while j < sql.len() && is_digit(sql.byte(j)) { j += 1 }
+        return Token { start: i, end: j, kind: .Ident }
+    }
+    while j < sql.len() && is_tag_part(sql.byte(j)) { j += 1 }
+    if j >= sql.len() || sql.byte(j) != '$' {
+        return Token { start: i, end: i + 1, kind: .Punct }
+    }
+    let tag_len = j + 1 - i
+    let k = j + 1
+    while k + tag_len <= sql.len() {
+        if same_bytes(sql, i, k, tag_len) {
+            return Token { start: i, end: k + tag_len, kind: .Str }
+        }
+        k += 1
+    }
+    Token { start: i, end: sql.len(), kind: .Str }
+}
+
+priv fn same_bytes(sql: str, a: u64, b: u64, n: u64) -> bool {
+    for k in 0..n {
+        if sql.byte(a + k) != sql.byte(b + k) { return false }
+    }
+    true
+}
+
+priv fn number_end(sql: str, i: u64) -> u64 {
+    let j = i
+    let d = byte_or_zero(sql, i + 1)
+    if sql.byte(i) == '0' && (d == 'x' || d == 'X' || d == 'o' || d == 'O' || d == 'b' || d == 'B') {
+        j = i + 2
+        while j < sql.len() && is_tag_part(sql.byte(j)) { j += 1 }
+        return j
+    }
+    j = digits_end(sql, j)
+    // `1..10` is two numbers around `..`.
+    if byte_or_zero(sql, j) == '.' && byte_or_zero(sql, j + 1) != '.' {
+        j = digits_end(sql, j + 1)
+    }
+    let e = byte_or_zero(sql, j)
+    if e == 'e' || e == 'E' {
+        let k = j + 1
+        let sign = byte_or_zero(sql, k)
+        if sign == '+' || sign == '-' { k += 1 }
+        if is_digit(byte_or_zero(sql, k)) { j = digits_end(sql, k) }
+    }
+    j
+}
+
+priv fn digits_end(sql: str, i: u64) -> u64 {
+    let j = i
+    while j < sql.len() && (is_digit(sql.byte(j)) || sql.byte(j) == '_') { j += 1 }
+    j
+}
+
+priv fn is_operator(c: u8) -> bool {
+    c == '+' || c == '-' || c == '*' || c == '/' || c == '<' || c == '>' || c == '=' || c == '~' || c == '!' || c == '@' || c == '#' || c == '%' || c == '^' || c == '&' || c == '|' || c == '?'
+}
+
+priv fn punct_end(sql: str, i: u64) -> u64 {
+    let c = sql.byte(i)
+    let d = byte_or_zero(sql, i + 1)
+    if (c == ':' && (d == ':' || d == '=')) || (c == '.' && d == '.') { return i + 2 }
+    if !is_operator(c) { return i + 1 }
+    let j = i + 1
+    while j < sql.len() && is_operator(sql.byte(j)) {
+        let a = sql.byte(j)
+        let b = byte_or_zero(sql, j + 1)
+        if (a == '-' && b == '-') || (a == '/' && b == '*') { break }
+        j += 1
+    }
+    j
+}
+
+/// ASCII-lowercased copy of `sql[start..end]`.
+fn lower_word(sql: str, start: u64, end: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(end - start)
+    for i in start..end {
+        let c = sql.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            out.push_byte(c + 32)
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn is_keyword(sql: str, start: u64, end: u64) -> bool {
+    if end - start > 17 { return false }
+    let w = lower_word(sql, start, end)
+    match w {
+        "add" | "all" | "alter" | "analyse" | "analyze" | "and" | "any" | "array" | "as" | "asc" => true,
+        "atomic" | "authorization" | "begin" | "between" | "bigint" | "bigserial" | "boolean" | "both" | "by" => true,
+        "cascade" | "case" | "cast" | "char" | "character" | "check" | "cluster" | "coalesce" | "collate" => true,
+        "column" | "comment" | "commit" | "concurrently" | "conflict" | "constraint" | "copy" | "create" => true,
+        "cross" | "cube" | "current" | "current_date" | "current_time" | "current_timestamp" | "current_user" => true,
+        "cursor" | "database" | "date" | "deallocate" | "declare" | "default" | "deferrable" | "deferred" => true,
+        "delete" | "desc" | "distinct" | "do" | "domain" | "double" | "drop" | "each" | "else" | "end" => true,
+        "except" | "exclude" | "execute" | "exists" | "explain" | "extension" | "false" | "fetch" | "filter" => true,
+        "first" | "float" | "following" | "for" | "foreign" | "from" | "full" | "function" | "generated" => true,
+        "grant" | "group" | "grouping" | "having" | "identity" | "if" | "ilike" | "immutable" | "in" => true,
+        "index" | "inherits" | "inner" | "insert" | "instead" | "int" | "integer" | "intersect" | "interval" => true,
+        "into" | "is" | "isnull" | "join" | "json" | "jsonb" | "key" | "language" | "last" | "lateral" => true,
+        "leading" | "left" | "like" | "limit" | "listen" | "localtime" | "lock" | "matched" | "materialized" => true,
+        "merge" | "natural" | "new" | "next" | "no" | "not" | "nothing" | "notify" | "notnull" | "null" => true,
+        "nulls" | "numeric" | "of" | "offset" | "old" | "on" | "only" | "or" | "order" | "outer" | "over" => true,
+        "owned" | "owner" | "partition" | "policy" | "preceding" | "precision" | "prepare" | "primary" => true,
+        "privileges" | "procedure" | "range" | "real" | "recursive" | "references" | "refresh" | "reindex" => true,
+        "release" | "rename" | "replace" | "reset" | "restrict" | "return" | "returning" | "returns" => true,
+        "revoke" | "right" | "role" | "rollback" | "rollup" | "row" | "rows" | "rule" | "savepoint" => true,
+        "schema" | "select" | "sequence" | "serial" | "session_user" | "set" | "setof" | "show" => true,
+        "similar" | "smallint" | "some" | "stable" | "start" | "strict" | "symmetric" | "table" => true,
+        "tablespace" | "temp" | "temporary" | "text" | "then" | "time" | "timestamp" | "timestamptz" | "to" => true,
+        "trailing" | "transaction" | "trigger" | "true" | "truncate" | "type" | "unbounded" | "union" => true,
+        "unique" | "unlisten" | "unlogged" | "until" | "update" | "user" | "using" | "uuid" | "vacuum" => true,
+        "values" | "varchar" | "variadic" | "view" | "volatile" | "when" | "where" | "window" | "with" => true,
+        "within" | "without" | "work" | "zone" => true,
+        _ => false,
+    }
+}

@@ -1,0 +1,245 @@
+/// Creating, altering and dropping schemas, tables, columns and indexes, with
+/// the SQL shown before it runs (DDL-01).
+namespace app
+
+@derive(Copy, Eq)
+pub enum DdlOp {
+    CreateSchema, RenameSchema, DropSchema, CreateTable, RenameTable, DropTable
+    AddColumn, RenameColumn, ColumnType, ColumnDefault, ColumnNull, DropColumn
+    CreateIndex, RenameIndex, DropIndex
+}
+
+pub struct Ddl {
+    pub op: app.DdlOp
+    pub schema: str = ""
+    pub table: str = ""
+    /// The schema, table, column or index being made or changed.
+    pub name: str = ""
+    /// The new name, the type, the default, the column list: whatever `op` takes.
+    pub value: str = ""
+    /// `cascade` for drops, `unique` for an index, `not null` for a column.
+    pub flag: bool = false
+    /// Run was pressed once on something that needs saying twice.
+    pub confirmed: bool = false
+    pub running: bool = false
+    /// The statement sent from this dialog.
+    pub job: u64 = 0
+    pub message: str = ""
+}
+
+pub fn ddl_title(op: app.DdlOp) -> str {
+    match op {
+        .CreateSchema => "Create schema"
+        .RenameSchema => "Rename schema"
+        .DropSchema => "Drop schema"
+        .CreateTable => "Create table"
+        .RenameTable => "Rename table"
+        .DropTable => "Drop table"
+        .AddColumn => "Add column"
+        .RenameColumn => "Rename column"
+        .ColumnType => "Change column type"
+        .ColumnDefault => "Set or drop column default"
+        .ColumnNull => "Set or drop NOT NULL"
+        .DropColumn => "Drop column"
+        .CreateIndex => "Create index"
+        .RenameIndex => "Rename index"
+        .DropIndex => "Drop index"
+    }
+}
+
+pub const DDL_OPS: [app.DdlOp; 15] = [.CreateSchema, .RenameSchema, .DropSchema, .CreateTable, .RenameTable, .DropTable, .AddColumn, .RenameColumn, .ColumnType, .ColumnDefault, .ColumnNull, .DropColumn, .CreateIndex, .RenameIndex, .DropIndex]
+
+pub fn Ddl.drops(d: app.Ddl) -> bool {
+    d.op is .DropSchema || d.op is .DropTable || d.op is .DropColumn || d.op is .DropIndex
+}
+
+/// The fields the operation asks for, with their labels; empty hides one.
+pub fn Ddl.labels(d: app.Ddl) -> (str, str, str, str, str) {
+    match d.op {
+        .CreateSchema => ("", "", "Schema name", "", "")
+        .RenameSchema => ("", "", "Schema", "New name", "")
+        .DropSchema => ("", "", "Schema", "", "Drop everything in it too (CASCADE)")
+        .CreateTable => ("Schema", "", "Table name", "Columns, as between the brackets of CREATE TABLE", "")
+        .RenameTable => ("Schema", "", "Table", "New name", "")
+        .DropTable => ("Schema", "", "Table", "", "Drop what depends on it too (CASCADE)")
+        .AddColumn => ("Schema", "Table", "Column name", "Type and constraints", "")
+        .RenameColumn => ("Schema", "Table", "Column", "New name", "")
+        .ColumnType => ("Schema", "Table", "Column", "New type (add USING ... if needed)", "")
+        .ColumnDefault => ("Schema", "Table", "Column", "Default expression; empty drops the default", "")
+        .ColumnNull => ("Schema", "Table", "Column", "", "NOT NULL")
+        .DropColumn => ("Schema", "Table", "Column", "", "Drop what depends on it too (CASCADE)")
+        .CreateIndex => ("Schema", "Table", "Index name (empty: the server picks one)", "Columns or expressions, comma separated", "Unique")
+        .RenameIndex => ("Schema", "", "Index", "New name", "")
+        .DropIndex => ("Schema", "", "Index", "", "Drop what depends on it too (CASCADE)")
+    }
+}
+
+priv fn q(name: str) -> str { sqltext.quote_ident(name) ?? "" }
+
+/// The one statement this is, or why there is none yet. Types, defaults and
+/// column lists are SQL the user writes; names are quoted.
+pub fn Ddl.sql(d: app.Ddl) -> (str, str) {
+    let labels = d.labels()
+    let value = d.value.trim().clone()
+    if (!labels.0.is_empty() && d.schema.is_empty()) || (!labels.1.is_empty() && d.table.is_empty()) { return ("", "Fill in the schema and table") }
+    if d.name.is_empty() && !(d.op is .CreateIndex) { return ("", "Fill in the name") }
+    if value.is_empty() && !labels.3.is_empty() && !(d.op is .ColumnDefault) { return ("", "Fill in: ${labels.3}") }
+    if d.schema.contains("\0") || d.table.contains("\0") || d.name.contains("\0") || value.contains("\0") { return ("", "A NUL byte cannot be stored") }
+    let schema = q(d.schema)
+    let table = "$schema.${q(d.table)}"
+    let named = "$schema.${q(d.name)}"
+    let column = q(d.name)
+    let cascade = if d.flag { " CASCADE" } else { "" }
+    let sql = match d.op {
+        .CreateSchema => "CREATE SCHEMA ${q(d.name)}"
+        .RenameSchema => "ALTER SCHEMA ${q(d.name)} RENAME TO ${q(value)}"
+        .DropSchema => "DROP SCHEMA ${q(d.name)}$cascade"
+        .CreateTable => "CREATE TABLE $named (\n  $value\n)"
+        .RenameTable => "ALTER TABLE $named RENAME TO ${q(value)}"
+        .DropTable => "DROP TABLE $named$cascade"
+        .AddColumn => "ALTER TABLE $table ADD COLUMN $column $value"
+        .RenameColumn => "ALTER TABLE $table RENAME COLUMN $column TO ${q(value)}"
+        .ColumnType => "ALTER TABLE $table ALTER COLUMN $column TYPE $value"
+        .ColumnDefault => if value.is_empty() { "ALTER TABLE $table ALTER COLUMN $column DROP DEFAULT" } else { "ALTER TABLE $table ALTER COLUMN $column SET DEFAULT $value" }
+        .ColumnNull => "ALTER TABLE $table ALTER COLUMN $column ${if d.flag { "SET" } else { "DROP" }} NOT NULL"
+        .DropColumn => "ALTER TABLE $table DROP COLUMN $column$cascade"
+        .CreateIndex => {
+            let unique = if d.flag { "UNIQUE " } else { "" }
+            let as_ = if d.name.is_empty() { "" } else { "$column " }
+            "CREATE ${unique}INDEX ${as_}ON $table ($value)"
+        }
+        .RenameIndex => "ALTER INDEX $named RENAME TO ${q(value)}"
+        .DropIndex => "DROP INDEX $named$cascade"
+    }
+    (move sql, "")
+}
+
+/// Whether the statement would change a table this tab shows.
+pub fn Ddl.touches(d: app.Ddl, rel: model.Relation) -> bool {
+    match d.op {
+        .RenameSchema | .DropSchema => rel.schema == d.name
+        .RenameTable | .DropTable => rel.schema == d.schema && rel.name == d.name
+        .AddColumn | .RenameColumn | .ColumnType | .ColumnDefault | .ColumnNull | .DropColumn | .CreateIndex => rel.schema == d.schema && rel.name == d.table
+        _ => false
+    }
+}
+
+/// The dialog, filled in from what the window is looking at.
+pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
+    let d = app.Ddl { op }
+    let w = s.windows[i]
+    if w.active < w.tabs.len() && w.tabs[w.active].kind is .Table {
+        let t = w.tabs[w.active]
+        d.schema = t.table.rel.schema.clone()
+        d.table = t.table.rel.name.clone()
+        let col = t.grid.cursor.col
+        if col < t.table.data.columns.len() && (op is .RenameColumn || op is .ColumnType || op is .ColumnDefault || op is .ColumnNull || op is .DropColumn) {
+            d.name = t.table.data.columns[col].clone()
+        }
+    } else if w.sidebar.cursor is .Some(c) {
+        let rows = app.listed_schemas(s, i)
+        if c < rows.len() { d.schema = w.sidebar.schemas[rows[c].at].name.clone() }
+    }
+    if op is .RenameSchema || op is .DropSchema { d.name = d.schema.clone() }
+    if op is .RenameTable || op is .DropTable { d.name = d.table.clone() }
+    s.windows[i].dialog = .Ddl { ddl: move d }
+}
+
+pub fn run_ddl(mut x: app.Ctx, mut w: app.Win) {
+    let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
+    let d = move ddl
+    let made = d.sql()
+    let refusal = if !made.1.is_empty() {
+        made.1.clone()
+    } else if !(w.conn is .Connected) {
+        "Not connected"
+    } else if w.profile.read_only {
+        "This connection is read-only"
+    } else if w.apply.is_some() {
+        "Wait for the changes being applied"
+    } else if w.tabs.any({ t => t.kind is .Table && !t.table.staged.is_empty() && d.touches(t.table.rel) }) {
+        "Apply or discard the staged changes of the table first"
+    } else {
+        ""
+    }
+    if d.running {}
+    else if !refusal.is_empty() {
+        d.message = move refusal
+    } else if (d.drops() || w.profile.production()) && !d.confirmed {
+        d.confirmed = true
+        let where_ = if w.profile.production() { " on the PRODUCTION database ${w.profile.dbname}" } else { "" }
+        d.message = if d.drops() { "This removes it and what it holds$where_. Press Run again to do it." } else { "This changes the schema$where_. Press Run again to do it." }
+    } else {
+        app.begin_if_manual(mut x, mut w, made.0)
+        // Parameters or not, this protocol takes one statement and no more.
+        let statement = dbcore.Statement { sql: made.0.clone(), params: .Some([]) }
+        let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone() }
+        d.job = app.send(mut x, w.id, w.session_key(), .User, move statement, move purpose)
+        d.running = true
+        d.message = "Running…"
+    }
+    w.dialog = .Ddl { ddl: move d }
+}
+
+/// The answer to statement `job`, which was `done`: close what no longer exists
+/// and read the catalog again. A tab holding staged changes is never closed or
+/// read again.
+pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message: str) {
+    let mine = w.dialog is .Ddl { ddl } && ddl.running && ddl.job == job
+    let what = "${app.ddl_title(done.op)} ${if done.name.is_empty() { done.table } else { done.name }}"
+    if !message.is_empty() {
+        if !mine {
+            w.status = "$what failed: $message"
+            return
+        }
+        let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
+        let d = move ddl
+        d.running = false
+        d.confirmed = false
+        d.message = message.clone()
+        w.dialog = .Ddl { ddl: move d }
+        return
+    }
+    if mine { w.dialog = .Closed }
+    w.status = if w.tx is .Idle { "Done: $what" } else { "Done: $what. Commit to keep it, then refresh (cmd-R)" }
+    let gone = done.op is .RenameSchema || done.op is .DropSchema || done.op is .RenameTable || done.op is .DropTable
+    let t: u64 = 0
+    while t < w.tabs.len() {
+        if w.tabs[t].kind is .Table && done.touches(w.tabs[t].table.rel) {
+            if !w.tabs[t].table.staged.is_empty() || w.tabs[t].table.applying {
+                w.tabs[t].table.notice = "$what changed this table. Its staged changes are kept: discard them, then close the tab and open the table again"
+            } else if gone {
+                app.close_tab(mut w, t)
+                continue
+            } else {
+                app.reload_table(mut x, mut w, t)
+            }
+        }
+        t += 1
+    }
+    app.refresh_catalog(mut x, mut w)
+}
+
+pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
+    let labels = d.labels()
+    let spec = ui.FieldSpec { h: .Fixed(28.0) }
+    app.text_line(mut v, "title", app.ddl_title(d.op), l.dim)
+    if !labels.0.is_empty() { v.field("schema", labels.0, d.schema, spec, { move x => app.Act.DdlSchema { text: x } }) }
+    if !labels.1.is_empty() { v.field("table", labels.1, d.table, spec, { move x => app.Act.DdlTable { text: x } }) }
+    v.field("name", labels.2, d.name, spec, { move x => app.Act.DdlName { text: x } })
+    if !labels.3.is_empty() { v.field("value", labels.3, d.value, spec, { move x => app.Act.DdlValue { text: x } }) }
+    if !labels.4.is_empty() {
+        let mark = if d.flag { "[x]" } else { "[ ]" }
+        app.button(mut v, "flag", "$mark ${labels.4}", l.item, .DdlFlag)
+    }
+    v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
+    let made = d.sql()
+    let preview = if made.1.is_empty() { made.0.clone() } else { "" }
+    let lines = std.text.split(preview, "\n")
+    for n in 0..lines.len() { app.text_line(mut v, "sql$n", lines[n].clone(), l.item) }
+    if !d.message.is_empty() { app.text_line(mut v, "message", d.message, l.bad) }
+    app.bar(mut v, "actions", l.bar) { mut v =>
+        app.button(mut v, "run", "Run", if d.drops() { l.warn } else { l.primary }, .DdlRun)
+        app.button(mut v, "close", "Close", l.item, .CloseDialog)
+    }
+}

@@ -1,0 +1,223 @@
+/// Staged changes and the statements that apply them (EDIT-02..05).
+namespace model
+
+pub struct CellEdit {
+    pub column: str
+    pub value: Option<str>
+}
+
+/// An existing row, identified by its key values and the xmin it was read at.
+pub struct RowRef {
+    pub key: Vec<str>
+    pub xmin: str
+}
+
+pub struct RowEdit {
+    pub row: model.RowRef
+    pub cells: Vec<model.CellEdit> = []
+    pub delete: bool = false
+}
+
+pub struct Staged {
+    pub rows: Vec<model.RowEdit> = []
+    /// New rows; a column that is absent takes its database default.
+    pub inserts: Vec<Vec<model.CellEdit>> = []
+    /// Where each new row came from, such as a line of an imported file; may be
+    /// shorter than `inserts`, and empty for rows made by hand.
+    pub origins: Vec<str> = []
+}
+
+priv fn same(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn copy_cell(c: model.CellEdit) -> model.CellEdit {
+    model.CellEdit { column: c.column.clone(), value: c.value.clone() }
+}
+
+pub fn Staged.is_empty(s: model.Staged) -> bool { s.rows.is_empty() && s.inserts.is_empty() }
+
+pub fn Staged.count(s: model.Staged) -> u64 { s.rows.len() + s.inserts.len() }
+
+pub fn Staged.find(s: model.Staged, key: Vec<str>) -> Option<u64> {
+    for i in 0..s.rows.len() { if same(s.rows[i].row.key, key) { return .Some(i) } }
+    .None
+}
+
+priv fn Staged.row_index(mut s: model.Staged, row: model.RowRef) -> u64 {
+    if s.find(row.key) is .Some(i) { return i }
+    s.rows.push(model.RowEdit { row: model.RowRef { key: row.key.clone(), xmin: row.xmin.clone() } })
+    s.rows.len() - 1
+}
+
+/// Records a new value. Setting a cell back to `original` drops the change.
+pub fn Staged.set(mut s: model.Staged, row: model.RowRef, column: str, value: Option<str>, original: Option<str>) {
+    let i = s.row_index(row)
+    let kept: Vec<model.CellEdit> = [copy_cell(c) for c in s.rows[i].cells if c.column != column]
+    if value != original { kept.push(model.CellEdit { column: column.clone(), value: value.clone() }) }
+    s.rows[i].cells = kept
+    if s.rows[i].cells.is_empty() && !s.rows[i].delete {
+        let _ = try s.rows.remove(i)
+    }
+}
+
+pub fn Staged.toggle_delete(mut s: model.Staged, row: model.RowRef) {
+    let i = s.row_index(row)
+    s.rows[i].delete = !s.rows[i].delete
+    if s.rows[i].cells.is_empty() && !s.rows[i].delete {
+        let _ = try s.rows.remove(i)
+    }
+}
+
+/// The staged value of a cell, when there is one.
+pub fn Staged.value_of(s: model.Staged, key: Vec<str>, column: str) -> Option<Option<str>> {
+    if s.find(key) is .Some(i) {
+        for c in s.rows[i].cells { if c.column == column { return .Some(c.value.clone()) } }
+    }
+    .None
+}
+
+pub fn Staged.clear(mut s: model.Staged) {
+    s.rows.clear()
+    s.inserts.clear()
+    s.origins.clear()
+}
+
+pub fn Staged.push_insert(mut s: model.Staged, move cells: Vec<model.CellEdit>, origin: str) {
+    while s.origins.len() < s.inserts.len() { s.origins.push("") }
+    s.inserts.push(move cells)
+    s.origins.push(origin.clone())
+}
+
+pub fn Staged.remove_insert(mut s: model.Staged, i: u64) {
+    if i >= s.inserts.len() { return }
+    let _ = try s.inserts.remove(i)
+    if i < s.origins.len() { let _ = try s.origins.remove(i) }
+}
+
+pub fn Staged.origin(s: model.Staged, i: u64) -> str {
+    if i < s.origins.len() { s.origins[i].clone() } else { "" }
+}
+
+priv fn key_clause(meta: model.TableMeta, row: model.RowRef, mut params: Vec<Option<str>>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..meta.key.len() {
+        if i >= row.key.len() { break }
+        let n = params.len() + 1
+        let col = sqltext.quote_ident(meta.key[i]) ?? "\"\""
+        parts.push("$col = $$$n")
+        params.push(.Some(row.key[i].clone()))
+    }
+    let n = params.len() + 1
+    parts.push("xmin = $$$n::text::xid")
+    params.push(.Some(row.xmin.clone()))
+    std.text.join(parts, " and ")
+}
+
+/// One statement per staged row, in the order deletes, updates, inserts. Each must
+/// affect exactly one row, otherwise someone else changed it and the whole apply
+/// rolls back.
+pub fn apply_sql(rel: model.Relation, meta: model.TableMeta, staged: model.Staged) -> Vec<model.Sql> {
+    let out: Vec<model.Sql> = []
+    let name = model.relation_name(rel)
+    for r in staged.rows {
+        if !r.delete { continue }
+        let params: Vec<Option<str>> = []
+        let where_ = key_clause(meta, r.row, mut params)
+        out.push(model.Sql { text: "delete from $name where $where_ returning 1", params })
+    }
+    for r in staged.rows {
+        if r.delete { continue }
+        let params: Vec<Option<str>> = []
+        let sets: Vec<str> = []
+        for c in r.cells {
+            params.push(c.value.clone())
+            let n = params.len()
+            let col = sqltext.quote_ident(c.column) ?? "\"\""
+            sets.push("$col = $$$n")
+        }
+        let assigns = std.text.join(sets, ", ")
+        let where_ = key_clause(meta, r.row, mut params)
+        out.push(model.Sql { text: "update $name set $assigns where $where_ returning 1", params })
+    }
+    for cells in staged.inserts {
+        if cells.is_empty() {
+            out.push(model.Sql { text: "insert into $name default values returning 1" })
+            continue
+        }
+        let params: Vec<Option<str>> = []
+        let cols: Vec<str> = []
+        let places: Vec<str> = []
+        for c in cells {
+            params.push(c.value.clone())
+            let n = params.len()
+            cols.push(sqltext.quote_ident(c.column) ?? "\"\"")
+            places.push("$$$n")
+        }
+        let col_list = std.text.join(cols, ", ")
+        let value_list = std.text.join(places, ", ")
+        out.push(model.Sql { text: "insert into $name ($col_list) values ($value_list) returning 1", params })
+    }
+    out
+}
+
+/// The same statements with values written in, for the preview (EDIT-03). Never executed.
+pub fn preview_sql(statements: Vec<model.Sql>) -> str {
+    let lines: Vec<str> = []
+    for s in statements {
+        // One pass over the statement, so a `$1` inside a value or a quoted name stays.
+        let text = ""
+        let done: u64 = 0
+        for t in sqltext.tokenize(s.text) {
+            if s.text.byte(t.start) != '$' || t.end == t.start + 1 || t.kind is .Str { continue }
+            let number: Option<u64> = try std.num.parse_u64(s.text[t.start + 1..t.end].clone())
+            let .Some(n) = number else { continue }
+            if n == 0 || n > s.params.len() { continue }
+            let gap = s.text[done..t.start].clone()
+            text.push(gap)
+            let value = match s.params[n - 1] {
+                .Some(v) => sqltext.quote_literal(v) ?? "'?'"
+                .None => "NULL"
+            }
+            text.push(value)
+            done = t.end
+        }
+        let rest = s.text[done..s.text.len()].clone()
+        text.push(rest)
+        lines.push("$text;")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// How to point at the row a step of `apply_sql` touches, in the same order.
+pub struct StepRow {
+    pub label: str
+    /// Empty for a new row.
+    pub key: Vec<str> = []
+}
+
+priv fn row_label(meta: model.TableMeta, row: model.RowRef) -> str {
+    let parts: Vec<str> = []
+    for i in 0..meta.key.len() {
+        if i >= row.key.len() { break }
+        parts.push("${meta.key[i]}=${row.key[i]}")
+    }
+    std.text.join(parts, ", ")
+}
+
+pub fn step_rows(meta: model.TableMeta, staged: model.Staged) -> Vec<model.StepRow> {
+    let out: Vec<model.StepRow> = []
+    for r in staged.rows {
+        if r.delete { out.push(model.StepRow { label: row_label(meta, r.row), key: r.row.key.clone() }) }
+    }
+    for r in staged.rows {
+        if !r.delete { out.push(model.StepRow { label: row_label(meta, r.row), key: r.row.key.clone() }) }
+    }
+    for i in 0..staged.inserts.len() {
+        let origin = staged.origin(i)
+        out.push(model.StepRow { label: if origin.is_empty() { "new row ${i + 1}" } else { move origin } })
+    }
+    out
+}

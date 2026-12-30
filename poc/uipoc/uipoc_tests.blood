@@ -1,0 +1,46 @@
+namespace uipoc
+
+fn cell_id(r: u64, c: u64) -> ui.Id { ui.key("root").child("grid").index(r).index(c) }
+
+test "virtual grid: draw, click a cell, type, commit, scroll" {
+    let s = State {}
+    let w = ui.Scene.open<Out>(4096, 1200.0, 800.0)
+    let sh = ui.FakeShell {}
+    let t0 = std.perf.now_ns()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let first_ms = (std.perf.now_ns() - t0) / 1000
+    let _ = dbg(first_ms)
+    let _ = dbg(w.a11y_count())
+    let target = cell_id(2, 3)
+    let .Some(r) = w.rect_of(target) else { assert false; return }
+    let _ = dbg(r.x)
+    let _ = dbg(r.y)
+    w.input_with(mut s, .Down { x: r.x + 5.0, y: r.y + 5.0 }, draw, on)
+    w.input_with(mut s, .Up { x: r.x + 5.0, y: r.y + 5.0 }, draw, on)
+    assert s.editing
+    assert s.edit_row == 2 && s.edit_col == 3
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(fr) = w.rect_of(target.child("edit")) else { assert false; return }
+    w.input_with(mut s, .Down { x: fr.x + fr.w - 4.0, y: fr.y + fr.h / 2.0 }, draw, on)
+    w.input_with(mut s, .Up { x: fr.x + fr.w - 4.0, y: fr.y + fr.h / 2.0 }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Commit { text: "Z" }, draw, on)
+    let _ = dbg(s.draft.clone())
+    w.input_with(mut s, .Key { key: .Enter }, draw, on)
+    assert s.staged == 1
+    w.input_with(mut s, .Wheel { x: 300.0, y: 300.0, dy: 40.0, dx: 0.0, precise: true }, draw, on)
+    w.input_with(mut s, .Wheel { x: 300.0, y: 300.0, dy: 0.0, dx: 40.0, precise: true }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = dbg(s.top)
+    let _ = dbg(s.left)
+    assert s.top > 0 && s.left > 0
+    let t1 = std.perf.now_ns()
+    for _ in 0..100 {
+        w.input_with(mut s, .Wheel { x: 300.0, y: 300.0, dy: 40.0, dx: 0.0, precise: true }, draw, on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    let us_per_scroll_frame = (std.perf.now_ns() - t1) / 100000
+    let _ = dbg(us_per_scroll_frame)
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {})
+    let _ = dbg(findings.len())
+}

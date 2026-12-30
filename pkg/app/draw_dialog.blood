@@ -1,0 +1,234 @@
+/// Everything that takes over the tab body until it is answered.
+namespace app
+
+priv const LIST_ROWS: u64 = 22
+
+pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let w = s.windows[i]
+    v.col("dialog", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
+        match w.dialog {
+            .Closed => {}
+            .Review { preview, .. } => {
+                app.text_line(mut v, "title", "These statements run in one transaction:", l.dim)
+                lines(mut v, preview, l)
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "apply", "Apply (cmd-S)", l.primary, .ApplyChanges)
+                    app.button(mut v, "close", "Back", l.item, .CloseDialog)
+                }
+            }
+            .Confirm { sql, reason, .. } => {
+                app.text_line(mut v, "title", reason, l.warn)
+                lines(mut v, sql, l)
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "confirm", "Run anyway", l.warn, .ConfirmRun)
+                    app.button(mut v, "close", "Cancel", l.item, .CloseDialog)
+                }
+            }
+            .CopyAs { tab, .. } => {
+                app.text_line(mut v, "title", "Copy selection as (press the number)", l.dim)
+                app.wide(mut v, "tsv", "1  Tab separated", l.item, .CopyAs { format: .Tsv })
+                app.wide(mut v, "csv", "2  CSV", l.item, .CopyAs { format: .Csv })
+                app.wide(mut v, "json", "3  JSON", l.item, .CopyAs { format: .Json })
+                app.wide(mut v, "insert", "4  INSERT statements", l.item, .CopyAs { format: .Insert })
+                app.wide(mut v, "update", "5  UPDATE statements", l.item, .CopyAs { format: .Update })
+                app.wide(mut v, "inlist", "6  IN (...) list", l.item, .CopyAs { format: .InList })
+                app.wide(mut v, "where", "7  WHERE clause", l.item, .CopyAs { format: .Where })
+                app.wide(mut v, "markdown", "8  Markdown table", l.item, .CopyAs { format: .Markdown })
+                if w.find_tab(tab) is .Some(t) && w.tabs[t].kind is .Table {
+                    app.text_line(mut v, "filters", "Filter the table", l.dim)
+                    app.wide(mut v, "keep", "Show only this value (cmd-K)", l.item, .FilterFromMenu { exclude: false })
+                    app.wide(mut v, "drop", "Exclude this value (cmd-shift-K)", l.item, .FilterFromMenu { exclude: true })
+                }
+                app.button(mut v, "close", "Cancel", l.dim, .CloseDialog)
+            }
+            .Value { title, text } => {
+                app.text_line(mut v, "title", title, l.dim)
+                lines(mut v, text, l)
+                app.button(mut v, "close", "Close", l.item, .CloseDialog)
+            }
+            .Import { path, error, .. } => app.import_dialog(w, path, error, l, mut v)
+            .Export { tab, path, replace } => {
+                let title = "Export every matching row to a file"
+                if w.find_tab(tab) is .Some(t) && w.tabs[t].kind is .Query {
+                    let q = w.tabs[t].query
+                    if q.shown < q.results.len() {
+                        let n = q.results[q.shown].rows.len()
+                        title = if !q.results[q.shown].truncated {
+                            "Export the $n rows of this result"
+                        } else if app.rerunnable(q).is_some() {
+                            "Export every row: the query runs again, read-only, and is written as it arrives"
+                        } else {
+                            "Export only the first $n rows: this result was cut off"
+                        }
+                    }
+                }
+                app.text_line(mut v, "title", title, l.dim)
+                if replace { app.text_line(mut v, "exists", "The file exists. Export again to replace it.", l.warn) }
+                v.field("path", "File path", path, ui.FieldSpec {}, { move x => app.Act.DialogPath { text: x } })
+                v.on_key(.Enter, ui.Mods {}, app.Act.Export { format: if path.ends_with(".json") { .Json } else if path.ends_with(".sql") { .Sql } else { .Csv } })
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "csv", "Export CSV", l.primary, .Export { format: .Csv })
+                    app.button(mut v, "json", "Export JSON", l.item, .Export { format: .Json })
+                    app.button(mut v, "sql", "Export SQL", l.item, .Export { format: .Sql })
+                    app.button(mut v, "close", "Cancel", l.item, .CloseDialog)
+                }
+            }
+            .DiscardTab { .. } => {
+                app.text_line(mut v, "title", "There are changes that have not been applied.", l.warn)
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "discard", "Discard them and close", l.warn, .DiscardAndClose)
+                    app.button(mut v, "close", "Keep", l.item, .CloseDialog)
+                }
+            }
+            .Leave { quit } => {
+                let what = if quit { "Quit" } else { "Close this window" }
+                app.text_line(mut v, "title", "$what and lose this work?", l.warn)
+                // Quitting loses every window's work, so all of it is listed.
+                for k in 0..s.windows.len() {
+                    if !quit && k != i { continue }
+                    let other = if k == i { "" } else { "Window ${s.windows[k].id}: " }
+                    for t in 0..s.windows[k].tabs.len() {
+                        if s.windows[k].tabs[t].kind is .Query && s.windows[k].tabs[t].query.unsaved {
+                            app.text_line(mut v, "unsaved$k-$t", "$other${s.windows[k].tabs[t].title}: text that could not be saved", l.item)
+                        }
+                        if s.windows[k].tabs[t].kind is .Table && !s.windows[k].tabs[t].table.staged.is_empty() {
+                            app.text_line(mut v, "staged$k-$t", "$other${s.windows[k].tabs[t].title}: ${s.windows[k].tabs[t].table.staged.count()} staged changes", l.item)
+                        }
+                    }
+                    if s.windows[k].in_transaction() {
+                        let age = s.windows[k].tx_age()
+                        app.text_line(mut v, "tx$k", "${other}A transaction is open $age and will be rolled back", l.item)
+                    }
+                }
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "discard", "Discard them and close", l.warn, .DiscardAndClose)
+                    app.button(mut v, "close", "Keep", l.item, .CloseDialog)
+                }
+            }
+            .Columns { tab, find, cursor } => {
+                let .Some(t) = w.find_tab(tab) else { return }
+                app.text_line(mut v, "title", "Columns: Enter jumps to one, cmd-Backspace shows or hides it", l.dim)
+                v.field("find", "Find a column", find, ui.FieldSpec { h: .Fixed(28.0) }, { move x => app.Act.ColumnsText { text: x } })
+                v.on_key(.Up, ui.Mods {}, app.Act.ColumnsMove { delta: -1 })
+                v.on_key(.Down, ui.Mods {}, app.Act.ColumnsMove { delta: 1 })
+                v.on_key(.Enter, ui.Mods {}, app.Act.ColumnsAccept)
+                v.on_key(.Backspace, ui.Mods { cmd: true }, app.Act.ColumnsToggleCursor)
+                v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
+                let found = app.found_columns(w.tabs[t], find)
+                let names = w.tabs[t].data_columns()
+                let first = if cursor >= LIST_ROWS { cursor - LIST_ROWS + 1 } else { 0 }
+                for n in first..std.num.min(found.len(), first + LIST_ROWS) {
+                    let c = found[n]
+                    let mark = if w.tabs[t].column_hidden(c) { "[ ]" } else { "[x]" }
+                    app.wide(mut v, "col$c", "$mark ${names[c]}", if n == cursor { l.on } else { l.item }, .ColumnsToggle { col: c })
+                }
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "all", "Show all", l.item, .ShowAllColumns)
+                    app.button(mut v, "close", "Done", l.primary, .CloseDialog)
+                }
+            }
+            .History { tab, cursor } => {
+                let .Some(t) = w.find_tab(tab) else { return }
+                app.text_line(mut v, "title", "Earlier WHERE clauses for ${w.tabs[t].title}", l.dim)
+                let history = s.ctx.prefs.history(w.profile.account(), w.tabs[t].title)
+                let first = if cursor >= LIST_ROWS { cursor - LIST_ROWS + 1 } else { 0 }
+                for n in first..std.num.min(history.len(), first + LIST_ROWS) {
+                    app.wide(mut v, "h$n", history[n], if n == cursor { l.on } else { l.item }, .UseHistory { index: n })
+                }
+                if history.is_empty() { app.text_line(mut v, "none", "Nothing yet", l.dim) }
+                app.button(mut v, "close", "Cancel", l.item, .CloseDialog)
+            }
+            .FileName { from, text, error } => {
+                let title = if from.is_empty() { "Open a .sql file (path, or the name of a scratch file)" } else { "Rename $from" }
+                app.text_line(mut v, "title", title, l.dim)
+                v.field("name", "File name", text, ui.FieldSpec {}, { move x => app.Act.NameText { text: x } })
+                v.on_key(.Enter, ui.Mods {}, app.Act.NameAccept)
+                v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
+                app.text_line(mut v, "error", error, l.bad)
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "ok", if from.is_empty() { "Open" } else { "Rename" }, l.primary, .NameAccept)
+                    app.button(mut v, "close", "Cancel", l.item, .CloseDialog)
+                }
+            }
+            .FolderName { from, text, error } => {
+                let title = if from.is_empty() { "New scratch folder" } else { "Rename folder $from" }
+                app.text_line(mut v, "title", title, l.dim)
+                v.field("name", "Folder name", text, ui.FieldSpec {}, { move x => app.Act.FolderText { text: x } })
+                v.on_key(.Enter, ui.Mods {}, app.Act.FolderAccept)
+                v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
+                app.text_line(mut v, "error", error, l.bad)
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "ok", if from.is_empty() { "Create" } else { "Rename" }, l.primary, .FolderAccept)
+                    app.button(mut v, "close", "Cancel", l.item, .CloseDialog)
+                }
+            }
+            .DeleteFile { file } => {
+                app.text_line(mut v, "title", "Delete $file? This cannot be undone.", l.warn)
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "confirm", "Delete the file", l.warn, .ConfirmDelete)
+                    app.button(mut v, "close", "Keep", l.item, .CloseDialog)
+                }
+            }
+            .ForgetConnection { index } => {
+                if index >= s.profiles.len() { return }
+                app.text_line(mut v, "title", "Delete the saved connection ${s.profiles[index].name}?", l.warn)
+                app.bar(mut v, "actions", l.bar) { mut v =>
+                    app.button(mut v, "confirm", "Delete connection", l.warn, .ConfirmDelete)
+                    app.button(mut v, "close", "Keep", l.item, .CloseDialog)
+                }
+            }
+            .Dump { dump } => dump_dialog(w, dump, l, mut v)
+            .QueryLog => app.query_log_dialog(w, l, mut v)
+            .Ddl { ddl } => app.ddl_dialog(ddl, l, mut v)
+        }
+    }
+}
+
+priv fn dump_dialog(w: app.Win, d: app.Dump, l: app.Look, mut v: ui.View<app.Act>) {
+    let what = if !d.table.is_empty() { "table ${d.schema}.${d.table}" } else if !d.schema.is_empty() { "schema ${d.schema}" } else { "database ${w.profile.dbname}" }
+    let title = if d.restore { "Restore a dump into database ${w.profile.dbname}" } else { "Dump $what" }
+    app.text_line(mut v, "title", title, if d.restore { l.warn } else { l.dim })
+    v.field("path", if d.restore { "File to restore (.sql runs with psql)" } else { "Output file" }, d.path, ui.FieldSpec {}, { move x => app.Act.DumpPath { text: x } })
+    if !d.restore {
+        app.bar(mut v, "options", l.bar) { mut v =>
+            app.button(mut v, "format", if d.custom { "Custom format (pg_restore)" } else { "Plain SQL (psql)" }, l.item, .DumpCycleFormat)
+            app.button(mut v, "content", d.content_label(), l.item, .DumpCycleContent)
+        }
+    }
+    if d.searched && d.tool.is_empty() {
+        app.text_line(mut v, "missing", "${d.program()} was not found on PATH or in the usual macOS folders (brew install libpq)", l.bad)
+    } else if !d.version.is_empty() {
+        app.text_line(mut v, "version", d.version, l.dim)
+    }
+    let warning = app.version_warning(d, w.server_version)
+    if !warning.is_empty() { app.text_line(mut v, "warning", warning, l.bad) }
+    app.text_line(mut v, "label", "Command (the password is passed as PGPASSWORD, never shown):", l.dim)
+    let command = app.dump_command(d, w.tool_profile())
+    let k: u64 = 0
+    let start: u64 = 0
+    while start < command.len() {
+        let end = if start + 110 >= command.len() { command.len() } else { command.floor_char_boundary(start + 110) }
+        app.text_line(mut v, "cmd$k", command[start..end].clone(), l.item)
+        start = end
+        k += 1
+    }
+    app.bar(mut v, "actions", l.bar) { mut v =>
+        app.button(mut v, "run", if d.restore { "Restore" } else { "Run" }, if d.restore { l.warn } else { l.primary }, .DumpRun)
+        app.button(mut v, "close", "Close", l.item, .CloseDialog)
+    }
+    if !d.output.is_empty() { lines(mut v, d.output, l) }
+}
+
+/// The first lines of a long text.
+priv fn lines(mut v: ui.View<app.Act>, text: str, l: app.Look) {
+    let owned = text.clone()
+    let n: u64 = 0
+    for line in owned.lines() {
+        if n >= 20 {
+            app.text_line(mut v, "more", "…", l.dim)
+            break
+        }
+        app.text_line(mut v, "l$n", line.clone(), l.item)
+        n += 1
+    }
+}

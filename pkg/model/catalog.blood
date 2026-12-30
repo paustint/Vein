@@ -1,0 +1,262 @@
+/// Catalog queries and their results. Nothing here grows with the number of
+/// schemas except the single schema list (PERF-05).
+namespace model
+
+pub struct Schema {
+    pub oid: str
+    pub name: str
+    pub system: bool = false
+}
+
+pub struct Relation {
+    pub oid: str
+    pub schema: str
+    pub name: str
+    /// pg_class.relkind: r table, p partitioned, v view, m materialized view, f foreign.
+    pub kind: str
+}
+
+pub struct ColumnInfo {
+    pub name: str
+    pub type_name: str
+    pub not_null: bool = false
+    pub has_default: bool = false
+    pub generated: bool = false
+    pub attnum: str = ""
+    /// The default or generation expression.
+    pub default: str = ""
+}
+
+pub struct TableColumns {
+    pub schema: str
+    pub name: str
+    pub columns: Vec<str> = []
+}
+
+pub struct TableMeta {
+    pub columns: Vec<model.ColumnInfo> = []
+    /// Column names that identify a row: the primary key, else a non-null unique index. Empty when none.
+    pub key: Vec<str> = []
+}
+
+pub const SCHEMAS_SQL: str = "select oid::text, nspname from pg_catalog.pg_namespace where nspname !~ '^pg_(toast|temp)' order by nspname"
+
+pub const RELATIONS_SQL: str = "select oid::text, relname, relkind::text from pg_catalog.pg_class where relnamespace = $1::oid and relkind in ('r','p','v','m','f') and not relispartition order by relname"
+
+pub const SEARCH_SQL: str = "select c.oid::text, n.nspname, c.relname, c.relkind::text from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r','p','v','m','f') and not c.relispartition and c.relname ilike $1 and n.nspname ilike $2 and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_(toast|temp)' order by length(c.relname), c.relname, n.nspname limit 100"
+
+pub const COLUMNS_SQL: str = "select a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef or a.attidentity <> '', a.attgenerated <> '', a.attnum::text, pg_catalog.pg_get_expr(d.adbin, d.adrelid) from pg_catalog.pg_attribute a left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped order by a.attnum"
+
+/// One row per key column of every usable unique index, primary key first.
+pub const KEYS_SQL: str = "select i.indexrelid::text, a.attname, a.attnotnull from pg_catalog.pg_index i cross join lateral unnest(i.indkey::int2[]) with ordinality as k(attnum, ord) join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum where i.indrelid = $1::oid and i.indisunique and i.indisvalid and i.indpred is null and i.indexprs is null and k.ord <= i.indnkeyatts order by i.indisprimary desc, i.indexrelid, k.ord"
+
+/// A relation by schema and name: its oid and kind.
+pub const RESOLVE_SQL: str = "select c.oid::text, c.relkind::text from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relname = $2 and c.relkind in ('r','p','v','m','f')"
+
+pub fn parse_resolved(r: dbcore.ResultSet) -> (str, str) {
+    if r.rows.is_empty() { return ("", "") }
+    (cell(r.rows[0], 0), cell(r.rows[0], 1))
+}
+
+pub fn cell(row: Vec<Option<str>>, i: u64) -> str {
+    if i >= row.len() { return "" }
+    match row[i] { .Some(s) => s.clone(), .None => "" }
+}
+
+pub fn parse_schemas(r: dbcore.ResultSet) -> Vec<model.Schema> {
+    [model.Schema { oid: cell(row, 0), name: cell(row, 1), system: cell(row, 1) == "information_schema" || cell(row, 1).starts_with("pg_") } for row in r.rows]
+}
+
+pub fn parse_relations(r: dbcore.ResultSet, schema: str) -> Vec<model.Relation> {
+    [model.Relation { oid: cell(row, 0), schema: schema.clone(), name: cell(row, 1), kind: cell(row, 2) } for row in r.rows]
+}
+
+pub fn parse_search(r: dbcore.ResultSet) -> Vec<model.Relation> {
+    [model.Relation { oid: cell(row, 0), schema: cell(row, 1), name: cell(row, 2), kind: cell(row, 3) } for row in r.rows]
+}
+
+/// Escapes a search term for use inside an ILIKE pattern.
+pub fn like_contains(term: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('%')
+    for i in 0..term.len() {
+        let b = term.byte(i)
+        if b == '%' || b == '_' || b == '\\' { out.push_byte('\\') }
+        out.push_byte(b)
+    }
+    out.push_byte('%')
+    out.to_str() catch { std.Malformed { .. } => "%" }
+}
+
+/// `sch.tab` searches both parts; anything else searches table names in every schema.
+pub fn search_params(term: str) -> Vec<Option<str>> {
+    let t = term.trim().clone()
+    for i in 0..t.len() {
+        if t.byte(i) == '.' {
+            return [.Some(model.like_contains(t[i + 1..t.len()])), .Some(model.like_contains(t[0..i]))]
+        }
+    }
+    [.Some(model.like_contains(t)), .Some("%")]
+}
+
+/// Builds table metadata from the COLUMNS_SQL and KEYS_SQL results.
+pub fn parse_meta(columns: dbcore.ResultSet, keys: dbcore.ResultSet) -> model.TableMeta {
+    let cols = [model.ColumnInfo {
+        name: cell(row, 0)
+        type_name: cell(row, 1)
+        not_null: cell(row, 2) == "t"
+        has_default: cell(row, 3) == "t"
+        generated: cell(row, 4) == "t"
+        attnum: cell(row, 5)
+        default: cell(row, 6)
+    } for row in columns.rows]
+    // The first index whose columns are all NOT NULL wins.
+    let i: u64 = 0
+    while i < keys.rows.len() {
+        let index = cell(keys.rows[i], 0)
+        let names: Vec<str> = []
+        let usable = true
+        while i < keys.rows.len() && cell(keys.rows[i], 0) == index {
+            names.push(cell(keys.rows[i], 1))
+            if cell(keys.rows[i], 2) != "t" { usable = false }
+            i += 1
+        }
+        if usable { return model.TableMeta { columns: cols, key: names } }
+    }
+    model.TableMeta { columns: cols }
+}
+
+/// One foreign key of a table (DATA-09). Column lists are in key order.
+pub struct ForeignKey {
+    pub name: str
+    pub columns: Vec<str> = []
+    pub schema: str
+    pub table: str
+    pub table_oid: str
+    pub targets: Vec<str> = []
+}
+
+/// One row per column of each foreign key.
+pub const FOREIGN_KEYS_SQL: str = "select c.conname, a.attname, n.nspname, t.relname, t.oid::text, b.attname from pg_catalog.pg_constraint c cross join lateral unnest(c.conkey, c.confkey) with ordinality as k(here, there, ord) join pg_catalog.pg_class t on t.oid = c.confrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.here join pg_catalog.pg_attribute b on b.attrelid = c.confrelid and b.attnum = k.there where c.conrelid = $1::oid and c.contype = 'f' order by c.conname, k.ord"
+
+pub fn parse_foreign_keys(r: dbcore.ResultSet) -> Vec<model.ForeignKey> {
+    let out: Vec<model.ForeignKey> = []
+    for row in r.rows {
+        let name = cell(row, 0)
+        if out.is_empty() || out[out.len() - 1].name != name {
+            out.push(model.ForeignKey { name, schema: cell(row, 2), table: cell(row, 3), table_oid: cell(row, 4) })
+        }
+        let n = out.len() - 1
+        out[n].columns.push(cell(row, 1))
+        out[n].targets.push(cell(row, 5))
+    }
+    out
+}
+
+/// A line of the structure view: an index, constraint, referencing key or view body.
+pub struct StructurePart {
+    /// index, constraint, referenced or view.
+    pub kind: str
+    pub name: str
+    pub definition: str
+}
+
+pub const STRUCTURE_SQL: str = "select 'index' as kind, c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as def from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = $1::oid union all select 'constraint', conname::text, pg_catalog.pg_get_constraintdef(oid) from pg_catalog.pg_constraint where conrelid = $1::oid union all select 'referenced', conrelid::regclass::text || ' ' || conname, pg_catalog.pg_get_constraintdef(oid) from pg_catalog.pg_constraint where confrelid = $1::oid union all select 'view', '', pg_catalog.pg_get_viewdef(oid, true) from pg_catalog.pg_class where oid = $1::oid and relkind in ('v','m') order by 1, 2"
+
+pub fn parse_structure(r: dbcore.ResultSet) -> Vec<model.StructurePart> {
+    [model.StructurePart { kind: cell(row, 0), name: cell(row, 1), definition: cell(row, 2) } for row in r.rows]
+}
+
+/// `CREATE` text rebuilt from the catalog. For reading and copying, not a backup.
+pub fn ddl(rel: model.Relation, meta: model.TableMeta, parts: Vec<model.StructurePart>) -> str {
+    let name = model.relation_name(rel)
+    let out = ""
+    if rel.kind == "v" || rel.kind == "m" {
+        let what = if rel.kind == "v" { "view" } else { "materialized view" }
+        for p in parts { if p.kind == "view" { out.push("create $what $name as\n${p.definition}\n") } }
+    } else {
+        let lines: Vec<str> = []
+        for c in meta.columns {
+            let col = sqltext.quote_ident(c.name) ?? "\"\""
+            let line = "    $col ${c.type_name}"
+            if !c.default.is_empty() {
+                if c.generated { line.push(" generated always as (${c.default}) stored") }
+                else { line.push(" default ${c.default}") }
+            }
+            if c.not_null { line.push(" not null") }
+            lines.push(move line)
+        }
+        for p in parts {
+            if p.kind == "constraint" {
+                let con = sqltext.quote_ident(p.name) ?? "\"\""
+                lines.push("    constraint $con ${p.definition}")
+            }
+        }
+        let body = std.text.join(lines, ",\n")
+        out.push("create table $name (\n$body\n);\n")
+    }
+    for p in parts {
+        if p.kind != "index" { continue }
+        // Indexes backing a constraint are created by the constraint.
+        let owned = false
+        for c in parts { if c.kind == "constraint" && c.name == p.name { owned = true } }
+        if !owned { out.push("${p.definition};\n") }
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct CachedRelation {
+    pub oid: str = ""
+    pub name: str = ""
+    pub kind: str = ""
+}
+
+@derive(std.Json)
+pub struct CachedSchema {
+    pub oid: str = ""
+    pub name: str = ""
+    pub system: bool = false
+    /// Whether its relations were ever read.
+    pub loaded: bool = false
+    pub relations: Vec<model.CachedRelation> = []
+}
+
+/// What is kept on disk of one database's catalog: the schemas, and the
+/// relations of those the user opened (CAT-06).
+@derive(std.Json)
+pub struct CatalogCache {
+    pub account: str = ""
+    pub schemas: Vec<model.CachedSchema> = []
+}
+
+/// The cache for a fresh schema list, keeping the relations already known.
+pub fn CatalogCache.with_schemas(c: model.CatalogCache, account: str, schemas: Vec<model.Schema>) -> model.CatalogCache {
+    let at: Map<str, u64> = []
+    for i in 0..c.schemas.len() { at.insert(c.schemas[i].name.clone(), i) }
+    let out: Vec<model.CachedSchema> = []
+    for s in schemas {
+        let next = model.CachedSchema { oid: s.oid.clone(), name: s.name.clone(), system: s.system }
+        if at.lookup(s.name) is .Some(i) {
+            next.loaded = c.schemas[i].loaded
+            next.relations = [model.CachedRelation { oid: r.oid.clone(), name: r.name.clone(), kind: r.kind.clone() } for r in c.schemas[i].relations]
+        }
+        out.push(move next)
+    }
+    model.CatalogCache { account: account.clone(), schemas: move out }
+}
+
+pub fn CatalogCache.set_relations(mut c: model.CatalogCache, schema: str, relations: Vec<model.Relation>) {
+    for i in 0..c.schemas.len() {
+        if c.schemas[i].name != schema { continue }
+        c.schemas[i].loaded = true
+        c.schemas[i].relations = [model.CachedRelation { oid: r.oid.clone(), name: r.name.clone(), kind: r.kind.clone() } for r in relations]
+    }
+}
+
+pub fn CatalogCache.relations_of(c: model.CatalogCache, schema: str) -> Vec<model.Relation> {
+    for s in c.schemas {
+        if s.name == schema { return [model.Relation { oid: r.oid.clone(), schema: schema.clone(), name: r.name.clone(), kind: r.kind.clone() } for r in s.relations] }
+    }
+    []
+}

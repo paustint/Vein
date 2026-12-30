@@ -1,0 +1,263 @@
+/// Drives the whole app the way a user does, without a window.
+namespace testkit
+
+pub struct Session {
+    pub app: app.App
+    pub win: u64 = 1
+}
+
+pub struct Harness {
+    pub s: testkit.Session
+    pub w: ui.Scene<app.Msg>
+    pub host: host.Host
+    /// Stand-ins for what only the platform can do.
+    pub clipboard: str = ""
+    pub keychain: Map<str, str> = []
+    /// The clock the app is told, so a test can let time pass.
+    pub now_ms: u64 = 1000000
+    /// Leave statements running instead of waiting for them.
+    pub hold: bool = false
+}
+
+priv fn draw_session(t: testkit.Session, mut v: ui.View<app.Msg>) { app.draw(t.win, t.app, mut v) }
+
+priv fn on_session(mut t: testkit.Session, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.update(mut t.app, move msg, mut cmds)
+    move cmds
+}
+
+pub fn start(dir: str) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let h = host.open("$dir/config", "$dir/scratch")
+    let s = testkit.Session { app: app.App.new(h.load_profiles(), h.load_prefs()) }
+    s.app.start("")
+    let t = testkit.Harness { s: move s, w: ui.Scene.open<app.Msg>(16384, 1200.0, 800.0), host: move h }
+    t.pump()
+    t
+}
+
+/// A new run of the program over the same folder and keychain, restoring what
+/// was open, as `dbx.main` does.
+pub fn restart(dir: str, move keychain: Map<str, str>) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let h = host.open("$dir/config", "$dir/scratch")
+    let s = testkit.Session { app: app.App.new(h.load_profiles(), h.load_prefs()) }
+    s.app.start(h.load_session())
+    let t = testkit.Harness { s: move s, w: ui.Scene.open<app.Msg>(16384, 1200.0, 800.0), host: move h }
+    t.keychain = move keychain
+    t.pump()
+    t
+}
+
+pub fn Harness.paint(mut t: testkit.Harness) {
+    t.w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = t.w.step_with(t.s, mut sh, ui.OutlineText {}, draw_session)
+}
+
+priv fn Harness.deliver(mut t: testkit.Harness, move msg: app.Msg) {
+    let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+    app.update(mut t.s.app, move msg, mut cmds)
+}
+
+/// Performs effects and waits for the database until nothing is left to do.
+pub fn Harness.pump(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for _ in 0..60 {
+        let effects = t.s.app.take_effects()
+        let msgs: Vec<app.Msg> = []
+        let platform: Vec<app.Effect> = []
+        for e in move effects { t.host.perform(move e, mut msgs, mut platform) }
+        for p in move platform {
+            match move p {
+                .Copy { text } => t.clipboard = move text
+                .SavePassword { account, password } => { let _ = t.keychain.insert(move account, move password) }
+                .LoadPassword { win, account } => {
+                    if t.keychain.get_cloned(account) is .Some(password) { msgs.push(app.Msg { win, act: .PasswordLoaded { password: password.clone() } }) }
+                }
+                .DeletePassword { account } => { let _ = t.keychain.remove(account) }
+                .Paste { win, tab } => msgs.push(app.Msg { win, act: .Editor { tab, msg: editor.Msg { act: .Paste { text: t.clipboard.clone() } } } })
+                .ReadClock { win } => msgs.push(app.Msg { win, act: .Clock { ms: t.now_ms } })
+                .RestorePassword { win, account, connect } => {
+                    let password = t.keychain.get_cloned(account) ?? ""
+                    msgs.push(app.Msg { win, act: .PasswordRestored { password: move password, connect } })
+                }
+                _ => {}
+            }
+        }
+        if msgs.is_empty() {
+            if t.hold { t.host.tick(mut msgs) } else { t.host.settle(mut msgs) }
+        }
+        if msgs.is_empty() && t.host.busy() && !t.hold {
+            for _ in 0..1000 {
+                std.time.sleep(std.time.millis(10))
+                t.host.tick(mut msgs)
+                if !msgs.is_empty() { break }
+            }
+        }
+        if msgs.is_empty() && t.s.app.ctx.outbox.is_empty() { break }
+        for m in move msgs { t.deliver(move m) }
+    }
+    t.paint()
+}
+
+pub fn Harness.send(mut t: testkit.Harness, move ev: ui.Input) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.w.input_with(mut t.s, ev, draw_session, on_session)
+    t.pump()
+}
+
+/// The text of every node on screen.
+pub fn Harness.screen(t: testkit.Harness) -> str { t.w.a11y.curr.name_bytes().to_str() ?? "?" }
+
+pub fn Harness.shows(t: testkit.Harness, text: str) -> bool { t.screen().contains(text) }
+
+pub fn Harness.click_at(mut t: testkit.Harness, x: f32, y: f32) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.send(.Down { x, y })
+    t.send(.Up { x, y })
+}
+
+pub fn Harness.click(mut t: testkit.Harness, id: ui.Id) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let .Some(r) = t.w.rect_of(id) else {
+        let screen = t.screen()
+        let _ = dbg(screen)
+        assert false
+        return
+    }
+    t.click_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// Clicks a field and types into it, as the user would.
+pub fn Harness.fill(mut t: testkit.Harness, field: ui.Id, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(field)
+    t.send(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    if text.is_empty() { t.send(.Key { key: .Backspace, mods: ui.Mods {} }) }
+    else { t.send(.Commit { text: text.clone() }) }
+}
+
+pub fn Harness.type_text(mut t: testkit.Harness, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.send(.Commit { text: text.clone() })
+}
+
+pub fn Harness.key(mut t: testkit.Harness, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.send(.Key { key, mods })
+}
+
+pub fn Harness.cmd(mut t: testkit.Harness, ch: u32) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.send(.Key { key: .Char { ch }, mods: ui.Mods { cmd: true } })
+}
+
+pub fn Harness.close(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs } { t.host.shutdown() }
+
+// Ids of the app's controls.
+
+pub fn root() -> ui.Id { ui.key("win").child("all").child("page") }
+
+pub fn form(name: str) -> ui.Id { testkit.root().child("connect").child("form").child(name) }
+
+pub fn side(name: str) -> ui.Id { testkit.root().child("cols").child("side").child("list").child(name) }
+
+pub fn filter_field() -> ui.Id { testkit.root().child("cols").child("side").child("filter") }
+
+/// A control in a schema's sidebar row.
+pub fn Harness.schema_row(t: testkit.Harness, schema: str, name: str) -> ui.Id {
+    let oid = ""
+    for s in t.s.app.windows[t.window()].sidebar.schemas { if s.name == schema { oid = s.oid.clone() } }
+    testkit.side("sr$oid").child(name)
+}
+
+pub fn in_body(name: str) -> ui.Id { app.body_id().child(name) }
+
+pub fn action(name: str) -> ui.Id { app.body_id().child("actions").child(name) }
+
+pub fn status(name: str) -> ui.Id { testkit.root().child("cols").child("main").child("status").child(name) }
+
+pub fn Harness.window(t: testkit.Harness) -> u64 { t.s.app.find_window(t.s.win) ?? 0 }
+
+pub fn Harness.active_tab(t: testkit.Harness) -> u64 {
+    let w = t.s.app.windows[t.window()]
+    if w.active < w.tabs.len() { w.tabs[w.active].id } else { 0 }
+}
+
+/// Connects the window to database `dbname` of the test server through the form.
+pub fn Harness.connect(mut t: testkit.Harness, dbname: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.fill(testkit.form("port"), "54329")
+    t.fill(testkit.form("host"), testkit.HOST)
+    t.fill(testkit.form("password"), testkit.PASSWORD)
+    t.fill(testkit.form("dbname"), dbname)
+    t.fill(testkit.form("sslmode"), "disable")
+    t.click(testkit.form("actions").child("connect"))
+}
+
+/// Clicks the sidebar row for a schema, or a table of an open schema.
+pub fn Harness.click_schema(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let oid = ""
+    for s in t.s.app.windows[t.window()].sidebar.schemas { if s.name == name { oid = s.oid.clone() } }
+    t.click(testkit.side("sr$oid").child("s$oid"))
+}
+
+pub fn Harness.click_table(mut t: testkit.Harness, name: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let oid = ""
+    let side = t.s.app.windows[t.window()].sidebar
+    for n in side.open { for r in n.relations { if r.name == name { oid = r.oid.clone() } } }
+    for r in side.matches { if r.name == name { oid = r.oid.clone() } }
+    t.click(testkit.side("r$oid"))
+}
+
+/// The grid of the active tab.
+pub fn Harness.grid_id(t: testkit.Harness) -> ui.Id {
+    let tab = t.active_tab()
+    app.body_id().child("g$tab").child("grid")
+}
+
+/// The middle of the cell `row` rows below the header, in data column `col`.
+pub fn Harness.cell(t: testkit.Harness, row: u64, col: u64) -> (f32, f32) {
+    let w = t.s.app.windows[t.window()]
+    let tab = w.tabs[w.active]
+    let .Some(r) = t.w.rect_of(t.grid_id()) else {
+        assert false
+        return (0.0, 0.0)
+    }
+    let is_table = tab.kind is .Table
+    let x = r.x + if is_table { tab.grid.gutter(tab.table.data) } else { tab.grid.gutter(tab.query.data) }
+    let order = if is_table { tab.grid.visible_columns(tab.table.data) } else { tab.grid.visible_columns(tab.query.data) }
+    for c in order {
+        if c == col { break }
+        x += if is_table { tab.grid.width(tab.table.data, c) } else { tab.grid.width(tab.query.data, c) }
+    }
+    let width = if is_table { tab.grid.width(tab.table.data, col) } else { tab.grid.width(tab.query.data, col) }
+    (x + width / 2.0, r.y + grid.HEADER_H + row.to_f64().to_f32() * grid.ROW_H + grid.ROW_H / 2.0)
+}
+
+/// Edits a cell the way a user does: select, Enter, replace the text, Enter.
+pub fn Harness.edit_cell(mut t: testkit.Harness, row: u64, col: u64, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(row, col)
+    t.click_at(x, y)
+    t.key(.Enter)
+    t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    t.type_text(text)
+    t.key(.Enter)
+}
+
+/// cmd plus shift plus a letter.
+pub fn Harness.chord(mut t: testkit.Harness, ch: u32) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.send(.Key { key: .Char { ch }, mods: ui.Mods { cmd: true, shift: true } })
+}
+
+/// What the window's close button and quitting send.
+pub fn Harness.close_window(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let msg = app.Msg { win: t.s.win, act: .CloseWindow }
+    t.deliver(move msg)
+    t.pump()
+}
+
+/// Picks the first palette entry for `query`, by keyboard only.
+pub fn Harness.run_command(mut t: testkit.Harness, query: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.cmd('p')
+    t.type_text(query)
+    t.key(.Enter)
+}
+
+/// Lets `ms` pass, as the once-a-second timer does while a transaction is open.
+pub fn Harness.wait(mut t: testkit.Harness, ms: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.now_ms += ms
+    let msg = app.Msg { win: t.s.win, act: .Clock { ms: t.now_ms } }
+    t.deliver(move msg)
+    t.pump()
+}

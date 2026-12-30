@@ -1,0 +1,16 @@
+/// Headless end-to-end harness: real UI events, real effects, real test Postgres.
+Package {
+    name: "testkit"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "host", allow_ffi: true }
+        Dep { name: "dbcore" }
+        Dep { name: "model" }
+        Dep { name: "sqltext" }
+        Dep { name: "editor", allow_ffi: true }
+        Dep { name: "grid", allow_ffi: true }
+        Dep { name: "pq", allow_ffi: true }
+        Dep { name: "runtime", allow_ffi: true }
+    ]
+}

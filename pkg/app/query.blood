@@ -1,0 +1,235 @@
+/// Query tabs: running statements, showing results, scratch files.
+namespace app
+
+priv fn span_kind(k: sqltext.TokenKind) -> editor.SpanKind {
+    match k {
+        .Keyword => .Keyword
+        .Ident => .Ident
+        .Str => .String
+        .Number => .Number
+        .Comment => .Comment
+        .Punct => .Operator
+    }
+}
+
+pub fn highlight(text: str) -> Vec<editor.Span> {
+    [editor.Span { start: t.start, end: t.end, kind: span_kind(t.kind) } for t in sqltext.tokenize(text)]
+}
+
+/// The words of the statement, lowercased; strings and comments are not words.
+priv fn words(sql: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in sqltext.tokenize(sql) {
+        if t.kind is .Keyword || t.kind is .Ident {
+            let word = sql[t.start..t.end].clone()
+            out.push(std.text.ascii_lower_str(word))
+        }
+    }
+    out
+}
+
+/// Why this SQL should be confirmed before running (SAFE-03), or empty.
+pub fn hazard_reason(sql: str, production: bool) -> str {
+    let found = sqltext.find_hazards(sql)
+    if !found.is_empty() {
+        return match found[0].hazard {
+            .UpdateWithoutWhere => "UPDATE without a WHERE clause changes every row."
+            .DeleteWithoutWhere => "DELETE without a WHERE clause removes every row."
+            .Drop => "This drops a database object."
+            .Truncate => "TRUNCATE removes every row."
+            .AlterDrop => "This drops part of a table."
+        }
+    }
+    if production && sqltext.writes(sql) { return "This writes to a PRODUCTION database." }
+    ""
+}
+
+/// Statements that manage transactions themselves, or cannot run inside one.
+priv fn outside_transaction(sql: str) -> bool {
+    let w = words(sql)
+    if w.is_empty() { return true }
+    let own: Vec<str> = ["begin", "start", "commit", "rollback", "end", "abort", "vacuum"]
+    if own.contains(w[0]) { return true }
+    if w.len() > 1 && (w[0] == "create" || w[0] == "drop") && w[1] == "database" { return true }
+    if w.len() > 1 && w[0] == "alter" && w[1] == "system" { return true }
+    w.contains("concurrently")
+}
+
+/// In manual-commit mode, opens the transaction the statement will run in (SAFE-02).
+pub fn begin_if_manual(mut x: app.Ctx, mut w: app.Win, sql: str) {
+    if !w.manual || outside_transaction(sql) { return }
+    // While something is running, the transaction seen last may be about to end.
+    // A second `begin` only draws a warning from the server.
+    if !(w.tx is .Idle) && !x.session_busy(w.id) { return }
+    let _ = app.command(mut x, w, .User, "begin", .Tx)
+    w.tx = .InTransaction
+}
+
+/// Sends `sql`, which starts at byte `at` of the tab's text.
+pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
+    if !(w.conn is .Connected) {
+        w.tabs[i].query.message = "Not connected"
+        return
+    }
+    if w.apply.is_some() {
+        w.tabs[i].query.message = "Wait for the changes being applied"
+        return
+    }
+    if w.tabs[i].query.running { return }
+    app.begin_if_manual(mut x, mut w, sql)
+    let statement = dbcore.Statement { sql: sql.clone(), row_cap: app.QUERY_ROW_CAP }
+    let job = app.send(mut x, w.id, w.session_key(), .User, move statement, .Query { tab: w.tabs[i].id })
+    w.tabs[i].query.running = true
+    w.tabs[i].query.job = job
+    w.tabs[i].query.ran_at = at
+    w.tabs[i].query.ran_sql = sql.clone()
+    w.tabs[i].query.message = "Running…"
+    w.tabs[i].query.notices = ""
+}
+
+/// Runs, or asks first when the SQL is destructive.
+pub fn request_run(mut x: app.Ctx, mut w: app.Win, i: u64, all: bool) {
+    let text = w.tabs[i].query.editor.text_lf().to_owned()
+    let sql = ""
+    let at: u64 = 0
+    if w.tabs[i].query.editor.has_selection() {
+        sql = w.tabs[i].query.editor.selected_text()
+        at = std.num.min(w.tabs[i].query.editor.caret(), w.tabs[i].query.editor.anchor())
+    } else if all {
+        sql = text.clone()
+    } else {
+        if sqltext.statement_at(text, w.tabs[i].query.editor.caret()) is .Some(s) {
+            sql = text[s.start..s.end].clone()
+            at = s.start
+        }
+    }
+    if sql.trim().is_empty() { return }
+    let reason = app.hazard_reason(sql, w.profile.production())
+    if !reason.is_empty() {
+        w.dialog = .Confirm { tab: w.tabs[i].id, sql: move sql, at, reason: move reason }
+        return
+    }
+    app.run_sql(mut x, mut w, i, sql, at)
+}
+
+pub const EXPLAIN: str = "explain "
+pub const EXPLAIN_ANALYZE: str = "explain (analyze, buffers) "
+
+/// Shows how the server would run the statement at the cursor. With `analyze` it
+/// is run for real, so one that writes is asked about first.
+pub fn explain(mut x: app.Ctx, mut w: app.Win, i: u64, analyze: bool) {
+    let text = w.tabs[i].query.editor.text_lf().to_owned()
+    let sql = ""
+    let at: u64 = 0
+    if w.tabs[i].query.editor.has_selection() {
+        sql = w.tabs[i].query.editor.selected_text()
+        at = std.num.min(w.tabs[i].query.editor.caret(), w.tabs[i].query.editor.anchor())
+    } else if sqltext.statement_at(text, w.tabs[i].query.editor.caret()) is .Some(s) {
+        sql = text[s.start..s.end].clone()
+        at = s.start
+    }
+    let statements = sqltext.split_statements(sql)
+    if statements.len() != 1 {
+        if statements.len() > 1 { w.tabs[i].query.message = "Explain one statement at a time" }
+        return
+    }
+    let prefix = if analyze { app.EXPLAIN_ANALYZE } else { app.EXPLAIN }
+    let full = "$prefix$sql"
+    let reason = app.hazard_reason(full, w.profile.production())
+    if reason.is_empty() && analyze && sqltext.writes(full) { reason = "EXPLAIN ANALYZE runs the statement: what it changes stays changed." }
+    if !reason.is_empty() {
+        w.dialog = .Confirm { tab: w.tabs[i].id, sql: move full, at, reason: move reason }
+        return
+    }
+    app.run_sql(mut x, mut w, i, full, at)
+}
+
+/// How many characters of a sent statement the editor does not hold.
+priv fn added_before(sql: str) -> u64 {
+    if sql.starts_with(app.EXPLAIN_ANALYZE) { app.EXPLAIN_ANALYZE.len() } else if sql.starts_with(app.EXPLAIN) { app.EXPLAIN.len() } else { 0 }
+}
+
+/// Whether the shown result is a query plan, drawn as text rather than cells.
+pub fn is_plan(q: app.QueryTab) -> bool { q.data.columns.len() == 1 && q.data.columns[0] == "QUERY PLAN" }
+
+pub fn show_result(mut q: app.QueryTab, index: u64) {
+    if index >= q.results.len() { return }
+    q.shown = index
+    let r = q.results[index]
+    q.data.columns = [c.name.clone() for c in r.columns]
+    q.data.rows = [row.clone() for row in r.rows]
+    q.data.read_only = .Some("Query results are read-only. Open the table to edit.")
+}
+
+pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec<dbcore.ResultSet>, notices: str, ms: u64) {
+    if t.query.job != job { return }
+    t.query.running = false
+    t.query.notices = notices.clone()
+    let shown: u64 = if results.is_empty() { 0 } else { results.len() - 1 }
+    for i in 0..results.len() {
+        if !results[i].columns.is_empty() { shown = i }
+    }
+    t.query.message = "Done in $ms ms"
+    if dbcore.first_error(results) is .Some(e) {
+        let where_ = if e.sqlstate.is_empty() { "" } else { " [${e.sqlstate}]" }
+        t.query.message = "ERROR$where_: ${e.message}"
+        if !e.detail.is_empty() {
+            let detail = e.detail.clone()
+            t.query.message.push(" — $detail")
+        }
+        if e.position > 0 {
+            let at = t.query.editor.byte_after_chars(t.query.ran_at, e.position - 1 - std.num.min(e.position - 1, added_before(t.query.ran_sql)))
+            let _ = editor.update(mut t.query.editor, editor.Msg { act: .ShowError { at } })
+        }
+        // Show the failing statement, not an earlier result.
+        if !results.is_empty() { shown = results.len() - 1 }
+    } else if !results.is_empty() {
+        let r = results[shown]
+        if r.columns.is_empty() {
+            let tag = r.tag.clone()
+            t.query.message = "$tag in $ms ms"
+        } else {
+            let n = r.rows.len()
+            let more = if r.truncated { " (first rows only)" } else { "" }
+            t.query.message = "$n rows$more in $ms ms"
+        }
+    }
+    t.query.results = move results
+    t.query.results_sql = t.query.ran_sql.clone()
+    t.query.data = grid.Data {}
+    t.grid.reset()
+    app.show_result(mut t.query, shown)
+}
+
+priv fn unused_name(files: Vec<str>, folder: str) -> str {
+    let n: u64 = 1
+    loop {
+        let name = "${folder}query-$n.sql"
+        if !files.contains(name) { return name }
+        n += 1
+    }
+}
+
+/// Applies an editor message and saves the text when it changed (SQL-01).
+pub fn editor_message(mut x: app.Ctx, mut w: app.Win, i: u64, move msg: editor.Msg) {
+    let before = w.tabs[i].query.editor.revision()
+    let base = w.tabs[i].query.editor.text()
+    let effect = editor.update(mut w.tabs[i].query.editor, move msg)
+    if effect is .Some(e) {
+        match e {
+            .WriteClipboard { text } => x.outbox.push(app.Effect.Copy { text: text.clone() })
+            .ReadClipboard => x.outbox.push(app.Effect.Paste { win: w.id, tab: w.tabs[i].id })
+        }
+    }
+    if w.tabs[i].query.editor.revision() == before { return }
+    let _ = editor.update(mut w.tabs[i].query.editor, editor.Msg { act: .ClearError })
+    w.tabs[i].query.spans = app.highlight(w.tabs[i].query.editor.text_lf())
+    let fresh = w.tabs[i].query.file.is_empty()
+    if fresh {
+        let name = unused_name(x.scratch_files, w.tabs[i].query.folder)
+        x.scratch_files.push(name.clone())
+        w.tabs[i].query.file = name.clone()
+        w.tabs[i].title = app.file_title(name)
+    }
+    x.outbox.push(app.Effect.SaveScratch { win: w.id, tab: w.tabs[i].id, file: w.tabs[i].query.file.clone(), base: move base, text: w.tabs[i].query.editor.text(), fresh })
+}

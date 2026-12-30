@@ -1,0 +1,15 @@
+/// PERF-01..06 budgets, measured by driving the real app headlessly against `bigcat` (read only).
+Package {
+    name: "perf"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "testkit", allow_ffi: true }
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "host", allow_ffi: true }
+        Dep { name: "dbcore" }
+        Dep { name: "model" }
+        Dep { name: "grid", allow_ffi: true }
+        Dep { name: "pq", allow_ffi: true }
+        Dep { name: "runtime", allow_ffi: true }
+    ]
+}

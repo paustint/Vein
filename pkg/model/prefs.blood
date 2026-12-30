@@ -1,0 +1,219 @@
+/// What the user arranged per connection: pinned and hidden schemas, WHERE history.
+namespace model
+
+pub const HISTORY_KEEP: u64 = 30
+
+@derive(std.Json)
+pub struct TableHistory {
+    pub table: str = ""
+    /// Newest first.
+    pub wheres: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct ColumnWidth {
+    pub column: str = ""
+    pub width: u64 = 0
+}
+
+/// How the user arranged one table's columns.
+@derive(std.Json)
+pub struct TableLayout {
+    pub table: str = ""
+    pub widths: Vec<model.ColumnWidth> = []
+    pub order: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct ConnPrefs {
+    /// `Profile.account`.
+    pub key: str = ""
+    pub pinned: Vec<str> = []
+    pub hidden: Vec<str> = []
+    pub history: Vec<model.TableHistory> = []
+    pub layouts: Vec<model.TableLayout> = []
+}
+
+@derive(std.Json)
+pub struct Prefs {
+    pub version: u64 = 1
+    pub connections: Vec<model.ConnPrefs> = []
+}
+
+pub fn encode_prefs(p: model.Prefs) -> str { std.json.encode(p) }
+
+/// `.None` when the file is damaged.
+pub fn decode_prefs(text: str) -> Option<model.Prefs> {
+    let p: Option<model.Prefs> = try std.json.decode<model.Prefs>(text)
+    move p
+}
+
+priv fn Prefs.index(p: model.Prefs, key: str) -> Option<u64> {
+    for i in 0..p.connections.len() { if p.connections[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn Prefs.entry(mut p: model.Prefs, key: str) -> u64 {
+    if p.index(key) is .Some(i) { return i }
+    p.connections.push(model.ConnPrefs { key: key.clone() })
+    p.connections.len() - 1
+}
+
+pub fn Prefs.is_pinned(p: model.Prefs, key: str, schema: str) -> bool {
+    match p.index(key) { .Some(i) => p.connections[i].pinned.contains(schema), .None => false }
+}
+
+pub fn Prefs.is_hidden(p: model.Prefs, key: str, schema: str) -> bool {
+    match p.index(key) { .Some(i) => p.connections[i].hidden.contains(schema), .None => false }
+}
+
+pub fn Prefs.hidden_count(p: model.Prefs, key: str) -> u64 {
+    match p.index(key) { .Some(i) => p.connections[i].hidden.len(), .None => 0 }
+}
+
+pub fn Prefs.pinned_count(p: model.Prefs, key: str) -> u64 {
+    match p.index(key) { .Some(i) => p.connections[i].pinned.len(), .None => 0 }
+}
+
+priv fn without(list: Vec<str>, name: str) -> Vec<str> { [n.clone() for n in list if n != name] }
+
+/// Pinning a hidden schema unhides it, and hiding a pinned one unpins it.
+pub fn Prefs.set_pinned(mut p: model.Prefs, key: str, schema: str, on: bool) {
+    let i = p.entry(key)
+    let pinned = without(p.connections[i].pinned, schema)
+    if on {
+        pinned.push(schema.clone())
+        let hidden = without(p.connections[i].hidden, schema)
+        p.connections[i].hidden = move hidden
+    }
+    p.connections[i].pinned = move pinned
+}
+
+pub fn Prefs.set_hidden(mut p: model.Prefs, key: str, schema: str, on: bool) {
+    let i = p.entry(key)
+    let hidden = without(p.connections[i].hidden, schema)
+    if on {
+        hidden.push(schema.clone())
+        let pinned = without(p.connections[i].pinned, schema)
+        p.connections[i].pinned = move pinned
+    }
+    p.connections[i].hidden = move hidden
+}
+
+pub fn Prefs.unhide_all(mut p: model.Prefs, key: str) {
+    let i = p.entry(key)
+    p.connections[i].hidden = []
+}
+
+pub fn Prefs.set_layout(mut p: model.Prefs, key: str, move layout: model.TableLayout) {
+    let i = p.entry(key)
+    for k in 0..p.connections[i].layouts.len() {
+        if p.connections[i].layouts[k].table == layout.table {
+            p.connections[i].layouts[k] = move layout
+            return
+        }
+    }
+    p.connections[i].layouts.push(move layout)
+}
+
+pub fn Prefs.layout(p: model.Prefs, key: str, table: str) -> Option<model.TableLayout> {
+    if p.index(key) is .Some(i) {
+        for l in p.connections[i].layouts {
+            if l.table == table {
+                return .Some(model.TableLayout { table: l.table.clone(), widths: [model.ColumnWidth { column: w.column.clone(), width: w.width } for w in l.widths], order: [c.clone() for c in l.order] })
+            }
+        }
+    }
+    .None
+}
+
+/// Past WHERE texts for one table, newest first.
+pub fn Prefs.history(p: model.Prefs, key: str, table: str) -> Vec<str> {
+    if p.index(key) is .Some(i) {
+        for h in p.connections[i].history { if h.table == table { return [w.clone() for w in h.wheres] } }
+    }
+    []
+}
+
+pub fn Prefs.remember_where(mut p: model.Prefs, key: str, table: str, text: str) {
+    let t = text.trim().clone()
+    if t.is_empty() { return }
+    let i = p.entry(key)
+    let wheres: Vec<str> = [t.clone()]
+    for old in p.history(key, table) {
+        if old != t && wheres.len() < model.HISTORY_KEEP { wheres.push(old.clone()) }
+    }
+    for k in 0..p.connections[i].history.len() {
+        if p.connections[i].history[k].table == table {
+            p.connections[i].history[k].wheres = move wheres
+            return
+        }
+    }
+    p.connections[i].history.push(model.TableHistory { table: table.clone(), wheres: move wheres })
+}
+
+priv fn glob(pattern: str, text: str) -> bool {
+    let parts = std.text.split(pattern, "*")
+    if parts.len() == 1 { return text.contains(pattern) }
+    let at: u64 = 0
+    for i in 0..parts.len() {
+        let part = parts[i].clone()
+        if part.is_empty() { continue }
+        if i == 0 {
+            if !text.starts_with(part) { return false }
+            at = part.len()
+        } else if i == parts.len() - 1 {
+            return text.len() >= at + part.len() && text.ends_with(part)
+        } else {
+            let found: Option<u64> = try text.find_from(part, at)
+            let .Some(n) = found else { return false }
+            at = n + part.len()
+        }
+    }
+    true
+}
+
+/// The schema filter (CAT-05): space or comma separated words, any of which may
+/// match; `*` anchors a pattern to the whole name; `-word` excludes.
+pub fn schema_matches(name: str, filter: str) -> bool {
+    let n = std.text.ascii_lower_str(name.clone())
+    let f = std.text.ascii_lower_str(filter.replace(",", " "))
+    let wanted = false
+    let matched = false
+    for word in std.text.split(f, " ") {
+        let w = word.clone()
+        if w.is_empty() || w == "-" { continue }
+        if w.starts_with("-") {
+            if glob(w[1..w.len()].clone(), n) { return false }
+        } else {
+            wanted = true
+            if glob(w, n) { matched = true }
+        }
+    }
+    !wanted || matched
+}
+
+/// How well `text` matches what was typed into the palette: 0 is best, `.None` no match.
+/// Every word must appear; a last resort is the letters in order.
+pub fn match_rank(text: str, query: str) -> Option<u64> {
+    let t = std.text.ascii_lower_str(text.clone())
+    let q = std.text.ascii_lower_str(query.trim().clone())
+    if q.is_empty() { return .Some(2) }
+    if t.starts_with(q) { return .Some(0) }
+    if t.contains(q) { return .Some(1) }
+    let all = true
+    for word in std.text.split(q, " ") {
+        let w = word.clone()
+        if !w.is_empty() && !t.contains(w) { all = false }
+    }
+    if all { return .Some(2) }
+    let at: u64 = 0
+    for i in 0..q.len() {
+        let c = q.byte(i)
+        if c == ' ' { continue }
+        while at < t.len() && t.byte(at) != c { at += 1 }
+        if at >= t.len() { return .None }
+        at += 1
+    }
+    .Some(3)
+}

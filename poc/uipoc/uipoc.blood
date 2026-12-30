@@ -1,0 +1,91 @@
+namespace uipoc
+
+@derive(Copy, Eq) pub enum Msg {
+    Scroll { dy: f32, dx: f32 }
+    Edit { row: u64, col: u64 }
+    Commit
+    Noop
+}
+
+pub struct State {
+    pub total_rows: u64 = 100000
+    pub total_cols: u64 = 40
+    pub top: u64 = 0
+    pub left: u64 = 0
+    pub editing: bool = false
+    pub edit_row: u64 = 0
+    pub edit_col: u64 = 0
+    pub draft: str = ""
+    pub filter: str = ""
+    pub staged: u64 = 0
+}
+
+pub enum Out { M { m: Msg }, Draft { s: str }, Filter { s: str } }
+
+pub fn cell_text(r: u64, c: u64) -> str { "r${r}c${c}" }
+
+pub fn draw(s: State, mut v: ui.View<Out>) {
+    let cell = v.style(ui.Style { pad: ui.Insets.xy(6.0, 3.0), border_w: 1.0, border: .Some(ui.Theme.dark().surface) })
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        v.field("filter", "Filter", s.filter, ui.FieldSpec {}, { move t => Out.Filter { s: t } })
+        v.col("grid", ui.Box { h: .Fill }) { mut v =>
+            let last = std.num.min(s.top + 30, s.total_rows)
+            for r in s.top..last {
+                v.row_ix(r, ui.Box {}) { mut v =>
+                    let lastc = std.num.min(s.left + 10, s.total_cols)
+                    for c in s.left..lastc {
+                        v.col_ix(c, ui.Box { w: .Fixed(120.0), style: cell }) { mut v =>
+                            if s.editing && s.edit_row == r && s.edit_col == c {
+                                v.field("edit", "Cell editor", s.draft, ui.FieldSpec {}, { move t => Out.Draft { s: t } })
+                                v.on_key(.Enter, ui.Mods {}, Out.M { m: .Commit })
+                            } else {
+                                v.on_click(Out.M { m: .Edit { row: r, col: c } })
+                                v.label(cell_text(r, c))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.on_input({ move e => wheel(e) })
+        v.label("rows ${s.total_rows}  top ${s.top}  left ${s.left}  staged ${s.staged}")
+    }
+}
+
+fn wheel(e: ui.InputEvent) -> ui.Reply<Out> {
+    match e.kind {
+        .Wheel { dx, dy, .. } => .Send(Out.M { m: .Scroll { dy, dx } })
+        _ => .Pass
+    }
+}
+
+pub fn on(mut s: State, move msg: Out, move cmds: ui.Cmds<Out>) -> ui.Cmds<Out> {
+    match move msg {
+        .Draft { s: t } => s.draft = move t
+        .Filter { s: t } => s.filter = move t
+        .M { m } => match m {
+            .Scroll { dy, dx } => {
+                if dy > 0.0 { s.top = std.num.min(s.top + 3, s.total_rows - 1) }
+                if dy < 0.0 { s.top = if s.top >= 3 { s.top - 3 } else { 0 } }
+                if dx > 0.0 { s.left = std.num.min(s.left + 1, s.total_cols - 1) }
+                if dx < 0.0 && s.left > 0 { s.left -= 1 }
+            }
+            .Edit { row, col } => {
+                s.editing = true
+                s.edit_row = row
+                s.edit_col = col
+                s.draft = cell_text(row, col)
+            }
+            .Commit => {
+                s.editing = false
+                s.staged += 1
+            }
+            .Noop => {}
+        }
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.run("uipoc", 1200.0, 800.0, State {}, draw, on) }
+}

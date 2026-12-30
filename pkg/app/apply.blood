@@ -1,0 +1,146 @@
+/// Applying staged changes in one transaction, one row at a time (EDIT-04).
+namespace app
+
+priv const SAVEPOINT: str = "dbx_apply"
+
+pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    if w.apply.is_some() { return }
+    let .Some(meta) = w.tabs[i].table.meta else { return }
+    if w.tabs[i].table.staged.is_empty() { return }
+    if !(w.conn is .Connected) {
+        w.tabs[i].table.notice = "Not connected"
+        return
+    }
+    // What the statement in flight does to the transaction is not yet known.
+    if x.session_busy(w.id) {
+        w.tabs[i].table.notice = "Wait for the running statement to finish, then apply"
+        return
+    }
+    if w.tx is .Failed {
+        w.tabs[i].table.notice = "The open transaction has failed: roll it back first"
+        return
+    }
+    let steps = model.apply_sql(w.tabs[i].table.rel, meta, w.tabs[i].table.staged)
+    let rows = model.step_rows(meta, w.tabs[i].table.staged)
+    app.begin_if_manual(mut x, mut w, "update")
+    let nested = w.tx is .InTransaction
+    w.apply = .Some(app.Apply { tab: w.tabs[i].id, steps: move steps, nested, rows: move rows })
+    w.tabs[i].table.conflict = []
+    w.tabs[i].table.applying = true
+    w.tabs[i].grid.editing = .None
+    w.tabs[i].table.refresh()
+    let _ = app.command(mut x, w, .Edit, if nested { "savepoint dbx_apply" } else { "begin" }, .Apply)
+}
+
+/// The statement just sent finished; send the next one, or finish.
+pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>) {
+    let .Some(a) = std.mem.replace(mut w.apply, .None) else { return }
+    let failure = dbcore.first_error(results)
+    let a = move a
+    match a.stage {
+        .Begin => {
+            if failure is .Some(e) {
+                finish_apply(mut x, mut w, a.tab, e.message.clone())
+                return
+            }
+            a.stage = .Statement
+        }
+        .Statement => {
+            let affected = if results.is_empty() { 0 } else { results[0].rows.len() }
+            if failure is .Some(e) {
+                a.failure = "${a.rows[a.next].label}: ${e.message}"
+                a.stage = .Rollback
+            } else if affected != 1 {
+                let label = a.rows[a.next].label.clone()
+                a.failure = "Row $label was changed or deleted by someone else, so nothing was saved. Discard your change to see theirs."
+                if w.find_tab(a.tab) is .Some(i) { w.tabs[i].table.conflict = a.rows[a.next].key.clone() }
+                a.stage = .Rollback
+            } else {
+                a.next += 1
+            }
+        }
+        .Commit => {
+            // A commit of an aborted transaction "succeeds" with a ROLLBACK tag.
+            let rolled_back = !results.is_empty() && results[0].tag == "ROLLBACK"
+            match failure {
+                .Some(e) => {
+                    if !a.nested && app.answer_lost(e.sqlstate) { unknown_outcome(mut x, mut w, a.tab, e.message) }
+                    else { finish_apply(mut x, mut w, a.tab, e.message.clone()) }
+                }
+                .None => {
+                    let message = if rolled_back { "the transaction had already failed, so the server rolled it back" } else { "" }
+                    finish_apply(mut x, mut w, a.tab, message)
+                }
+            }
+            return
+        }
+        .Rollback => {
+            finish_apply(mut x, mut w, a.tab, a.failure.clone())
+            return
+        }
+    }
+    if a.stage is .Statement && a.next >= a.steps.len() { a.stage = .Commit }
+    match a.stage {
+        .Statement => {
+            let step = a.steps[a.next]
+            let sql = model.Sql { text: step.text.clone(), params: step.params.clone() }
+            let _ = app.bound(mut x, w, .Edit, move sql, .Apply)
+        }
+        .Commit => {
+            let sql = if a.nested { "release savepoint dbx_apply" } else { "commit" }
+            let _ = app.command(mut x, w, .Edit, sql, .Apply)
+        }
+        _ => {
+            let sql = if a.nested { "rollback to savepoint dbx_apply; release savepoint dbx_apply" } else { "rollback" }
+            let _ = app.command(mut x, w, .Edit, sql, .Apply)
+        }
+    }
+    w.apply = .Some(move a)
+}
+
+/// Errors after which the server may or may not have done what was asked.
+pub fn answer_lost(sqlstate: str) -> bool {
+    sqlstate.is_empty() || sqlstate.starts_with("08") || sqlstate.starts_with("57P") || sqlstate == "40003"
+}
+
+pub const UNKNOWN: str = "UNKNOWN whether the changes were saved: the commit was sent but its answer never arrived. Check the data before applying again."
+
+/// Ends an apply, saying `notice`, and catches up on loads it held back.
+priv fn settle_apply(mut x: app.Ctx, mut w: app.Win, tab: u64, move notice: str, reload: bool) {
+    for t in 0..w.tabs.len() {
+        let applied = w.tabs[t].id == tab
+        if applied {
+            w.tabs[t].table.applying = false
+            w.tabs[t].table.notice = notice.clone()
+            w.tabs[t].table.refresh()
+        }
+        let again = (applied && reload) || w.tabs[t].table.deferred
+        w.tabs[t].table.deferred = false
+        if again && reload { app.load_page(mut x, mut w, t) }
+    }
+}
+
+priv fn unknown_outcome(mut x: app.Ctx, mut w: app.Win, tab: u64, message: str) {
+    settle_apply(mut x, mut w, tab, "${app.UNKNOWN} ($message)", true)
+}
+
+priv fn finish_apply(mut x: app.Ctx, mut w: app.Win, tab: u64, failure: str) {
+    let .Some(i) = w.find_tab(tab) else { return }
+    let notice = "Not saved: $failure"
+    if failure.is_empty() {
+        let n = w.tabs[i].table.staged.count()
+        w.tabs[i].table.staged.clear()
+        let suffix = if w.tx is .InTransaction { " (in the open transaction)" } else { "" }
+        notice = "Applied $n changes$suffix"
+    }
+    settle_apply(mut x, mut w, tab, move notice, true)
+}
+
+/// Gives up on an apply when the connection is gone. The server rolls it back,
+/// unless the commit was already on its way.
+pub fn abandon_apply(mut x: app.Ctx, mut w: app.Win, reason: str) {
+    let .Some(a) = std.mem.replace(mut w.apply, .None) else { return }
+    let sent = a.stage is .Commit && !a.nested
+    let notice = if sent { "${app.UNKNOWN} ($reason)" } else { "Not saved: $reason" }
+    settle_apply(mut x, mut w, a.tab, move notice, false)
+}

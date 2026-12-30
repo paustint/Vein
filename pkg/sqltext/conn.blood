@@ -1,0 +1,276 @@
+namespace sqltext
+
+pub struct ConnParam {
+    pub key: str
+    pub value: str
+}
+
+/// Empty text and `.None` mean "not set", leaving libpq's default.
+pub struct ConnParams {
+    pub host: str = ""
+    pub port: Option<u16> = .None
+    pub user: str = ""
+    pub password: Option<str> = .None
+    pub dbname: str = ""
+    /// Everything else (`sslmode`, `sslrootcert`, ...) in order.
+    pub params: Vec<ConnParam> = []
+}
+
+/// Errors never carry the URL, which may hold a password.
+@derive(Copy, Eq)
+pub enum UrlFault {
+    BadScheme
+    BadEscape
+    BadHost
+    BadPort
+    BadParameter
+    MultipleHosts
+}
+
+@derive(Copy, Eq)
+pub struct UrlError { pub fault: UrlFault }
+
+/// `postgres://` or `postgresql://` as libpq reads it. Query `host`, `port`, `user`,
+/// `password` and `dbname` override the authority, and `ssl=true` is `sslmode=require`.
+/// Surrounding whitespace from a paste is ignored.
+pub fn parse_postgres_url(url: str) -> ConnParams fails { UrlError } {
+    let u = url.trim()
+    let skip: u64 = 0
+    if u.starts_with("postgres://") {
+        skip = 11
+    } else if u.starts_with("postgresql://") {
+        skip = 13
+    } else {
+        fail UrlError { fault: .BadScheme }
+    }
+    let rest = u[skip..]
+    let authority_end = first_of(rest, 0, '/', '?')
+    let query_at = first_of(rest, authority_end, '?', '?')
+    let authority = rest[0..authority_end]
+    let p = ConnParams {}
+
+    let at = authority.len()
+    for i in 0..authority.len() {
+        if authority.byte(i) == '@' { at = i }
+    }
+    let host_from: u64 = 0
+    if at < authority.len() {
+        let colon = first_of(authority, 0, ':', ':')
+        if colon < at {
+            p.user = percent_decode(authority[0..colon])?
+            p.password = .Some(percent_decode(authority[colon + 1..at])?)
+        } else {
+            p.user = percent_decode(authority[0..at])?
+        }
+        host_from = at + 1
+    }
+    let hostport = authority[host_from..]
+    if hostport.contains(",") { fail UrlError { fault: .MultipleHosts } }
+    if hostport.starts_with("[") {
+        let close = first_of(hostport, 1, ']', ']')
+        if close == hostport.len() { fail UrlError { fault: .BadHost } }
+        p.host = percent_decode(hostport[1..close])?
+        if close + 1 < hostport.len() {
+            if hostport.byte(close + 1) != ':' { fail UrlError { fault: .BadHost } }
+            p.port = parse_port(hostport[close + 2..])?
+        }
+    } else {
+        let colon = first_of(hostport, 0, ':', ':')
+        p.host = percent_decode(hostport[0..colon])?
+        if colon < hostport.len() {
+            p.port = parse_port(hostport[colon + 1..])?
+        }
+    }
+
+    if authority_end < query_at {
+        p.dbname = percent_decode(rest[authority_end + 1..query_at])?
+    }
+    if query_at < rest.len() {
+        let query = rest[query_at + 1..].clone()
+        for pair in std.text.split(query, "&") {
+            if pair.is_empty() { continue }
+            let eq = first_of(pair, 0, '=', '=')
+            if eq == pair.len() { fail UrlError { fault: .BadParameter } }
+            let key = percent_decode(pair[0..eq])?
+            let value = percent_decode(pair[eq + 1..])?
+            if !is_param_key(key) { fail UrlError { fault: .BadParameter } }
+            if key == "host" {
+                p.host = value
+            } else if key == "port" {
+                p.port = parse_port(value)?
+            } else if key == "user" {
+                p.user = value
+            } else if key == "password" {
+                p.password = .Some(move value)
+            } else if key == "dbname" {
+                p.dbname = value
+            } else if key == "ssl" && value == "true" {
+                p.params.push(ConnParam { key: "sslmode", value: "require" })
+            } else {
+                p.params.push(ConnParam { key, value })
+            }
+        }
+    }
+    p
+}
+
+priv fn first_of(s: str, from: u64, a: u8, b: u8) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) != a && s.byte(i) != b { i += 1 }
+    i
+}
+
+/// An empty port means the default.
+priv fn parse_port(s: str) -> Option<u16> fails { UrlError } {
+    if s.is_empty() { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { fail UrlError { fault: .BadPort } }
+        n = n * 10 + (c - '0').to_u64()
+        if n > 65535 { fail UrlError { fault: .BadPort } }
+    }
+    if n == 0 { fail UrlError { fault: .BadPort } }
+    .Some(n.to_u16())
+}
+
+priv fn hex_value(c: u8) -> u8 fails { UrlError } {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    fail UrlError { fault: .BadEscape }
+}
+
+/// Rejects truncated escapes, `%00` and escapes that do not form UTF-8.
+priv fn percent_decode(s: str) -> str fails { UrlError } {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '%' {
+            if i + 2 >= s.len() { fail UrlError { fault: .BadEscape } }
+            let v = hex_value(s.byte(i + 1))? * 16 + hex_value(s.byte(i + 2))?
+            if v == 0 { fail UrlError { fault: .BadEscape } }
+            out.push_byte(v)
+            i += 3
+        } else {
+            out.push_byte(c)
+            i += 1
+        }
+    }
+    try {
+        out.to_str()?
+    } catch {
+        std.Malformed => fail UrlError { fault: .BadEscape },
+    }
+}
+
+priv fn percent_encode(s: str) -> str {
+    let hex: view str = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~' {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((c / 16).to_u64()))
+            out.push_byte(hex.byte((c % 16).to_u64()))
+        }
+    }
+    utf8_text(out)
+}
+
+priv fn is_secret_key(key: str) -> bool {
+    key == "password" || key == "sslpassword" || key == "oauth_client_secret"
+}
+
+/// A libpq keyword: keys are written unescaped, so nothing else is allowed.
+priv fn is_param_key(key: str) -> bool {
+    if key.is_empty() { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return false }
+    }
+    true
+}
+
+/// A shareable URL. The password and other secrets are never included.
+pub fn format_postgres_url(p: ConnParams) -> str {
+    let out = "postgresql://"
+    if !p.user.is_empty() {
+        out.push(percent_encode(p.user))
+        out.push("@")
+    }
+    if p.host.contains(":") {
+        out.push("[")
+        // IPv6 colons stay literal; a zone's `%` must be encoded.
+        for part in std.text.split(p.host, ":") {
+            if !out.ends_with("[") { out.push(":") }
+            out.push(percent_encode(part))
+        }
+        out.push("]")
+    } else {
+        out.push(percent_encode(p.host))
+    }
+    if p.port is .Some(port) { out.push(":${port.to_u64()}") }
+    out.push("/")
+    out.push(percent_encode(p.dbname))
+    let separator = "?"
+    for kv in p.params {
+        if is_secret_key(kv.key) { continue }
+        out.push(separator)
+        separator = "&"
+        out.push(percent_encode(kv.key))
+        out.push("=")
+        out.push(percent_encode(kv.value))
+    }
+    out
+}
+
+/// The keyword/value string for PQconnectStart. It contains the password: never log
+/// it, use `conninfo_redacted`.
+pub fn conninfo_string(p: ConnParams) -> str fails { NulByte, UrlError } {
+    build_conninfo(p, false)?
+}
+
+/// `conninfo_string` with every secret shown as `***`.
+pub fn conninfo_redacted(p: ConnParams) -> str fails { NulByte, UrlError } {
+    build_conninfo(p, true)?
+}
+
+priv fn build_conninfo(p: ConnParams, redact: bool) -> str fails { NulByte, UrlError } {
+    let out = ""
+    if !p.host.is_empty() { push_keyword(mut out, "host", p.host)? }
+    if p.port is .Some(port) {
+        let text = "${port.to_u64()}"
+        push_keyword(mut out, "port", text)?
+    }
+    if !p.user.is_empty() { push_keyword(mut out, "user", p.user)? }
+    if p.password is .Some(secret) {
+        push_keyword(mut out, "password", if redact { "***" } else { secret })?
+    }
+    if !p.dbname.is_empty() { push_keyword(mut out, "dbname", p.dbname)? }
+    for kv in p.params {
+        if !is_param_key(kv.key) { fail UrlError { fault: .BadParameter } }
+        let value: view str = if redact && is_secret_key(kv.key) { "***" } else { kv.value }
+        push_keyword(mut out, kv.key, value)?
+    }
+    out
+}
+
+/// Always quoted; libpq unescapes `\'` and `\\`.
+priv fn push_keyword(mut out: str, key: str, value: str) fails { NulByte } {
+    check_nul(value)?
+    if !out.is_empty() { out.push(" ") }
+    out.push(key)
+    out.push("='")
+    let escaped = std.bytes.Bytes.with_capacity(value.len())
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '\'' || c == '\\' { escaped.push_byte('\\') }
+        escaped.push_byte(c)
+    }
+    out.push(utf8_text(escaped))
+    out.push("'")
+}

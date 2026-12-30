@@ -1,0 +1,26 @@
+namespace edpoc
+
+fn paint(mut w: ui.Scene<Msg>, s: Editor) {
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "custom editor: click to focus, type, newline, undo, on a 5000 line file" {
+    let big = ""
+    for i in 0..5000 { big.push("select ${i} from t where x = 1\n") }
+    let s = Editor { doc: ui.doc.Document.new(move big, ui.doc.HistoryLimit {}), caret: 0 }
+    let w = ui.Scene.open<Msg>(4096, 800.0, 600.0)
+    paint(mut w, s)
+    w.input_with(mut s, .Down { x: 5.0, y: 5.0 }, draw, on)
+    w.input_with(mut s, .Up { x: 5.0, y: 5.0 }, draw, on)
+    let t0 = std.perf.now_ns()
+    w.input_with(mut s, .Commit { text: "-- hi" }, draw, on)
+    w.input_with(mut s, .Key { key: .Enter }, draw, on)
+    paint(mut w, s)
+    let us = (std.perf.now_ns() - t0) / 1000
+    let _ = dbg(us)
+    assert s.doc.text().starts_with("-- hi\nselect 0")
+    w.input_with(mut s, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true } }, draw, on)
+    assert s.doc.text().starts_with("-- hiselect 0")
+}

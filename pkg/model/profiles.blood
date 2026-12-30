@@ -1,0 +1,140 @@
+/// Saved connections (CONN-01). Passwords are never part of a profile.
+namespace model
+
+@derive(std.Json)
+pub struct Profile {
+    pub name: str = ""
+    pub host: str = "localhost"
+    pub port: u64 = 5432
+    pub user: str = "postgres"
+    pub dbname: str = "postgres"
+    /// disable, prefer, require, verify-ca or verify-full.
+    pub sslmode: str = "prefer"
+    /// Path of the CA certificate that verify-ca and verify-full check against.
+    pub sslrootcert: str = ""
+    /// dev, staging or prod. Prod is coloured, asks before writes and commits manually.
+    pub env: str = "dev"
+    /// Sessions start with `default_transaction_read_only`; a guard rail only.
+    pub read_only: bool = false
+    /// Groups the saved connection list.
+    pub folder: str = ""
+    /// Run on the session connection after every connect.
+    pub startup_sql: str = ""
+    /// A colour the user picked to tell connections apart; empty for none.
+    pub colour: str = ""
+    /// Where to reach the server through: an ssh destination, or empty for none.
+    pub ssh: str = ""
+    /// What older files said instead of `env`; read, never written.
+    @std.Json(omit_empty)
+    pub production: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct ProfileFile {
+    pub version: u64 = 1
+    pub profiles: Vec<model.Profile> = []
+}
+
+pub const ENVIRONMENTS: str = "dev staging prod"
+
+pub const COLOURS: str = "red orange yellow green blue purple"
+
+/// The colour after `colour` in the list, ending back at none.
+pub fn next_colour(colour: str) -> str {
+    let all = std.text.split(model.COLOURS, " ")
+    if colour.is_empty() { return all[0].clone() }
+    for i in 0..all.len() {
+        if all[i] == colour && i + 1 < all.len() { return all[i + 1].clone() }
+    }
+    ""
+}
+
+pub fn Profile.production(p: model.Profile) -> bool { p.env == "prod" }
+
+pub fn Profile.duplicate(p: model.Profile) -> model.Profile {
+    model.Profile {
+        name: p.name.clone(), host: p.host.clone(), port: p.port, user: p.user.clone(), dbname: p.dbname.clone()
+        sslmode: p.sslmode.clone(), sslrootcert: p.sslrootcert.clone(), env: p.env.clone(), read_only: p.read_only
+        folder: p.folder.clone(), startup_sql: p.startup_sql.clone(), colour: p.colour.clone(), ssh: p.ssh.clone()
+    }
+}
+
+/// Where this connection's password and preferences are filed.
+pub fn Profile.account(p: model.Profile) -> str {
+    // The same name behind another jump host is another database.
+    let through = if p.ssh.is_empty() { "" } else { " via ${p.ssh}" }
+    "${p.user}@${p.host}:${p.port}/${p.dbname}$through"
+}
+
+/// `tunnel` is the local port that leads to the server, or 0 for none. The host
+/// name is kept for the TLS check; only the address connected to changes.
+pub fn Profile.params(p: model.Profile, password: str, tunnel: u64 = 0) -> sqltext.ConnParams {
+    let params: Vec<sqltext.ConnParam> = [
+        sqltext.ConnParam { key: "sslmode", value: p.sslmode.clone() }
+        sqltext.ConnParam { key: "application_name", value: "dbx" }
+        // Text is UTF-8 here, whatever the database stores.
+        sqltext.ConnParam { key: "client_encoding", value: "UTF8" }
+    ]
+    if !p.sslrootcert.is_empty() { params.push(sqltext.ConnParam { key: "sslrootcert", value: p.sslrootcert.clone() }) }
+    if p.read_only { params.push(sqltext.ConnParam { key: "options", value: "-c default_transaction_read_only=on" }) }
+    if tunnel > 0 { params.push(sqltext.ConnParam { key: "hostaddr", value: "127.0.0.1" }) }
+    let port = if tunnel > 0 { tunnel } else { p.port }
+    sqltext.ConnParams {
+        host: p.host.clone()
+        port: if port > 0 && port < 65536 { .Some(port.to_u16()) } else { .None }
+        user: p.user.clone()
+        password: if password.is_empty() { .None } else { .Some(password.clone()) }
+        dbname: p.dbname.clone()
+        params: move params
+    }
+}
+
+/// The libpq connection string. It holds the password: hand it to the driver only.
+pub fn Profile.conninfo(p: model.Profile, password: str, tunnel: u64 = 0) -> str {
+    sqltext.conninfo_string(p.params(password, tunnel)) ?? ""
+}
+
+/// A shareable `postgresql://` URL (CONN-02). It never holds the password.
+pub fn Profile.url(p: model.Profile) -> str {
+    let params = p.params("")
+    let kept: Vec<sqltext.ConnParam> = [sqltext.ConnParam { key: "sslmode", value: p.sslmode.clone() }]
+    if !p.sslrootcert.is_empty() { kept.push(sqltext.ConnParam { key: "sslrootcert", value: p.sslrootcert.clone() }) }
+    params.params = move kept
+    sqltext.format_postgres_url(params)
+}
+
+/// Reads a `postgres://` URL into a profile and its password (CONN-02).
+pub fn profile_from_url(url: str) -> Option<(model.Profile, str)> {
+    let parsed: Option<sqltext.ConnParams> = try sqltext.parse_postgres_url(url.trim().clone())
+    let .Some(c) = parsed else { return .None }
+    let profile = model.Profile {}
+    if !c.host.is_empty() { profile.host = c.host.clone() }
+    if c.port is .Some(port) { profile.port = port.to_u64() }
+    if !c.user.is_empty() { profile.user = c.user.clone() }
+    if !c.dbname.is_empty() { profile.dbname = c.dbname.clone() }
+    for param in c.params {
+        if param.key == "sslmode" { profile.sslmode = param.value.clone() }
+        if param.key == "sslrootcert" { profile.sslrootcert = param.value.clone() }
+    }
+    profile.name = "${profile.dbname} @ ${profile.host}"
+    let password = match c.password { .Some(s) => s.clone(), .None => "" }
+    .Some((profile, password))
+}
+
+pub fn encode_profiles(profiles: Vec<model.Profile>) -> str {
+    std.json.encode(model.ProfileFile { profiles: [p.duplicate() for p in profiles] })
+}
+
+/// `.None` when the file is damaged, so the caller can keep it instead of overwriting it.
+pub fn decode_profiles(text: str) -> Option<Vec<model.Profile>> {
+    let file: Option<model.ProfileFile> = try std.json.decode<model.ProfileFile>(text)
+    let .Some(f) = file else { return .None }
+    let out: Vec<model.Profile> = []
+    for p in f.profiles {
+        let next = p.duplicate()
+        // Losing the flag would turn a production profile into an unguarded one.
+        if p.production == .Some(true) { next.env = "prod" }
+        out.push(move next)
+    }
+    .Some(move out)
+}

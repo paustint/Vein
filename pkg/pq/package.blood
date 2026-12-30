@@ -1,0 +1,9 @@
+Package {
+    name: "pq"
+    deps: [Dep { name: "dbcore" }]
+    ffi: Ffi {
+        symbols: ["dbx_*"]
+        linux: Link { c_sources: ["shim.c"], c_flags: ["-std=gnu11", "-I/usr/include/postgresql"], libs: ["pq"] }
+        macos: Link { c_sources: ["shim.c"], c_flags: ["-std=gnu11"], libs: ["pq"], ld_flags: ["-L/opt/homebrew/lib"] }
+    }
+}

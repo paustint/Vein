@@ -1,0 +1,165 @@
+/// Scratch files and `.sql` files opened from anywhere (SQL-02, SQL-03).
+namespace app
+
+pub fn name_field_id() -> ui.Id { app.body_id().child("dialog").child("name") }
+
+/// A path opened from outside the scratch folder.
+pub fn is_path(file: str) -> bool { file.starts_with("/") || file.starts_with("~/") }
+
+/// The folder part of a scratch path, with its `/`; empty at the top.
+pub fn folder_of(file: str) -> str {
+    let parts = std.text.split(file, "/")
+    let out = ""
+    for i in 0..parts.len() {
+        if i + 1 < parts.len() {
+            out.push(parts[i])
+            out.push("/")
+        }
+    }
+    out
+}
+
+/// Whether every part of a relative scratch path can name a file or folder.
+pub fn safe_parts(name: str) -> bool {
+    for part in std.text.split(name, "/") {
+        if part.is_empty() || part.starts_with(".") { return false }
+    }
+    !name.is_empty()
+}
+
+pub fn file_title(file: str) -> str {
+    let parts = std.text.split(file, "/")
+    if parts.is_empty() { file.clone() } else { parts[parts.len() - 1].clone() }
+}
+
+/// Asks the host to reload a tab's file if someone else changed it.
+pub fn check_file(mut x: app.Ctx, w: app.Win, i: u64, discard: bool = false) {
+    if i >= w.tabs.len() || !(w.tabs[i].kind is .Query) || w.tabs[i].query.file.is_empty() { return }
+    // After a conflict the text here is only replaced when the user asks.
+    if w.tabs[i].query.conflicted && !discard { return }
+    x.outbox.push(app.Effect.CheckScratch { win: w.id, tab: w.tabs[i].id, file: w.tabs[i].query.file.clone(), text: w.tabs[i].query.editor.text() })
+}
+
+/// Shows what is on disk now.
+pub fn reloaded(mut t: app.QueryTab, text: str) {
+    let next = editor.State.new(text)
+    t.editor = move next
+    t.spans = app.highlight(t.editor.text_lf())
+    t.conflicted = false
+    t.unsaved = false
+    t.message = "Reloaded: the file changed on disk"
+}
+
+/// The name a typed file name becomes, or why it cannot be used.
+priv fn scratch_name(x: app.Ctx, text: str) -> (str, str) {
+    let name = text.trim().clone()
+    if name.is_empty() { return ("", "Enter a name") }
+    if !app.safe_parts(name) { return ("", "Each part of the name must be there and cannot start with a dot") }
+    if !name.ends_with(".sql") { name.push(".sql") }
+    if x.scratch_files.contains(name) { return ("", "$name already exists") }
+    (name, "")
+}
+
+pub fn accept_name(mut x: app.Ctx, mut w: app.Win) {
+    let dialog = std.mem.replace(mut w.dialog, .Closed)
+    let .FileName { from, text, .. } = move dialog else { return }
+    if from.is_empty() {
+        let path = text.trim().clone()
+        if !path.ends_with(".sql") {
+            w.dialog = .FileName { from: "", text: text.clone(), error: "Only .sql files can be opened" }
+            return
+        }
+        // A bare name means a scratch file.
+        x.outbox.push(app.Effect.OpenScratch { win: w.id, file: move path })
+        return
+    }
+    if text.trim() == from { return }
+    let checked = scratch_name(x, text)
+    if !checked.1.is_empty() {
+        w.dialog = .FileName { from: from.clone(), text: text.clone(), error: checked.1.clone() }
+        return
+    }
+    x.outbox.push(app.Effect.RenameScratch { win: w.id, from: from.clone(), to: checked.0.clone() })
+}
+
+pub fn accept_folder(mut x: app.Ctx, mut w: app.Win) {
+    let dialog = std.mem.replace(mut w.dialog, .Closed)
+    let .FolderName { from, text, .. } = move dialog else { return }
+    let name = text.trim().clone()
+    while name.ends_with("/") { name = name[0..name.len() - 1].clone() }
+    if name == from { return }
+    let error = if !app.safe_parts(name) {
+        "Each part of the name must be there and cannot start with a dot"
+    } else if x.scratch_folders.contains(name) || x.scratch_files.contains(name) {
+        "$name already exists"
+    } else if !from.is_empty() && name.starts_with("$from/") {
+        "A folder cannot move into itself"
+    } else {
+        ""
+    }
+    if !error.is_empty() {
+        w.dialog = .FolderName { from: from.clone(), text: text.clone(), error: error.clone() }
+        return
+    }
+    if from.is_empty() { x.outbox.push(app.Effect.MakeFolder { win: w.id, name: move name }) }
+    else { x.outbox.push(app.Effect.RenameFolder { win: w.id, from: from.clone(), to: move name }) }
+}
+
+pub fn folder_renamed(mut s: app.App, from: str, to: str) {
+    let prefix = "$from/"
+    for k in 0..s.windows.len() {
+        for t in 0..s.windows[k].tabs.len() {
+            let file = s.windows[k].tabs[t].query.file.clone()
+            if file.starts_with(prefix) {
+                let next = "$to/${file[prefix.len()..file.len()]}"
+                s.windows[k].tabs[t].title = app.file_title(next)
+                s.windows[k].tabs[t].query.file = move next
+            }
+            let folder = s.windows[k].tabs[t].query.folder.clone()
+            if folder.starts_with(prefix) { s.windows[k].tabs[t].query.folder = "$to/${folder[prefix.len()..folder.len()]}" }
+        }
+    }
+    s.ctx.outbox.push(app.Effect.ListScratch)
+}
+
+/// New tabs that were to be saved in the folder go to the top instead.
+pub fn folder_deleted(mut s: app.App, name: str) {
+    let prefix = "$name/"
+    for k in 0..s.windows.len() {
+        for t in 0..s.windows[k].tabs.len() {
+            if s.windows[k].tabs[t].query.folder.starts_with(prefix) { s.windows[k].tabs[t].query.folder = "" }
+        }
+    }
+    s.ctx.outbox.push(app.Effect.ListScratch)
+}
+
+pub fn renamed(mut s: app.App, from: str, to: str) {
+    for n in 0..s.ctx.scratch_files.len() {
+        if s.ctx.scratch_files[n] == from { s.ctx.scratch_files[n] = to.clone() }
+    }
+    for k in 0..s.windows.len() {
+        for t in 0..s.windows[k].tabs.len() {
+            if s.windows[k].tabs[t].query.file != from { continue }
+            s.windows[k].tabs[t].query.file = to.clone()
+            s.windows[k].tabs[t].title = app.file_title(to)
+        }
+    }
+    s.ctx.outbox.push(app.Effect.ListScratch)
+}
+
+pub fn deleted(mut s: app.App, file: str) {
+    for k in 0..s.windows.len() {
+        let t: u64 = 0
+        while t < s.windows[k].tabs.len() {
+            if s.windows[k].tabs[t].kind is .Query && s.windows[k].tabs[t].query.file == file {
+                let _ = try s.windows[k].tabs.remove(t)
+                // The same tab stays in front when one before it goes.
+                if (t < s.windows[k].active || s.windows[k].active >= s.windows[k].tabs.len()) && s.windows[k].active > 0 { s.windows[k].active -= 1 }
+            } else {
+                t += 1
+            }
+        }
+    }
+    s.ctx.scratch_files = [f.clone() for f in s.ctx.scratch_files if f != file]
+    s.ctx.outbox.push(app.Effect.ListScratch)
+}

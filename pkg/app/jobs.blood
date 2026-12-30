@@ -1,0 +1,39 @@
+/// Sending statements and remembering what each one was for.
+namespace app
+
+priv fn session(w: app.Win) -> dbcore.ConnKey { dbcore.ConnKey { window: w.id } }
+priv fn metadata(w: app.Win) -> dbcore.ConnKey { dbcore.ConnKey { window: w.id, meta: true } }
+
+pub fn Win.session_key(w: app.Win) -> dbcore.ConnKey { session(w) }
+pub fn Win.meta_key(w: app.Win) -> dbcore.ConnKey { metadata(w) }
+
+/// Queues one statement and returns its job id.
+pub fn send(mut x: app.Ctx, win: u64, key: dbcore.ConnKey, origin: dbcore.Origin, move statement: dbcore.Statement, move purpose: app.Purpose) -> u64 {
+    let job = x.new_job()
+    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta })
+    x.outbox.push(app.Effect.Db { command: dbcore.Command.Run { key, job, origin, statement: move statement } })
+    job
+}
+
+/// Whether the window's session has a statement running or waiting.
+pub fn Ctx.session_busy(c: app.Ctx, win: u64) -> bool {
+    for p in c.pending { if p.win == win && !p.meta { return true } }
+    false
+}
+
+/// A catalog query on the metadata connection.
+pub fn catalog(mut x: app.Ctx, w: app.Win, sql: str, move params: Vec<Option<str>>, move purpose: app.Purpose) -> u64 {
+    app.send(mut x, w.id, w.meta_key(), .Catalog, dbcore.Statement { sql: sql.clone(), params: .Some(move params) }, move purpose)
+}
+
+/// A statement without parameters on the session connection.
+pub fn command(mut x: app.Ctx, w: app.Win, origin: dbcore.Origin, sql: str, move purpose: app.Purpose) -> u64 {
+    app.send(mut x, w.id, w.session_key(), origin, dbcore.Statement { sql: sql.clone() }, move purpose)
+}
+
+/// A parameterized statement on the session connection.
+pub fn bound(mut x: app.Ctx, w: app.Win, origin: dbcore.Origin, move sql: model.Sql, move purpose: app.Purpose, read_only: bool = false) -> u64 {
+    match move sql {
+        model.Sql { text, params } => app.send(mut x, w.id, w.session_key(), origin, dbcore.Statement { sql: move text, params: .Some(move params), read_only }, move purpose)
+    }
+}

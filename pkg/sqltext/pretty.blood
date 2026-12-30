@@ -1,0 +1,72 @@
+/// A simple formatter (SQL-10). It only changes the whitespace between tokens:
+/// where there was none none is needed (other than after a comma), so no token
+/// can be split or joined.
+namespace sqltext
+
+priv const CLAUSES: str = "select from where group order having limit offset union intersect except values set returning join left right inner full cross natural window"
+
+priv fn word_in(list: str, word: str) -> bool {
+    !word.is_empty() && " $list ".contains(" $word ")
+}
+
+/// The text with each clause on its own line and list items indented.
+pub fn format_sql(sql: str) -> str {
+    let out = ""
+    let prev = ""
+    let prev_kind: Option<sqltext.TokenKind> = .None
+    let prev_end: u64 = 0
+    let depth: u64 = 0
+    let betweens: u64 = 0
+    // Whether commas at the top level separate a list worth breaking up.
+    let listing = false
+    for t in sqltext.tokenize(sql) {
+        let text = sql[t.start..t.end].clone()
+        let word = std.text.ascii_lower_str(text.clone())
+        let gap = sql[prev_end..t.start].clone()
+        if prev_kind is .Some(kind) {
+            let clause = depth == 0 && word_in(CLAUSES, word)
+            // `left join`, `delete from`, `distinct from`, `on update set` stay together.
+            if word == "join" && word_in("left right inner full cross natural outer", prev) { clause = false }
+            if word_in("left right", word) && word_in("natural", prev) { clause = false }
+            if word == "from" && (prev == "delete" || prev == "distinct") { clause = false }
+            if word == "group" && prev == "within" { clause = false }
+            let line_comment = kind is .Comment && prev.starts_with("--")
+            let strings = kind is .Str && t.kind is .Str && gap.contains("\n")
+            let comment_line = t.kind is .Comment && gap.contains("\n")
+            if gap.is_empty() {
+                if prev == "," { out.push(if depth == 0 && listing { "\n  " } else { " " }) }
+            } else if prev == ";" {
+                out.push("\n\n")
+            } else if line_comment || strings || comment_line {
+                out.push("\n")
+            } else if clause {
+                out.push("\n")
+            } else if depth == 0 && (word == "and" || word == "or") && betweens == 0 {
+                out.push("\n  ")
+            } else if depth == 0 && listing && prev == "," {
+                out.push("\n  ")
+            } else {
+                out.push(" ")
+            }
+        }
+        if !(t.kind is .Comment) {
+            if word == "(" { depth += 1 }
+            if word == ")" && depth > 0 { depth -= 1 }
+            if depth == 0 {
+                if word == "between" { betweens += 1 }
+                else if word == "and" && betweens > 0 { betweens -= 1 }
+                if word_in("select set returning", word) { listing = true }
+                else if word_in("from where group order having limit offset values insert update delete create alter with", word) { listing = false }
+                if word == ";" {
+                    listing = false
+                    betweens = 0
+                }
+            }
+        }
+        out.push(text)
+        prev = move word
+        prev_kind = .Some(t.kind)
+        prev_end = t.end
+    }
+    out
+}

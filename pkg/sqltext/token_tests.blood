@@ -1,0 +1,72 @@
+namespace sqltext
+
+/// `K:text` per token, joined with `·`.
+fn lexed(sql: str) -> str {
+    let parts: Vec<str> = []
+    for t in tokenize(sql) {
+        let k: view str = match t.kind {
+            .Keyword => "K",
+            .Ident => "I",
+            .Str => "S",
+            .Number => "N",
+            .Comment => "C",
+            .Punct => "P",
+        }
+        let text = sql[t.start..t.end]
+        parts.push("$k:$text")
+    }
+    std.text.join(parts, "·")
+}
+
+test "[SQL-04] keywords, identifiers, numbers and punctuation" {
+    assert lexed(r"SELECT a_1, t.b$x FROM t") == r"K:SELECT·I:a_1·P:,·I:t·P:.·I:b$x·K:FROM·I:t"
+    assert lexed("1 1.5 .5 2e-3 0x1F 1_000 1..2") == "N:1·N:1.5·N:.5·N:2e-3·N:0x1F·N:1_000·N:1·P:..·N:2"
+    assert lexed("a::int<>b->>'k'") == "I:a·P:::·K:int·P:<>·I:b·P:->>·S:'k'"
+    assert lexed(r"x=$1") == r"I:x·P:=·I:$1"
+    assert lexed("") == ""
+    assert lexed(" \n\t ") == ""
+}
+
+test "[SQL-04] strings: doubled quotes, E, B, X and U& forms" {
+    assert lexed("'a''b' 'c\\' d") == "S:'a''b'·S:'c\\'·I:d"
+    assert lexed("E'a\\'b' e'\\\\' x") == "S:E'a\\'b'·S:e'\\\\'·I:x"
+    assert lexed("B'01' X'ff' N'n' U&'d' U&\"e\"") == "S:B'01'·S:X'ff'·S:N'n'·S:U&'d'·I:U&\"e\""
+}
+
+test "[SQL-04] dollar quotes" {
+    assert lexed(r"$$ ; ' $$ x") == r"S:$$ ; ' $$·I:x"
+    assert lexed(r"$fn$ a $$ b $fn$;") == r"S:$fn$ a $$ b $fn$·P:;"
+    assert lexed(r"$a$ unterminated") == r"S:$a$ unterminated"
+    assert lexed(r"a$$ $ b") == r"I:a$$·P:$·I:b"
+}
+
+test "[SQL-04] comments nest and quoted identifiers hide them" {
+    assert lexed("-- a\nb") == "C:-- a·I:b"
+    assert lexed("/* a /* b */ c */ d") == "C:/* a /* b */ c */·I:d"
+    assert lexed("/* open /* */") == "C:/* open /* */"
+    assert lexed("\"a--\"\"b\" '/*'") == "I:\"a--\"\"b\"·S:'/*'"
+    assert lexed("1+--c\n2") == "N:1·P:+·C:--c·N:2"
+    assert lexed("a</*c*/b") == "I:a·P:<·C:/*c*/·I:b"
+}
+
+test "[SQL-04] unterminated input still lexes to the end" {
+    for sql in ["'abc", "\"abc", "E'a\\", "/*", r"$$", r"$"] {
+        let tokens = tokenize(sql)
+        assert tokens[tokens.len() - 1].end == sql.len()
+    }
+}
+
+test "[SQL-04] spans are ordered, in bounds and leave only whitespace between" (seed: u64, mut t: std.Tape) {
+    for trial in 0..200 {
+        let sql = gen_text(mut t, 30)
+        let at: u64 = 0
+        for token in tokenize(sql) {
+            assert token.start >= at
+            assert token.end > token.start && token.end <= sql.len()
+            assert sql[at..token.start].trim().is_empty()
+            assert sql.is_char_boundary(token.start) && sql.is_char_boundary(token.end)
+            at = token.end
+        }
+        assert sql[at..].trim().is_empty()
+    }
+}

@@ -1,0 +1,380 @@
+/// Drawing. Reads state only; every control sends an `app.Act`.
+namespace app
+
+pub const SIDE_W: f32 = 250.0
+pub const LINE_H: f32 = 22.0
+
+pub struct Look {
+    pub plain: ui.StyleId
+    pub item: ui.StyleId
+    pub dim: ui.StyleId
+    pub on: ui.StyleId
+    pub bar: ui.StyleId
+    pub side: ui.StyleId
+    pub page: ui.StyleId
+    pub warn: ui.StyleId
+    pub bad: ui.StyleId
+    pub primary: ui.StyleId
+    pub amber: ui.StyleId
+}
+
+/// A small square of the colour picked for a connection.
+pub fn swatch(mut v: ui.View<app.Act>, key: str, colour: str) {
+    let rgb: u32 = if colour == "red" { 0xd9534f } else if colour == "orange" { 0xe8862e } else if colour == "yellow" { 0xd9c32e } else if colour == "green" { 0x3fa85a } else if colour == "blue" { 0x3b82d6 } else if colour == "purple" { 0x9b59b6 } else { return }
+    let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)) })
+    v.col(key, ui.Box { w: .Fixed(10.0), h: .Fixed(LINE_H), style }) { mut v => v.label("") }
+}
+
+priv fn flat(bg: u32, ink: u32) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(8.0, 3.0)
+        bg: .Some(ui.Color.from_rgb(bg, 1.0))
+        color: .Some(ui.Color.from_rgb(ink, 1.0))
+        font: ui.Font.sized(12.0, 0)
+        clip_children: true
+    }
+}
+
+priv fn looks(mut v: ui.View<app.Act>) -> Look {
+    Look {
+        plain: v.style(flat(0x1c1d21, 0xe6e6e6))
+        item: v.style(flat(0x222429, 0xd6d6d8))
+        dim: v.style(flat(0x222429, 0x808289))
+        on: v.style(flat(0x2b4a7a, 0xffffff))
+        bar: v.style(flat(0x26282e, 0xe6e6e6))
+        side: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x222429, 1.0)), clip_children: true })
+        page: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1c1d21, 1.0)), clip_children: true })
+        warn: v.style(flat(0x7a1f26, 0xffffff))
+        bad: v.style(flat(0x1c1d21, 0xff8a8a))
+        primary: v.style(flat(0x2d63c8, 0xffffff))
+        amber: v.style(flat(0x8a6310, 0xffffff))
+    }
+}
+
+pub fn button(mut v: ui.View<app.Act>, key: str, label: str, style: ui.StyleId, move act: app.Act) {
+    v.button_box(key, label, .Hug, .Fixed(LINE_H), style, move act)
+}
+
+pub fn wide(mut v: ui.View<app.Act>, key: str, label: str, style: ui.StyleId, move act: app.Act) {
+    v.button_box(key, label, .Fill, .Fixed(LINE_H), style, move act)
+}
+
+pub fn text_line(mut v: ui.View<app.Act>, key: str, text: str, style: ui.StyleId) {
+    v.col(key, ui.Box { h: .Fixed(LINE_H), style }) { mut v => v.label(text) }
+}
+
+pub fn bar(mut v: ui.View<app.Act>, key: str, style: ui.StyleId, body: |mut ui.View<app.Act>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed(LINE_H + 6.0), gap: 6.0, style, pad: ui.Insets.xy(6.0, 3.0), align: .Center }, body)
+}
+
+/// Draws one window. `s` is shared by all windows.
+pub fn draw(win: u64, s: app.App, mut v: ui.View<app.Msg>) {
+    let .Some(i) = s.find_window(win) else { return }
+    v.scope("win", { move a: app.Act => app.Msg { win, act: a } }) { mut v =>
+        window(s, i, mut v)
+    }
+}
+
+priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
+    let cmd = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+    v.key(.Char { ch: 'n' }, cmd, .NewWindow)
+    v.key(.Char { ch: 't' }, cmd, .NewQueryTab)
+    v.key(.Char { ch: 'j' }, cmd, .Complete)
+    v.key(.Char { ch: 'y' }, cmd, .QueryHistory)
+    v.key(.Char { ch: 'w' }, cmd, .CloseActiveTab)
+    v.key(.Char { ch: 'p' }, cmd, .OpenPalette)
+    v.key(.Char { ch: 'r' }, cmd, .Refresh)
+    v.key(.Char { ch: 's' }, cmd, .Primary)
+    v.key(.Char { ch: 'l' }, cmd, .FocusSchemaFilter)
+    v.key(.Char { ch: 'l' }, cmd_shift, .ToggleLog)
+    v.key(.Char { ch: 'L' }, cmd_shift, .ToggleLog)
+    v.key(.Char { ch: 'f' }, cmd, .ColumnsDialog)
+    v.key(.Char { ch: 'f' }, cmd_shift, .FocusSearch)
+    v.key(.Char { ch: 'F' }, cmd_shift, .FocusSearch)
+    v.key(.Char { ch: 'e' }, cmd, .FocusWhere)
+    v.key(.Char { ch: 'k' }, cmd, .FilterByCell { exclude: false })
+    v.key(.Char { ch: 'k' }, cmd_shift, .FilterByCell { exclude: true })
+    v.key(.Char { ch: 'K' }, cmd_shift, .FilterByCell { exclude: true })
+    v.key(.Char { ch: 'b' }, cmd, .FollowKey)
+    v.key(.Char { ch: 'i' }, cmd, .ToggleRecord)
+    v.key(.Char { ch: 'o' }, cmd, .OpenFileDialog)
+    v.key(.Char { ch: 'c' }, cmd_shift, .CopySpecial)
+    v.key(.Char { ch: 'C' }, cmd_shift, .CopySpecial)
+    v.key(.Char { ch: ']' }, cmd_shift, .NextTab)
+    v.key(.Char { ch: '[' }, cmd_shift, .PrevTab)
+    v.key(.Char { ch: '}' }, cmd_shift, .NextTab)
+    v.key(.Char { ch: '{' }, cmd_shift, .PrevTab)
+    v.key(.Char { ch: '.' }, cmd, .Cancel)
+    v.key(.Enter, cmd, .RunStatement)
+    v.key(.Enter, cmd_shift, .RunAll)
+    if w.palette.is_some() {
+        v.key(.Escape, ui.Mods {}, .ClosePalette)
+    } else if !(w.dialog is .Closed) {
+        v.key(.Escape, ui.Mods {}, .CloseDialog)
+    } else if w.active < w.tabs.len() && app.shown_suggestion(w, w.tabs[w.active]) {
+        v.key(.Escape, ui.Mods {}, .SuggestClose)
+    }
+    if w.dialog is .History { .. } {
+        v.key(.Up, ui.Mods {}, .HistoryMove { delta: -1 })
+        v.key(.Down, ui.Mods {}, .HistoryMove { delta: 1 })
+        v.key(.Enter, ui.Mods {}, .HistoryAccept)
+    }
+    if w.dialog is .CopyAs { .. } {
+        v.key(.Char { ch: '1' }, ui.Mods {}, .CopyAs { format: .Tsv })
+        v.key(.Char { ch: '2' }, ui.Mods {}, .CopyAs { format: .Csv })
+        v.key(.Char { ch: '3' }, ui.Mods {}, .CopyAs { format: .Json })
+        v.key(.Char { ch: '4' }, ui.Mods {}, .CopyAs { format: .Insert })
+        v.key(.Char { ch: '5' }, ui.Mods {}, .CopyAs { format: .Update })
+        v.key(.Char { ch: '6' }, ui.Mods {}, .CopyAs { format: .InList })
+        v.key(.Char { ch: '7' }, ui.Mods {}, .CopyAs { format: .Where })
+        v.key(.Char { ch: '8' }, ui.Mods {}, .CopyAs { format: .Markdown })
+    }
+}
+
+priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
+    let w = s.windows[i]
+    let l = looks(mut v)
+    shortcuts(w, mut v)
+    // The palette and completion lie over the page, which stays where it is.
+    v.stack("all", ui.Box { h: .Fill }) { mut v =>
+    v.col("page", ui.Box { h: .Fill, style: l.page }) { mut v =>
+        if w.conn is .Connected {
+            let access = if w.profile.read_only { " (read-only)" } else { "" }
+            if w.profile.production() {
+                v.col("prod", ui.Box { h: .Fixed(LINE_H), style: l.warn }) { mut v => v.label("PRODUCTION connection$access") }
+            } else if w.profile.env == "staging" {
+                v.col("staging", ui.Box { h: .Fixed(LINE_H), style: l.amber }) { mut v => v.label("STAGING connection$access") }
+            } else if w.profile.read_only {
+                v.col("locked", ui.Box { h: .Fixed(LINE_H), style: l.bar }) { mut v => v.label("Read-only connection") }
+            }
+        }
+        // Keep the workspace while reconnecting, so tabs and staged edits stay in view.
+        let keep = !w.tabs.is_empty() || w.sidebar.stale
+        if w.editing_connection && keep && !(w.conn is .Connected) && w.dialog is .Closed {
+            v.col("back", ui.Box { h: .Fixed(LINE_H), style: l.bar }) { mut v =>
+                button(mut v, "tabs", "Back to tabs", l.item, .EditConnection { open: false })
+                if !w.conn_error.is_empty() { v.label(w.conn_error) }
+            }
+            connect_screen(s, i, l, mut v)
+        } else if w.conn is .Connected || keep {
+            workspace(s, i, l, mut v)
+        } else if w.dialog is .Closed {
+            connect_screen(s, i, l, mut v)
+        } else {
+            v.col("body", ui.Box { h: .Fill }) { mut v => app.dialog(s, i, l, mut v) }
+        }
+    }
+    if w.palette.is_some() || w.completion.is_some() {
+        v.col("float", ui.Box { h: .Hug }) { mut v =>
+            if w.palette.is_some() { palette(s, i, l, mut v) }
+            // Only for the tab it was opened on.
+            if w.completion is .Some(c) && w.active < w.tabs.len() && w.tabs[w.active].id == c.tab { app.completion_panel(w, l, mut v) }
+        }
+    }
+    }
+}
+
+priv const PALETTE_ROWS: u64 = 14
+
+priv fn palette(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let .Some(p) = s.windows[i].palette else { return }
+    let items = app.palette_items(s, i)
+    let first = if p.selected >= PALETTE_ROWS { p.selected - PALETTE_ROWS + 1 } else { 0 }
+    let shown = std.num.max(std.num.min(items.len(), PALETTE_ROWS), 1)
+    v.col("palette", ui.Box { h: .Fixed(30.0 + shown.to_f64().to_f32() * LINE_H + 4.0), style: l.side }) { mut v =>
+        v.field("query", "Tables, schemas, scratch files and commands", p.query, ui.FieldSpec { h: .Fixed(30.0) }, { move t => app.Act.PaletteText { text: t } })
+        v.on_key(.Up, ui.Mods {}, app.Act.PaletteMove { delta: -1 })
+        v.on_key(.Down, ui.Mods {}, app.Act.PaletteMove { delta: 1 })
+        v.on_key(.Enter, ui.Mods {}, app.Act.PaletteAccept)
+        v.on_key(.Escape, ui.Mods {}, app.Act.ClosePalette)
+        v.on_key(.Enter, ui.Mods { cmd: true }, app.Act.PalettePin)
+        v.on_key(.Backspace, ui.Mods { cmd: true }, app.Act.PaletteHide)
+        for n in first..std.num.min(items.len(), first + PALETTE_ROWS) {
+            let marker = if n == p.selected { "> " } else { "  " }
+            let hint = if items[n].hint.is_empty() { "" } else { "    (${items[n].hint})" }
+            wide(mut v, "p$n", "$marker${items[n].label}$hint", if n == p.selected { l.on } else { l.item }, .PalettePick { index: n })
+        }
+        if items.is_empty() { text_line(mut v, "none", "Nothing matches", l.dim) }
+    }
+}
+
+priv fn connect_screen(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let w = s.windows[i]
+    v.row("connect", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
+        v.col("saved", ui.Box { w: .Fixed(360.0), h: .Fill, gap: 2.0 }) { mut v =>
+            text_line(mut v, "title", "Saved connections", l.dim)
+            if !s.profiles.is_empty() {
+                v.field("search", "Search connections", w.conn_search, ui.FieldSpec { h: .Fixed(28.0) }, { move t => app.Act.ConnSearch { text: t } })
+            }
+            let folder = ""
+            for p in app.listed_profiles(s, i) {
+                let profile = s.profiles[p]
+                if profile.folder != folder {
+                    folder = profile.folder.clone()
+                    text_line(mut v, "folder$p", folder, l.dim)
+                }
+                v.row_ix(p, ui.Box { h: .Fixed(LINE_H), gap: 2.0 }) { mut v =>
+                    let tag = if profile.env == "dev" { "" } else { "[${profile.env}] " }
+                    let look = if profile.production() { l.warn } else if profile.env == "staging" { l.amber } else { l.item }
+                    swatch(mut v, "colour", profile.colour)
+                    wide(mut v, "use", "$tag${profile.name}", look, .UseProfile { index: p })
+                    button(mut v, "edit", "Edit", l.dim, .EditProfile { index: p })
+                    button(mut v, "duplicate", "Dup", l.dim, .DuplicateProfile { index: p })
+                    button(mut v, "url", "URL", l.dim, .CopyProfileUrl { index: p })
+                    button(mut v, "forget", "Del", l.dim, .AskForgetProfile { index: p })
+                }
+            }
+        }
+        v.col("form", ui.Box { w: .Fixed(420.0), h: .Fill, gap: 3.0 }) { mut v =>
+            v.field("url", "postgres:// URL", w.form.url, ui.FieldSpec { h: .Fixed(28.0) }, { move t => app.Act.FormUrl { text: t } })
+            button(mut v, "apply_url", "Fill from URL", l.item, .ApplyUrl)
+            let spec = ui.FieldSpec { h: .Fixed(28.0) }
+            if !w.form.editing.is_empty() { text_line(mut v, "editing", "Editing ${w.form.editing}", l.dim) }
+            v.field("name", "Name", w.form.name, spec, { move t => app.Act.FormName { text: t } })
+            v.field("folder", "Folder", w.form.folder, spec, { move t => app.Act.FormFolder { text: t } })
+            v.field("host", "Host", w.form.host, spec, { move t => app.Act.FormHost { text: t } })
+            v.field("port", "Port", w.form.port, spec, { move t => app.Act.FormPort { text: t } })
+            v.field("user", "User", w.form.user, spec, { move t => app.Act.FormUser { text: t } })
+            v.field("password", "Password", model.mask(w.form.password), spec, { move t => app.Act.FormPassword { text: t } })
+            v.field("dbname", "Database", w.form.dbname, spec, { move t => app.Act.FormDbname { text: t } })
+            v.field("sslmode", "SSL mode", w.form.sslmode, spec, { move t => app.Act.FormSslmode { text: t } })
+            v.field("rootcert", "SSL root certificate file", w.form.sslrootcert, spec, { move t => app.Act.FormRootCert { text: t } })
+            v.field("ssh", "SSH tunnel through (host or user@host)", w.form.ssh, spec, { move t => app.Act.FormSsh { text: t } })
+            v.field("startup", "Startup SQL", w.form.startup_sql, spec, { move t => app.Act.FormStartup { text: t } })
+            let env = if w.form.env == "prod" { "Environment: prod (red, asks before writes, manual commit)" } else { "Environment: ${w.form.env}" }
+            button(mut v, "env", env, if w.form.env == "prod" { l.warn } else if w.form.env == "staging" { l.amber } else { l.item }, .CycleEnv)
+            v.row("colour_row", ui.Box { h: .Fixed(LINE_H), gap: 6.0 }) { mut v =>
+                let name = if w.form.colour.is_empty() { "none" } else { w.form.colour.clone() }
+                button(mut v, "colour", "Colour: $name", l.item, .CycleColour)
+                swatch(mut v, "picked", w.form.colour)
+            }
+            let ro = if w.form.read_only { "[x] Read-only" } else { "[ ] Read-only" }
+            button(mut v, "readonly", ro, l.item, .ToggleReadOnly)
+            v.row("actions", ui.Box { h: .Fixed(LINE_H), gap: 8.0 }) { mut v =>
+                button(mut v, "connect", "Connect", l.primary, .Connect)
+                button(mut v, "save", "Save", l.item, .SaveProfile)
+                button(mut v, "new", "New", l.item, .NewConnection)
+            }
+            let status = if w.conn is .Connecting {
+                "Connecting…"
+            } else if !w.form.error.is_empty() {
+                w.form.error.clone()
+            } else if !w.conn_error.is_empty() {
+                w.conn_error.clone()
+            } else {
+                w.status.clone()
+            }
+            v.col("status", ui.Box { style: l.bad }) { mut v => v.label(status) }
+        }
+    }
+}
+
+priv fn workspace(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    v.row("cols", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+        app.sidebar(s, i, l, mut v)
+        v.col("main", ui.Box { h: .Fill }) { mut v =>
+            tab_bar(s.windows[i], l, mut v)
+            let body_h: ui.Sizing = .Fill
+            v.col("body", ui.Box { h: body_h }) { mut v =>
+                let w = s.windows[i]
+                if !(w.dialog is .Closed) {
+                    app.dialog(s, i, l, mut v)
+                } else if w.active < w.tabs.len() {
+                    if w.tabs[w.active].kind is .Table {
+                        app.table_tab(s, i, l, mut v)
+                    } else {
+                        app.query_tab(s, i, l, mut v)
+                    }
+                } else {
+                    text_line(mut v, "empty", "Open a table from the sidebar, press cmd-P to search, or cmd-T for a new query.", l.dim)
+                }
+            }
+            if s.windows[i].show_log { log_panel(s, i, l, mut v) }
+            status_bar(s.windows[i], l, mut v)
+        }
+        if s.windows[i].show_record { app.record_panel(s.windows[i], l, mut v) }
+    }
+}
+
+priv fn tab_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    bar(mut v, "tabs", l.bar) { mut v =>
+        for n in 0..w.tabs.len() {
+            let t = w.tabs[n]
+            let dirty = if t.kind is .Table && !t.table.staged.is_empty() { " *" } else { "" }
+            button(mut v, "tab${t.id}", "${t.title}$dirty", if n == w.active { l.on } else { l.item }, .SelectTab { index: n })
+            button(mut v, "x${t.id}", "x", l.dim, .CloseTab { tab: t.id })
+        }
+        button(mut v, "new", "+ Query", l.item, .NewQueryTab)
+    }
+}
+
+priv fn log_panel(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let chosen = s.windows[i].log_origin.clone()
+    v.col("log", ui.Box { h: .Fixed(9.0 * LINE_H), style: l.side }) { mut v =>
+        bar(mut v, "filters", l.bar) { mut v =>
+            v.label("Statement log (cmd-shift-L)")
+            for origin in ["", "user", "data", "edit", "catalog", "system"] {
+                let name = if origin.is_empty() { "all" } else { origin }
+                button(mut v, "o_$name", name, if chosen == origin { l.on } else { l.item }, .LogFilter { origin: origin.clone() })
+            }
+        }
+        let shown: Vec<u64> = []
+        let k = s.log.len()
+        while k > 0 && shown.len() < 7 {
+            k -= 1
+            if chosen.is_empty() || s.log[k].origin == chosen { shown.push(k) }
+        }
+        let n = shown.len()
+        while n > 0 {
+            n -= 1
+            let e = s.log[shown[n]]
+            let outcome = if e.error.is_empty() { "${e.rows} rows" } else { e.error.clone() }
+            let sql = grid.display_text(e.sql, 90)
+            text_line(mut v, "e${shown[n]}", "${e.origin}  ${e.ms} ms  $outcome  $sql", if e.error.is_empty() { l.item } else { l.bad })
+        }
+    }
+}
+
+priv fn status_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    bar(mut v, "status", if w.profile.production() && w.conn is .Connected { l.warn } else { l.bar }) { mut v =>
+        let conn = match w.conn {
+            .Connected => "${w.profile.user}@${w.profile.host}:${w.profile.port}/${w.profile.dbname}"
+            .Connecting => "Connecting…"
+            .Failed => "Failed: ${w.conn_error}"
+            .Disconnected => if w.conn_error.is_empty() { "Disconnected" } else { w.conn_error.clone() }
+        }
+        if w.conn is .Connected { swatch(mut v, "colour", w.profile.colour) }
+        v.label(conn)
+        if w.conn is .Connected {
+            button(mut v, "disconnect", "Disconnect", l.dim, .Disconnect)
+            button(mut v, "manual", if w.manual { "Manual commit" } else { "Auto commit" }, l.item, .ToggleManual)
+        } else {
+            button(mut v, "reconnect", "Reconnect", l.primary, .Connect)
+            if !w.tabs.is_empty() { button(mut v, "edit", "Edit connection", l.item, .EditConnection { open: true }) }
+        }
+        let age = w.tx_age()
+        match w.tx {
+            .InTransaction => {
+                text_line_hug(mut v, "IN TRANSACTION $age", l.warn)
+                button(mut v, "commit", "Commit", l.primary, .Commit)
+                button(mut v, "rollback", "Rollback", l.item, .Rollback)
+            }
+            .Failed => {
+                text_line_hug(mut v, "TRANSACTION FAILED $age", l.warn)
+                button(mut v, "rollback", "Rollback", l.primary, .Rollback)
+            }
+            .Idle => {
+                text_line_hug(mut v, "TX: idle", l.dim)
+                button(mut v, "begin", "Begin", l.dim, .Begin)
+            }
+            _ => {}
+        }
+        button(mut v, "logbtn", "Log", l.dim, .ToggleLog)
+        v.label(w.status)
+    }
+}
+
+priv fn text_line_hug(mut v: ui.View<app.Act>, text: str, style: ui.StyleId) {
+    v.col("tx", ui.Box { w: .Hug, h: .Fixed(LINE_H), style }) { mut v => v.label(text) }
+}

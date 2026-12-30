@@ -1,0 +1,504 @@
+/// A parent view with two editors, driven only through real `ui.Input` events.
+namespace editor
+
+priv enum Pane {
+    Left { msg: editor.Msg }
+    Right { msg: editor.Msg }
+    /// A window shortcut of the parent.
+    Run
+}
+
+priv struct Host {
+    left: editor.State
+    right: editor.State
+    spans: Vec<editor.Span> = []
+    clipboard: str = ""
+    runs: u64 = 0
+}
+
+priv fn host(left: str, right: str) -> Host {
+    Host { left: State.new(left), right: State.new(right) }
+}
+
+priv fn host_draw(h: Host, mut v: ui.View<Pane>) {
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        v.label("toolbar")
+        v.key(.Enter, ui.Mods { cmd: true }, .Run)
+        v.row("root", ui.Box { h: .Fill }) { mut v =>
+            v.col("a", ui.Box { h: .Fill }) { mut v =>
+                v.scope("left", |move m: editor.Msg| -> Pane { .Left(move m) }) { mut c => editor.draw(h.left, h.spans.view_of(), mut c) }
+            }
+            v.col("b", ui.Box { h: .Fill }) { mut v =>
+                v.scope("right", |move m: editor.Msg| -> Pane { .Right(move m) }) { mut c => editor.draw(h.right, [], mut c) }
+            }
+        }
+    }
+}
+
+/// The app's `update`: forwards to the addressed editor and performs its effects.
+priv fn host_on(mut h: Host, move p: Pane, move cmds: ui.Cmds<Pane>) -> ui.Cmds<Pane> {
+    let fx: Option<editor.Effect> = .None
+    let left = true
+    match move p {
+        .Run => { h.runs += 1 }
+        .Left { msg } => { fx = editor.update(mut h.left, move msg) }
+        .Right { msg } => {
+            left = false
+            fx = editor.update(mut h.right, move msg)
+        }
+    }
+    if fx is .Some(e) {
+        match e {
+            .WriteClipboard { text } => h.clipboard = text.clone()
+            .ReadClipboard => {
+                let paste = editor.Msg { act: .Paste { text: h.clipboard.clone() } }
+                if left { cmds.send(.Left(move paste)) } else { cmds.send(.Right(move paste)) }
+            }
+        }
+    }
+    move cmds
+}
+
+priv fn open_scene() -> ui.Scene<Pane> { ui.Scene.open<Pane>(8192, 1000.0, 360.0) }
+
+priv fn paint(mut w: ui.Scene<Pane>, h: Host) {
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, host_draw)
+}
+
+priv fn send(mut w: ui.Scene<Pane>, mut h: Host, move ev: ui.Input) {
+    w.input_with(mut h, ev, host_draw, host_on)
+    paint(mut w, h)
+}
+
+priv fn screen(w: ui.Scene<Pane>) -> str {
+    std.text.from_utf8(w.a11y.curr.name_bytes().to_vec()) catch { std.Malformed { .. } => "?" }
+}
+
+priv fn area(w: ui.Scene<Pane>, right: bool) -> ui.Rect {
+    let col = if right { "b" } else { "a" }
+    let pane = if right { "right" } else { "left" }
+    let id = editor.area_id(ui.key("page").child("root").child(col).child(pane))
+    w.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+/// Headless runs have no font host, so measurement falls back to 0.6 em of the 13 pt font.
+const CELL: f32 = 7.8
+
+/// The window point at display column `col` of screen row `row`.
+priv fn at(w: ui.Scene<Pane>, right: bool, row: u64, col: f32) -> (f32, f32) {
+    let r = area(w, right)
+    let adv = CELL
+    (r.x + 6.0 * adv + col * adv, r.y + row.to_f32() * editor.LINE_H + 9.0)
+}
+
+priv fn click(mut w: ui.Scene<Pane>, mut h: Host, right: bool, row: u64, col: f32) {
+    let (x, y) = at(w, right, row, col)
+    send(mut w, mut h, .Down { x, y })
+    send(mut w, mut h, .Up { x, y })
+}
+
+priv fn start(left: str, right: str) -> (Host, ui.Scene<Pane>) {
+    let h = host(left, right)
+    let w = open_scene()
+    paint(mut w, h)
+    paint(mut w, h)
+    (move h, move w)
+}
+
+priv fn key(mut w: ui.Scene<Pane>, mut h: Host, k: ui.KeyIn, m: ui.Mods) {
+    send(mut w, mut h, .Key { key: k, mods: m })
+}
+
+priv fn plain(mut w: ui.Scene<Pane>, mut h: Host, k: ui.KeyIn) { key(mut w, mut h, k, ui.Mods {}) }
+
+priv fn cmd(mut w: ui.Scene<Pane>, mut h: Host, ch: u32) {
+    key(mut w, mut h, .Char { ch }, ui.Mods { cmd: true })
+}
+
+priv fn kind_in(mut w: ui.Scene<Pane>, mut h: Host, text: str) {
+    send(mut w, mut h, .Commit { text: text.clone() })
+}
+
+test "[SQL-04] two embedded editors keep separate text, focus and selection" {
+    let (h, w) = start("select 1", "from two")
+    let l = area(w, false)
+    let r = area(w, true)
+    assert l.w > 300.0 && l.h > 300.0 && r.x >= l.x + l.w - 1.0
+    assert screen(w).contains("select 1")
+    assert screen(w).contains("from two")
+    click(mut w, mut h, false, 0, 8.0)
+    kind_in(mut w, mut h, "0")
+    assert h.left.text() == "select 10"
+    assert h.right.text() == "from two"
+    assert h.left.focused && !h.right.focused
+    click(mut w, mut h, true, 0, 0.0)
+    kind_in(mut w, mut h, ">")
+    assert h.right.text() == ">from two"
+    assert h.left.text() == "select 10"
+    assert h.right.focused && !h.left.focused
+    assert screen(w).contains(">from two")
+}
+
+test "[SQL-04] line numbers show and only visible lines are declared" {
+    let text = ""
+    for i in 0..5000 { text.push("row_${i}\n") }
+    let (h, w) = start(text, "")
+    let shown = screen(w)
+    assert shown.contains("row_0")
+    assert shown.contains("row_19")
+    assert shown.contains("  1")
+    assert !shown.contains("row_200")
+    assert w.a11y_count() < 800
+    click(mut w, mut h, false, 0, 0.0)
+    key(mut w, mut h, .Down, ui.Mods { cmd: true })
+    assert h.left.caret() == h.left.text_lf().len()
+    let end = screen(w)
+    assert end.contains("row_4999")
+    assert end.contains("5001")
+    assert !end.contains("row_10 ")
+    assert w.a11y_count() < 800
+}
+
+test "[SQL-04] the view follows the caret down and back up" {
+    let text = ""
+    for i in 0..200 { text.push("line${i}!\n") }
+    let (h, w) = start(text, "")
+    click(mut w, mut h, false, 0, 0.0)
+    assert h.left.rows == 19
+    for _i in 0..25 { plain(mut w, mut h, .Down) }
+    assert h.left.top == 7
+    assert screen(w).contains("line25!")
+    assert !screen(w).contains("line5!")
+    for _i in 0..25 { plain(mut w, mut h, .Up) }
+    assert h.left.top == 0
+    assert screen(w).contains("line0!")
+}
+
+test "[SQL-04] arrows, word, line and document moves use macOS modifiers" {
+    let (h, w) = start("select a_b, cc\nfrom t\nwhere x = 1", "")
+    click(mut w, mut h, false, 0, 0.0)
+    plain(mut w, mut h, .Right)
+    assert h.left.caret() == 1
+    key(mut w, mut h, .Right, ui.Mods { opt: true })
+    assert h.left.caret() == 6
+    key(mut w, mut h, .Right, ui.Mods { opt: true })
+    assert h.left.caret() == 10
+    key(mut w, mut h, .Left, ui.Mods { opt: true })
+    assert h.left.caret() == 7
+    key(mut w, mut h, .Right, ui.Mods { cmd: true })
+    assert h.left.caret() == 14
+    plain(mut w, mut h, .Down)
+    assert h.left.caret() == 21
+    // The goal column survives the short line.
+    plain(mut w, mut h, .Down)
+    let (line, col) = h.left.caret_position()
+    assert line == 2 && col == 11
+    key(mut w, mut h, .Left, ui.Mods { cmd: true })
+    assert h.left.caret() == 22
+    key(mut w, mut h, .Up, ui.Mods { cmd: true })
+    assert h.left.caret() == 0
+    key(mut w, mut h, .Char { ch: 101 }, ui.Mods { ctrl: true })
+    assert h.left.caret() == 14
+    key(mut w, mut h, .Char { ch: 97 }, ui.Mods { ctrl: true })
+    assert h.left.caret() == 0
+}
+
+test "[SQL-04] shift extends the selection and typing replaces it" {
+    let (h, w) = start("select one", "")
+    click(mut w, mut h, false, 0, 7.0)
+    key(mut w, mut h, .Right, ui.Mods { opt: true, shift: true })
+    assert h.left.selected_text() == "one"
+    key(mut w, mut h, .Left, ui.Mods { shift: true })
+    assert h.left.selected_text() == "on"
+    plain(mut w, mut h, .Right)
+    assert !h.left.has_selection()
+    key(mut w, mut h, .Left, ui.Mods { cmd: true, shift: true })
+    assert h.left.selected_text() == "select on"
+    kind_in(mut w, mut h, "x")
+    assert h.left.text() == "xe"
+}
+
+test "[SQL-04] click places the caret, drag selects, double-click takes a word, triple a line" {
+    let (h, w) = start("select name from users\nwhere id = 1\nlast", "")
+    click(mut w, mut h, false, 1, 6.2)
+    assert h.left.caret() == 29
+    let (x0, y0) = at(w, false, 0, 7.0)
+    let (x1, y1) = at(w, false, 1, 5.0)
+    send(mut w, mut h, .Down { x: x0, y: y0 })
+    send(mut w, mut h, .Move { x: x1, y: y1 })
+    send(mut w, mut h, .Up { x: x1, y: y1 })
+    assert h.left.selected_text() == "name from users\nwhere"
+    // Moving after release does not extend.
+    send(mut w, mut h, .Move { x: x0, y: y0 })
+    assert h.left.selected_text() == "name from users\nwhere"
+    click(mut w, mut h, false, 0, 18.5)
+    click(mut w, mut h, false, 0, 18.5)
+    assert h.left.selected_text() == "users"
+    click(mut w, mut h, false, 0, 18.5)
+    assert h.left.selected_text() == "select name from users\n"
+    // Below the last line lands at the end of the document.
+    click(mut w, mut h, false, 10, 1.0)
+    assert h.left.caret() == h.left.text_lf().len()
+}
+
+test "[SQL-04] clicking a line number selects the line; shift-click extends" {
+    let (h, w) = start("aaa\nbbb\nccc", "")
+    let r = area(w, false)
+    send(mut w, mut h, .Down { x: r.x + 4.0, y: r.y + 27.0 })
+    send(mut w, mut h, .Up { x: r.x + 4.0, y: r.y + 27.0 })
+    assert h.left.selected_text() == "bbb\n"
+    // Headless `Input.Down` carries no modifiers, so shift-click is checked at the message level.
+    let _ = editor.update(mut h.left, editor.Msg { act: .Select { anchor: 1, caret: 1 } })
+    let _ = editor.update(mut h.left, editor.Msg { act: .Press { line: 2, cell: 2.0, clicks: 1, shift: true, gutter: false } })
+    assert h.left.selected_text() == "aa\nbbb\ncc"
+}
+
+test "[SQL-04] typing, backspace, forward delete and word delete" {
+    let (h, w) = start("", "")
+    click(mut w, mut h, false, 0, 0.0)
+    kind_in(mut w, mut h, "select")
+    plain(mut w, mut h, .Space)
+    kind_in(mut w, mut h, "alpha beta")
+    assert h.left.text() == "select alpha beta"
+    assert screen(w).contains("select alpha beta")
+    plain(mut w, mut h, .Backspace)
+    assert h.left.text() == "select alpha bet"
+    key(mut w, mut h, .Backspace, ui.Mods { opt: true })
+    assert h.left.text() == "select alpha "
+    key(mut w, mut h, .Backspace, ui.Mods { cmd: true })
+    assert h.left.text() == ""
+    kind_in(mut w, mut h, "abc def")
+    key(mut w, mut h, .Left, ui.Mods { cmd: true })
+    plain(mut w, mut h, .Delete)
+    assert h.left.text() == "bc def"
+    key(mut w, mut h, .Delete, ui.Mods { opt: true })
+    assert h.left.text() == " def"
+}
+
+test "[SQL-04] enter keeps the indentation; tab and shift-tab indent and outdent" {
+    let (h, w) = start("select\n    a,", "")
+    click(mut w, mut h, false, 1, 6.0)
+    plain(mut w, mut h, .Enter)
+    kind_in(mut w, mut h, "b")
+    assert h.left.text() == "select\n    a,\n    b"
+    plain(mut w, mut h, .Tab)
+    assert h.left.text() == "select\n    a,\n    b   "
+    key(mut w, mut h, .Up, ui.Mods { cmd: true })
+    key(mut w, mut h, .Down, ui.Mods { cmd: true, shift: true })
+    plain(mut w, mut h, .Tab)
+    assert h.left.text() == "    select\n        a,\n        b   "
+    assert h.left.selected_text() == h.left.text()
+    key(mut w, mut h, .Tab, ui.Mods { shift: true })
+    assert h.left.text() == "select\n    a,\n    b   "
+    cmd(mut w, mut h, 122)
+    assert h.left.text() == "    select\n        a,\n        b   "
+}
+
+test "[SQL-04] undo and redo step by word and restore the selection" {
+    let (h, w) = start("", "")
+    click(mut w, mut h, false, 0, 0.0)
+    for c in ["s", "e", "l", " ", "n", "o", "w"] { kind_in(mut w, mut h, c) }
+    assert h.left.text() == "sel now"
+    cmd(mut w, mut h, 122)
+    assert h.left.text() == "sel "
+    assert h.left.caret() == 4
+    cmd(mut w, mut h, 122)
+    assert h.left.text() == ""
+    cmd(mut w, mut h, 122)
+    assert h.left.text() == ""
+    key(mut w, mut h, .Char { ch: 122 }, ui.Mods { cmd: true, shift: true })
+    assert h.left.text() == "sel "
+    key(mut w, mut h, .Char { ch: 90 }, ui.Mods { cmd: true, shift: true })
+    assert h.left.text() == "sel now"
+    key(mut w, mut h, .Left, ui.Mods { opt: true, shift: true })
+    plain(mut w, mut h, .Backspace)
+    assert h.left.text() == "sel "
+    cmd(mut w, mut h, 122)
+    assert h.left.text() == "sel now"
+    assert h.left.selected_text() == "now"
+    assert screen(w).contains("sel now")
+}
+
+test "[SQL-04] select all, copy, cut and paste go through effects" {
+    let (h, w) = start("one\ntwo", "")
+    click(mut w, mut h, false, 0, 0.0)
+    cmd(mut w, mut h, 99)
+    assert h.clipboard == ""
+    cmd(mut w, mut h, 97)
+    assert h.left.selected_text() == "one\ntwo"
+    cmd(mut w, mut h, 99)
+    assert h.clipboard == "one\ntwo"
+    cmd(mut w, mut h, 120)
+    assert h.left.text() == ""
+    cmd(mut w, mut h, 118)
+    assert h.left.text() == "one\ntwo"
+    click(mut w, mut h, true, 0, 0.0)
+    h.clipboard = "a\r\nb"
+    cmd(mut w, mut h, 118)
+    assert h.right.text() == "a\nb"
+    assert screen(w).contains("b")
+}
+
+test "[SQL-04] IME marked text shows in place and commits once" {
+    let (h, w) = start("ab cd", "")
+    click(mut w, mut h, false, 0, 2.0)
+    send(mut w, mut h, .Preedit { text: "にほ" })
+    assert h.left.composing == "にほ"
+    assert h.left.text() == "ab cd"
+    assert screen(w).contains("に")
+    assert screen(w).contains("ほ")
+    send(mut w, mut h, .Commit { text: "日本", composed: true })
+    assert h.left.composing == ""
+    assert h.left.text() == "ab日本 cd"
+}
+
+test "[SQL-04] multi-byte text: caret, delete and clicks stay on grapheme edges" {
+    let (h, w) = start("é👨‍👩‍👧x 日本\nnaïve", "")
+    click(mut w, mut h, false, 0, 0.0)
+    plain(mut w, mut h, .Right)
+    assert h.left.caret() == 2
+    plain(mut w, mut h, .Right)
+    assert h.left.caret() == 20
+    plain(mut w, mut h, .Backspace)
+    assert h.left.text() == "éx 日本\nnaïve"
+    // "éx " is three cells, so column 5 is between the two wide characters.
+    click(mut w, mut h, false, 0, 5.0)
+    assert h.left.caret() == 7
+    kind_in(mut w, mut h, "-")
+    assert h.left.text() == "éx 日-本\nnaïve"
+    plain(mut w, mut h, .Down)
+    plain(mut w, mut h, .Delete)
+    assert screen(w).contains("é")
+    let _ = editor.update(mut h.left, editor.Msg { act: .Select { anchor: 1, caret: 1 } })
+    assert h.left.caret() == 0
+}
+
+test "[SQL-04] highlight spans split the line into styled runs on the cell grid" {
+    let (h, w) = start("select 'é x' -- hi\n\tfrom", "")
+    h.spans = [
+        editor.Span { start: 0, end: 6, kind: .Keyword },
+        editor.Span { start: 7, end: 13, kind: .String },
+        editor.Span { start: 14, end: 19, kind: .Comment },
+        editor.Span { start: 21, end: 25, kind: .Keyword },
+    ]
+    paint(mut w, h)
+    let segs = editor.segments(h.left, h.spans.view_of(), 0, 100)
+    assert segs[0] == editor.Segment { text: "select", kind: .Keyword, cell: 0, cells: 6 }
+    assert segs[1] == editor.Segment { text: " ", kind: .Plain, cell: 6, cells: 1 }
+    assert segs[2] == editor.Segment { text: "'", kind: .String, cell: 7, cells: 1 }
+    assert segs[3] == editor.Segment { text: "é", kind: .String, cell: 8, cells: 1 }
+    assert segs[4] == editor.Segment { text: " x'", kind: .String, cell: 9, cells: 3 }
+    assert segs[6].kind == .Comment
+    let tabbed = editor.segments(h.left, h.spans.view_of(), 1, 100)
+    assert tabbed[0] == editor.Segment { text: "    ", kind: .Plain, cell: 0, cells: 4 }
+    assert tabbed[1] == editor.Segment { text: "from", kind: .Keyword, cell: 4, cells: 4 }
+    assert screen(w).contains("select")
+    assert screen(w).contains("-- hi")
+}
+
+test "[SQL-04] long lines scroll sideways with the caret and the wheel" {
+    let long = ""
+    for i in 0..400 { long.push("c${i} ") }
+    let (h, w) = start(long, "")
+    click(mut w, mut h, false, 0, 0.0)
+    assert screen(w).contains("c0 c1")
+    assert !screen(w).contains("c399")
+    key(mut w, mut h, .Right, ui.Mods { cmd: true })
+    assert h.left.left > 1000
+    assert screen(w).contains("c399")
+    assert !screen(w).contains("c0 c1")
+    let (x, y) = at(w, false, 0, 1.0)
+    send(mut w, mut h, .Wheel { x, y, dy: 0.0, dx: -100000.0 })
+    assert h.left.left == 0
+    assert screen(w).contains("c0 c1")
+}
+
+test "[SQL-04] the wheel scrolls without moving the caret" {
+    let text = ""
+    for i in 0..100 { text.push("v${i};\n") }
+    let (h, w) = start(text, "")
+    click(mut w, mut h, false, 0, 1.0)
+    let (x, y) = at(w, false, 2, 1.0)
+    send(mut w, mut h, .Wheel { x, y, dy: 180.0 })
+    assert h.left.top == 10
+    assert h.left.caret() == 1
+    assert screen(w).contains("v10;")
+    assert !screen(w).contains("v9;")
+    click(mut w, mut h, false, 0, 0.0)
+    assert h.left.caret_position().0 == 10
+}
+
+test "[SQL-04] keys the editor does not use reach the parent" {
+    let (h, w) = start("x", "")
+    click(mut w, mut h, false, 0, 1.0)
+    let before = h.left.revision()
+    key(mut w, mut h, .Enter, ui.Mods { cmd: true })
+    assert h.runs == 1
+    cmd(mut w, mut h, 116)
+    plain(mut w, mut h, .Escape)
+    assert h.left.revision() == before
+    assert h.left.text() == "x"
+}
+
+test "[SQL-04] loading a file resets history and keeps CRLF on save" {
+    let (h, w) = start("old", "")
+    let before = h.left.revision()
+    let _ = editor.update(mut h.left, editor.Msg { act: .Load { text: "new\r\ntext" } })
+    paint(mut w, h)
+    assert h.left.revision() > before
+    assert screen(w).contains("new")
+    assert h.left.line_count() == 2
+    assert h.left.text() == "new\r\ntext"
+    let _ = editor.update(mut h.left, editor.Msg { act: .Undo })
+    assert h.left.text_lf() == "new\ntext"
+}
+
+test "[SQL-08] an error position is marked, scrolled into view and cleared by editing" {
+    let text = ""
+    for i in 0..60 { text.push("ok${i}\n") }
+    text.push("select é frm t")
+    let (h, w) = start(text, "")
+    assert !screen(w).contains("!")
+    let statement = text.find("select") catch { NotFound { .. } => 0 }
+    // PostgreSQL reports a 1-based character position: "frm" starts at character 10.
+    let pos = h.left.byte_after_chars(statement, 9)
+    assert h.left.text_lf()[pos..pos + 3] == "frm"
+    let _ = editor.update(mut h.left, editor.Msg { act: .ShowError { at: pos } })
+    paint(mut w, h)
+    assert h.left.caret() == pos
+    assert h.left.error_at == .Some(pos)
+    assert screen(w).contains("select ")
+    assert screen(w).contains("!")
+    click(mut w, mut h, false, 0, 0.0)
+    kind_in(mut w, mut h, " ")
+    assert h.left.error_at == .None
+    assert !screen(w).contains("!")
+}
+
+test "[SQL-04] a 5000 line file stays responsive while typing and scrolling" {
+    let text = ""
+    for i in 0..5000 { text.push("select ${i} from t where x = 1\n") }
+    let (h, w) = start(text, "")
+    click(mut w, mut h, false, 0, 0.0)
+    let t0 = std.perf.now_ns()
+    for _i in 0..20 {
+        kind_in(mut w, mut h, "a")
+        plain(mut w, mut h, .Down)
+    }
+    let per_key_us = (std.perf.now_ns() - t0) / 40_000
+    let _ = dbg(per_key_us)
+    assert per_key_us < 50_000
+    assert h.left.line_count() == 5001
+}
+
+test "[SQL-04] the parent can focus an editor by id and type into it" {
+    let (h, w) = start("", "")
+    let id = editor.area_id(ui.key("page").child("root").child("b").child("right"))
+    send(mut w, mut h, .Focus { id })
+    assert h.right.focused
+    kind_in(mut w, mut h, "hi")
+    assert h.right.text() == "hi"
+    assert h.left.text() == ""
+}

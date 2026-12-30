@@ -1,0 +1,12 @@
+/// Carries out the app's effects. Platform effects (clipboard, keychain) are handed back.
+Package {
+    name: "host"
+    deps: [
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "dbcore" }
+        Dep { name: "model" }
+        Dep { name: "editor", allow_ffi: true }
+        Dep { name: "pq", allow_ffi: true }
+        Dep { name: "runtime", allow_ffi: true }
+    ]
+}

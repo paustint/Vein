@@ -1,0 +1,1137 @@
+/// Requirements that are checked against what the server was actually asked.
+namespace testkit
+
+priv fn sp_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.item(id serial primary key, name text not null);
+        create table shop.tag(id int primary key);
+        insert into shop.item(name) values ('apple'), ('pear');
+        create schema billing;
+        create table billing.invoice(id int primary key);
+        """)
+}
+
+priv fn sp_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+/// How many logged statements were exactly `sql`.
+priv fn sp_sent(t: testkit.Harness, sql: str) -> u64 {
+    let n: u64 = 0
+    for e in t.s.app.log { if e.sql == sql { n += 1 } }
+    n
+}
+
+priv fn sp_tabs(name: str) -> ui.Id { testkit.root().child("cols").child("main").child("tabs").child(name) }
+
+/// Types a statement into the active query tab and runs it.
+priv fn sp_run(mut t: testkit.Harness, sql: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(app.editor_focus_id(t.active_tab()))
+    t.cmd('a')
+    t.type_text(sql)
+    t.key(.Enter, ui.Mods { cmd: true })
+}
+
+priv fn sp_cell(t: testkit.Harness) -> str {
+    let w = t.s.app.windows[t.window()]
+    let rows = w.tabs[w.active].query.data.rows
+    if rows.is_empty() { return "" }
+    match rows[0][0] { .Some(v) => v.clone(), .None => "NULL" }
+}
+
+test "[CAT-02] a schema's relations are asked for only when it is expanded" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_cat2")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_sp_cat2")
+        assert sp_sent(t, model.SCHEMAS_SQL) == 1 && sp_sent(t, model.RELATIONS_SQL) == 0
+        assert t.shows("> shop") && !t.shows("item") && !t.shows("invoice")
+        t.click_schema("shop")
+        assert sp_sent(t, model.RELATIONS_SQL) == 1 && t.shows("item") && !t.shows("invoice")
+        t.click_schema("shop")
+        assert sp_sent(t, model.RELATIONS_SQL) == 1 && !t.shows("item")
+        t.click_schema("billing")
+        assert sp_sent(t, model.RELATIONS_SQL) == 2 && t.shows("invoice")
+        sp_drop("dbx_sp_cat2")
+    }
+}
+
+test "[CAT-03] columns, keys and constraints are asked for only when a table is opened" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_cat3")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_sp_cat3")
+        t.click_schema("shop")
+        t.click_schema("billing")
+        for sql in [model.COLUMNS_SQL, model.KEYS_SQL, model.FOREIGN_KEYS_SQL, model.STRUCTURE_SQL] { assert sp_sent(t, sql) == 0 }
+        t.click_table("item")
+        for sql in [model.COLUMNS_SQL, model.KEYS_SQL, model.FOREIGN_KEYS_SQL] { assert sp_sent(t, sql) == 1 }
+        // Indexes and constraints wait until the structure is looked at.
+        assert sp_sent(t, model.STRUCTURE_SQL) == 0
+        t.click(testkit.action("structure"))
+        assert sp_sent(t, model.STRUCTURE_SQL) == 1 && t.shows("item_pkey")
+        sp_drop("dbx_sp_cat3")
+    }
+}
+
+test "[WIN-02] table and query tabs open, switch and close inside one window" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_tabs")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_sp_tabs")
+        t.click_schema("shop")
+        t.click_table("item")
+        t.click_table("tag")
+        t.click(sp_tabs("new"))
+        assert t.s.app.windows.len() == 1 && t.s.app.windows[0].tabs.len() == 3
+        assert t.s.app.windows[0].tabs[0].kind is .Table && t.s.app.windows[0].tabs[2].kind is .Query
+        let first = t.s.app.windows[0].tabs[0].id
+        t.click(sp_tabs("tab$first"))
+        assert t.s.app.windows[0].active == 0 && t.shows("apple")
+        // Opening an open table goes to its tab.
+        t.click_table("tag")
+        assert t.s.app.windows[0].tabs.len() == 3 && t.s.app.windows[0].active == 1 && !t.shows("apple")
+        t.chord(']')
+        assert t.s.app.windows[0].active == 2
+        t.click(sp_tabs("x$first"))
+        assert t.s.app.windows[0].tabs.len() == 2 && t.s.app.windows[0].tabs[0].title == "shop.tag"
+        t.cmd('w')
+        t.cmd('w')
+        assert t.s.app.windows[0].tabs.is_empty()
+        sp_drop("dbx_sp_tabs")
+    }
+}
+
+test "[WIN-01] two windows on two databases have their own sessions and transactions" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_win_a")
+        sp_seed("dbx_sp_win_b")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_sp_win_a")
+        t.cmd('n')
+        assert t.s.app.windows.len() == 2
+        t.s.win = 2
+        t.paint()
+        t.connect("dbx_sp_win_b")
+        t.cmd('t')
+        sp_run(mut t, "select current_database() || ' ' || pg_backend_pid()")
+        let second = sp_cell(t)
+        t.s.win = 1
+        t.paint()
+        t.cmd('t')
+        sp_run(mut t, "select current_database() || ' ' || pg_backend_pid()")
+        let first = sp_cell(t)
+        assert first.starts_with("dbx_sp_win_a ") && second.starts_with("dbx_sp_win_b ") && first[13..first.len()] != second[13..second.len()]
+        t.run_command("begin transaction")
+        sp_run(mut t, "insert into shop.tag values (1)")
+        assert t.shows("IN TRANSACTION")
+        t.s.win = 2
+        t.paint()
+        assert t.shows("TX: idle") && !t.shows("IN TRANSACTION")
+        // The other window writes and commits while the first one's transaction is open.
+        sp_run(mut t, "insert into shop.tag values (2)")
+        assert testkit.query("dbx_sp_win_b", "select count(*) from shop.tag").rows[0][0] == .Some("1")
+        assert testkit.query("dbx_sp_win_a", "select count(*) from shop.tag").rows[0][0] == .Some("0")
+        t.s.win = 1
+        t.paint()
+        assert t.shows("IN TRANSACTION")
+        t.run_command("rollback")
+        assert t.shows("TX: idle")
+        assert testkit.query("dbx_sp_win_a", "select count(*) from shop.tag").rows[0][0] == .Some("0")
+        sp_drop("dbx_sp_win_a")
+        sp_drop("dbx_sp_win_b")
+    }
+}
+
+priv fn sp_form(t: testkit.Harness, name: str) -> str {
+    let form = t.s.app.windows[t.window()].form
+    if name == "name" { form.name.clone() } else { form.folder.clone() }
+}
+
+priv fn sp_saved(p: u64, name: str) -> ui.Id { testkit.root().child("connect").child("saved").index(p).child(name) }
+
+priv fn sp_add(mut t: testkit.Harness, name: str, folder: str, host: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.click(testkit.form("actions").child("new"))
+    t.fill(testkit.form("name"), name)
+    t.fill(testkit.form("folder"), folder)
+    t.fill(testkit.form("host"), host)
+    t.click(testkit.form("actions").child("save"))
+}
+
+test "[CONN-01] connections are made, filed in folders, searched, coloured, tagged, edited, copied and deleted" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        sp_add(mut t, "warehouse", "work", "wh.internal")
+        sp_add(mut t, "blog", "home", "blog.lan")
+        sp_add(mut t, "billing", "work", "pay.internal")
+        assert t.s.app.profiles.len() == 3 && t.shows("home") && t.shows("work")
+        // Grouped by folder, whatever the order they were made in.
+        let order = app.listed_profiles(t.s.app, t.window())
+        assert t.s.app.profiles[order[0]].name == "blog" && t.s.app.profiles[order[1]].folder == "work"
+        t.fill(testkit.root().child("connect").child("saved").child("search"), "PAY")
+        assert t.shows("billing") && !t.shows("warehouse") && !t.shows("blog")
+        t.fill(testkit.root().child("connect").child("saved").child("search"), "work")
+        assert t.shows("billing") && t.shows("warehouse") && !t.shows("blog")
+        t.fill(testkit.root().child("connect").child("saved").child("search"), "")
+        // Colour and environment tag.
+        t.click(sp_saved(0, "edit"))
+        t.click(testkit.form("colour_row").child("colour"))
+        t.click(testkit.form("colour_row").child("colour"))
+        t.click(testkit.form("env"))
+        t.click(testkit.form("env"))
+        t.click(testkit.form("actions").child("save"))
+        assert t.shows("[prod] warehouse") && t.s.app.profiles.len() == 3
+        let file = std.sys.Fs.read_text("$root/config/connections.json")?
+        assert file.contains("\"colour\":\"orange\"") && file.contains("\"env\":\"prod\"") && file.contains("\"folder\":\"home\"")
+        t.click(sp_saved(1, "duplicate"))
+        assert t.s.app.profiles.len() == 4 && sp_form(t, "name") == "blog copy" && sp_form(t, "folder") == "home"
+        t.click(sp_saved(3, "forget"))
+        t.click(testkit.root().child("body").child("dialog").child("actions").child("confirm"))
+        assert t.s.app.profiles.len() == 3
+    }
+}
+
+priv fn sp_read(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match move text { .Some(s) => s, .None => "<missing>" }
+}
+
+test "[SQL-02] scratch folders: create, write in, move into, rename and delete" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_folders")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch/reports/old")?
+        std.sys.write_text("$root/scratch/reports/sales.sql", "select 'sales'")?
+        std.sys.write_text("$root/scratch/loose.sql", "select 'loose'")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_sp_folders")
+        assert t.shows("v reports/") && t.shows("sales.sql") && t.shows("> old/") == false && t.shows("v old/")
+        t.click(testkit.side("drreports").child("dreports"))
+        assert t.shows("> reports/") && !t.shows("sales.sql") && t.shows("loose.sql")
+        t.click(testkit.side("drreports").child("dreports"))
+        t.click(testkit.side("frreports/sales.sql").child("freports/sales.sql"))
+        assert t.shows("select 'sales'") && t.s.app.windows[0].tabs[0].title == "sales.sql"
+        // A new folder, and a file moved into it by renaming.
+        t.click(testkit.side("scratch").child("folder"))
+        t.fill(app.name_field_id(), "drafts")
+        t.key(.Enter)
+        assert t.shows("v drafts/")
+        t.click(testkit.side("frloose.sql").child("rename"))
+        t.fill(app.name_field_id(), "drafts/kept")
+        t.key(.Enter)
+        assert sp_read("$root/scratch/drafts/kept.sql") == "select 'loose'" && sp_read("$root/scratch/loose.sql") == "<missing>"
+        // A new query made in a folder is saved there.
+        t.click(testkit.side("drdrafts").child("new"))
+        t.type_text("select 1")
+        assert sp_read("$root/scratch/drafts/query-1.sql") == "select 1"
+        // Renaming a folder takes open tabs with it.
+        t.click(testkit.side("drreports").child("rename"))
+        t.fill(app.name_field_id(), "finance")
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[0].query.file == "finance/sales.sql"
+        t.click(testkit.root().child("cols").child("main").child("tabs").child("tab${t.s.app.windows[0].tabs[0].id}"))
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.key(.End, ui.Mods { cmd: true })
+        t.type_text(" -- more")
+        assert sp_read("$root/scratch/finance/sales.sql").contains("-- more") && sp_read("$root/scratch/reports/sales.sql") == "<missing>"
+        // Only an empty folder goes.
+        t.click(testkit.side("drdrafts").child("delete"))
+        assert t.shows("Only an empty folder") && sp_read("$root/scratch/drafts/kept.sql") == "select 'loose'"
+        t.click(testkit.side("drfinance/old").child("delete"))
+        assert !t.shows("old/")
+        // Names cannot climb out of the scratch folder.
+        t.click(testkit.side("scratch").child("folder"))
+        t.fill(app.name_field_id(), "../out")
+        t.key(.Enter)
+        assert t.shows("cannot start with a dot")
+        sp_drop("dbx_sp_folders")
+    }
+}
+
+priv fn sp_import(name: str) -> ui.Id { testkit.in_body("dialog").child(name) }
+
+test "[IO-04] import with preview, column mapping and NULL control, one transaction, errors by line" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_import")
+        testkit.exec("dbx_sp_import", "create table shop.person(id int primary key, name text, note text default 'd', age int)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/people.csv", "ID,full name,note,junk\n1,ada,,x\n2,\"\",\"\",y\n3,NA,NA,z\n")?
+        std.sys.write_text("$root/bad.csv", "id,name\n10,ok\n11,\"two\nlines\"\n1,duplicate\n")?
+        std.sys.write_text("$root/people.json", "[\n {\"id\": 20, \"name\": \"\", \"note\": null},\n {\"id\": 21, \"name\": \"zed\"}\n]")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_sp_import")
+        t.click_schema("shop")
+        t.click_table("person")
+        t.click(testkit.action("import"))
+        t.fill(sp_import("path"), "$root/people.csv")
+        t.key(.Enter)
+        // Names match without regard to case; the rest are left for the user.
+        assert t.shows("ID  ->  id") && t.shows("full name  ->  (leave out)") && t.shows("First 3 of 3 rows")
+        assert t.shows("note=NULL") && t.shows("note=''")
+        t.click(sp_import("plan").child("map1"))
+        t.click(sp_import("plan").child("map1"))
+        assert t.shows("full name  ->  name")
+        assert t.shows("name=''")
+        // "NA" means NULL instead of the empty field.
+        t.click(sp_import("options").child("nulltext"))
+        t.type_text("NA")
+        assert t.shows("name=NULL   note=NULL") && t.shows("name=''   note=''")
+        t.click(sp_import("actions").child("import"))
+        assert t.s.app.windows[0].tabs[0].table.staged.count() == 3
+        assert testkit.query("dbx_sp_import", "select count(*) from shop.person").rows[0][0] == .Some("0")
+        t.cmd('s')
+        t.cmd('s')
+        assert t.shows("Applied 3 changes")
+        let r = testkit.query("dbx_sp_import", "select id, name, note, age from shop.person order by id")
+        assert r.rows.len() == 3
+        assert r.rows[0][1] == .Some("ada") && r.rows[0][2] == .Some("") && r.rows[0][3] == .None
+        assert r.rows[1][1] == .Some("") && r.rows[1][2] == .Some("")
+        assert r.rows[2][1] == .None && r.rows[2][2] == .None
+        // A duplicate key on the fifth line of the file: nothing at all is written.
+        t.click(testkit.action("import"))
+        t.fill(sp_import("path"), "$root/bad.csv")
+        t.key(.Enter)
+        t.key(.Enter)
+        t.cmd('s')
+        t.cmd('s')
+        assert t.shows("Not saved: line 5 of bad.csv") && t.shows("duplicate key")
+        assert testkit.query("dbx_sp_import", "select count(*) from shop.person").rows[0][0] == .Some("3")
+        t.run_command("discard staged")
+        // JSON keeps "" apart from null unless told otherwise.
+        t.click(testkit.action("import"))
+        t.fill(sp_import("path"), "$root/people.json")
+        t.key(.Enter)
+        assert t.shows("name=''")
+        t.click(sp_import("options").child("empty"))
+        assert !t.shows("name=''") && t.shows("name=NULL")
+        t.click(sp_import("options").child("empty"))
+        t.click(sp_import("actions").child("import"))
+        t.cmd('s')
+        t.cmd('s')
+        let j = testkit.query("dbx_sp_import", "select name, note from shop.person where id = 20")
+        assert j.rows[0][0] == .Some("") && j.rows[0][1] == .None
+        sp_drop("dbx_sp_import")
+    }
+}
+
+priv fn sp_export(t: testkit.Harness) -> ui.Id { testkit.in_body("dialog").child("path") }
+
+priv fn sp_button(name: str) -> ui.Id { testkit.in_body("dialog").child("actions").child(name) }
+
+priv fn sp_lines(text: str) -> u64 { std.text.split(text, "\n").len() - 1 }
+
+priv fn sp_partial(dir: str) -> u64 needs { std.sys.Fs } {
+    let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let n: u64 = 0
+    if found is .Some(list) {
+        for e in list {
+            if !e.name.contains(".dbx-partial") { continue }
+            let size: Option<std.sys.Stat> = try std.sys.Fs.stat("$dir/${e.name}")
+            if size is .Some(st) && st.len > 0 { n += 1 }
+        }
+    }
+    n
+}
+
+test "[IO-03] a table and a query are exported whole, as they arrive, to CSV, JSON and SQL" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_export")
+        testkit.exec("dbx_sp_export", "create table shop.big(id int primary key, note text, twice int generated always as (id * 2) stored); insert into shop.big(id, note) select g, case when g % 2 = 0 then 'it''s, \"even\"' when g % 3 = 0 then '' end from generate_series(1, 4000) g")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/out")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_sp_export")
+        t.click_schema("shop")
+        t.click_table("big")
+        t.fill(app.where_field_id(), "id <= 2500")
+        t.key(.Enter)
+        t.click(testkit.action("export"))
+        t.fill(sp_export(t), "$root/out/big.csv")
+        t.key(.Enter)
+        assert t.shows("Exported 2500 rows")
+        let csv = sp_read("$root/out/big.csv")
+        assert sp_lines(csv) == 2501 && csv.starts_with("id,note,twice\n1,,2\n2,\"it's, \"\"even\"\"\",4\n3,\"\",6\n") && csv.ends_with("2500,\"it's, \"\"even\"\"\",5000\n")
+        t.click(testkit.action("export"))
+        t.fill(sp_export(t), "$root/out/big.json")
+        t.click(sp_button("json"))
+        let json = sp_read("$root/out/big.json")
+        assert sqltext.parse_json_rows(json)?.rows.len() == 2500
+        t.click(testkit.action("export"))
+        t.fill(sp_export(t), "$root/out/big.sql")
+        t.click(sp_button("sql"))
+        let sql = sp_read("$root/out/big.sql")
+        assert sql.starts_with("INSERT INTO \"shop\".\"big\" (\"id\", \"note\") VALUES")
+        testkit.exec("dbx_sp_export", "create table shop.copy(like shop.big including all)")
+        testkit.exec("dbx_sp_export", sql.replace("\"shop\".\"big\"", "\"shop\".\"copy\""))
+        assert testkit.query("dbx_sp_export", "select count(*) from (select id, note from shop.copy except select id, note from shop.big) d").rows[0][0] == .Some("0")
+        assert testkit.query("dbx_sp_export", "select count(*) from shop.copy").rows[0][0] == .Some("2500")
+        // An existing file is only replaced when asked again.
+        t.click(testkit.action("export"))
+        t.fill(sp_export(t), "$root/out/big.csv")
+        t.fill(sp_export(t), "$root/out/big.json")
+        t.click(sp_button("csv"))
+        assert t.shows("The file exists") && sp_read("$root/out/big.json") == json
+        t.click(sp_button("csv"))
+        assert sp_read("$root/out/big.json") == csv
+        // A query result that was cut at 1000 rows is run again, read-only, for all of them.
+        t.cmd('t')
+        sp_run(mut t, "select 1; select g, pg_sleep(case when g = 3000 then 1 else 0 end) from generate_series(1, 5000) g")
+        assert t.shows("first rows only")
+        t.click(testkit.action("export"))
+        assert t.shows("the query runs again, read-only")
+        t.fill(sp_export(t), "$root/out/all.csv")
+        t.hold = true
+        t.key(.Enter)
+        // Rows are on disk while the server is still producing the rest.
+        for _ in 0..400 {
+            t.pump()
+            if sp_partial("$root/out") == 1 { break }
+            std.time.sleep(std.time.millis(5))
+        }
+        assert sp_partial("$root/out") == 1 && sp_read("$root/out/all.csv") == "<missing>"
+        t.hold = false
+        t.pump()
+        assert t.shows("Exported 5000 rows") && sp_lines(sp_read("$root/out/all.csv")) == 5001 && sp_partial("$root/out") == 0
+        assert t.s.app.windows[0].tx is .Idle
+        // A failure half way leaves the old file and nothing else behind.
+        testkit.exec("dbx_sp_export", "create function shop.boom(g int) returns int language plpgsql as $$$$ begin if g > 3000 and current_setting('transaction_read_only') = 'on' then raise 'boom'; end if; return g; end $$$$")
+        sp_run(mut t, "select shop.boom(g) from generate_series(1, 5000) g")
+        t.click(testkit.action("export"))
+        t.fill(sp_export(t), "$root/out/all.csv")
+        t.key(.Enter)
+        assert t.shows("The file exists")
+        t.click(sp_button("csv"))
+        assert t.shows("Export failed: boom") && sp_lines(sp_read("$root/out/all.csv")) == 5001 && sp_partial("$root/out") == 0
+        // Running it again for the file may not write: the server refuses.
+        testkit.exec("dbx_sp_export", "create sequence shop.seq")
+        sp_run(mut t, "select nextval('shop.seq') from generate_series(1, 1500)")
+        t.run_command("begin transaction")
+        t.click(testkit.action("export"))
+        t.fill(sp_export(t), "$root/out/seq.csv")
+        t.key(.Enter)
+        assert t.shows("read-only transaction") && sp_read("$root/out/seq.csv") == "<missing>" && sp_partial("$root/out") == 0
+        // The user's transaction is still usable, and writable again.
+        sp_run(mut t, "select nextval('shop.seq')")
+        assert sp_cell(t) == "1501" && t.shows("IN TRANSACTION")
+        sp_drop("dbx_sp_export")
+    }
+}
+
+/// The middle of a column's header.
+priv fn sp_header(t: testkit.Harness, col: u64) -> (f32, f32) {
+    let at = t.cell(0, col)
+    let .Some(r) = t.w.rect_of(t.grid_id()) else { return at }
+    (at.0, r.y + grid.HEADER_H / 2.0)
+}
+
+priv fn sp_order(t: testkit.Harness) -> str {
+    let w = t.s.app.windows[t.window()]
+    let tab = w.tabs[w.active]
+    let names = [tab.table.data.columns[c].clone() for c in tab.grid.visible_columns(tab.table.data)]
+    std.text.join(names, ",")
+}
+
+priv fn sp_width(t: testkit.Harness, col: u64) -> f32 {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active].grid.width(w.tabs[w.active].table.data, col)
+}
+
+priv fn sp_drag(mut t: testkit.Harness, from: (f32, f32), to: (f32, f32)) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.send(.Down { x: from.0, y: from.1 })
+    t.send(.Move { x: to.0, y: to.1 })
+    t.send(.Up { x: to.0, y: to.1 })
+}
+
+test "[DATA-10] columns resized and reordered are remembered per table" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_layout")
+        testkit.exec("dbx_sp_layout", "create table shop.wide(a int primary key, b text, c text); insert into shop.wide values (1, 'bee', 'sea'); create table shop.other(a int primary key, b text, c text)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_sp_layout")
+        t.click_schema("shop")
+        t.click_table("wide")
+        assert sp_order(t) == "a,b,c"
+        // Drag the edge of b's header to widen it, then drag c's header onto a's.
+        let before = sp_width(t, 1)
+        let head = sp_header(t, 1)
+        let edge = (head.0 + before / 2.0 - 1.0, head.1)
+        sp_drag(mut t, edge, (edge.0 + 60.0, edge.1))
+        let widened = sp_width(t, 1)
+        assert widened > before + 50.0
+        sp_drag(mut t, sp_header(t, 2), sp_header(t, 0))
+        assert sp_order(t) == "c,a,b"
+        // The keyboard does the same through the palette, for the selected column.
+        let (x, y) = t.cell(0, 2)
+        t.click_at(x, y)
+        t.run_command("move current column right")
+        assert sp_order(t) == "a,c,b"
+        // Editing still lands in the column that was clicked.
+        t.edit_cell(0, 1, "moved")
+        assert t.s.app.windows[0].tabs[0].table.staged.is_empty() == false
+        t.cmd('s')
+        t.cmd('s')
+        assert testkit.query("dbx_sp_layout", "select b, c from shop.wide").rows[0][0] == .Some("moved")
+        // Another table is not affected; this one comes back arranged, also in a new run.
+        t.click_table("other")
+        assert sp_order(t) == "a,b,c"
+        t.cmd('w')
+        t.cmd('w')
+        t.click_table("wide")
+        assert sp_order(t) == "a,c,b" && sp_width(t, 1) == widened.to_i64().to_f64().to_f32()
+        let again = testkit.start(root)
+        defer again.close()
+        again.connect("dbx_sp_layout")
+        again.click_schema("shop")
+        again.click_table("wide")
+        assert sp_order(again) == "a,c,b" && sp_width(again, 1) == widened.to_i64().to_f64().to_f32()
+        sp_drop("dbx_sp_layout")
+    }
+}
+
+priv fn sp_titles(t: testkit.Harness, window: u64) -> str {
+    let names = [tab.title.clone() for tab in t.s.app.windows[window].tabs]
+    std.text.join(names, ",")
+}
+
+test "[WIN-05] windows and tabs come back after a restart; staged edits and SQL do not run" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_win5a")
+        sp_seed("dbx_sp_win5b")
+        testkit.exec("dbx_sp_win5a", "create table shop.ran(n int)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let keys: Map<str, str> = []
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            t.connect("dbx_sp_win5a")
+            // As a saved connection would leave it.
+            let _ = t.keychain.insert(t.s.app.windows[t.window()].profile.account(), testkit.PASSWORD.clone())
+            t.click_schema("shop")
+            t.click_table("item")
+            t.cmd('t')
+            t.click(app.editor_focus_id(t.active_tab()))
+            t.type_text("insert into shop.ran values (1)")
+            t.click_table("tag")
+            t.click(sp_tabs("tab${t.s.app.windows[0].tabs[0].id}"))
+            t.edit_cell(0, 1, "staged only")
+            t.cmd('n')
+            t.s.win = 2
+            t.paint()
+            t.connect("dbx_sp_win5b")
+            // As a saved connection would leave it.
+            let _ = t.keychain.insert(t.s.app.windows[t.window()].profile.account(), testkit.PASSWORD.clone())
+            t.click_schema("billing")
+            t.click_table("invoice")
+            t.run_command("show statement log")
+            keys = std.mem.replace(mut t.keychain, [])
+            // Quitting closes the connections but keeps the arrangement.
+            t.cmd('q')
+        }
+        let saved = sp_read("$root/config/session.json")
+        assert !saved.contains(testkit.PASSWORD) && !saved.contains("staged only") && !saved.contains("insert into")
+        let t = testkit.restart(root, move keys)
+        defer t.close()
+        assert t.s.app.windows.len() == 2
+        assert sp_titles(t, 0) == "shop.item,query-1.sql,shop.tag" && sp_titles(t, 1) == "billing.invoice"
+        assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[1].conn is .Connected
+        assert t.s.app.windows[0].profile.dbname == "dbx_sp_win5a" && t.s.app.windows[1].profile.dbname == "dbx_sp_win5b"
+        assert t.s.app.windows[1].show_log
+        t.paint()
+        assert t.s.app.windows[0].active == 0 && t.shows("apple") && !t.shows("staged only")
+        assert t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        assert t.s.app.windows[0].tabs[1].query.editor.text_lf() == "insert into shop.ran values (1)"
+        assert t.s.app.windows[0].tabs[1].query.results.is_empty()
+        assert testkit.query("dbx_sp_win5a", "select count(*) from shop.ran").rows[0][0] == .Some("0")
+        sp_drop("dbx_sp_win5a")
+        sp_drop("dbx_sp_win5b")
+    }
+}
+
+test "[WIN-05] a table dropped since, a removed scratch file and startup SQL are not acted on" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_win5c")
+        testkit.exec("dbx_sp_win5c", "create table shop.ran(n int)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let keys: Map<str, str> = []
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            t.fill(testkit.form("startup"), "insert into shop.ran values (1)")
+            t.connect("dbx_sp_win5c")
+            // As a saved connection would leave it.
+            let _ = t.keychain.insert(t.s.app.windows[t.window()].profile.account(), testkit.PASSWORD.clone())
+            t.click_schema("shop")
+            t.click_table("tag")
+            t.cmd('t')
+            t.click(app.editor_focus_id(t.active_tab()))
+            t.type_text("select 1")
+            keys = std.mem.replace(mut t.keychain, [])
+        }
+        testkit.exec("dbx_sp_win5c", "drop table shop.tag; delete from shop.ran")
+        std.sys.Fs.remove("$root/scratch/query-1.sql")?
+        let t = testkit.restart(root, move keys)
+        defer t.close()
+        assert sp_titles(t, 0) == "shop.tag" && t.shows("Press Reconnect")
+        assert testkit.query("dbx_sp_win5c", "select count(*) from shop.ran").rows[0][0] == .Some("0")
+        t.click(testkit.status("reconnect"))
+        assert t.s.app.windows[0].conn is .Connected && t.shows("This table no longer exists")
+        sp_drop("dbx_sp_win5c")
+    }
+}
+
+test "[LOG-03] statements run before are searched and reopened in a new tab without running" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_log3")
+        testkit.exec("dbx_sp_log3", "create table shop.ran(n int)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            t.connect("dbx_sp_log3")
+            t.cmd('t')
+            sp_run(mut t, "insert into shop.ran values (7)")
+            sp_run(mut t, "select name from shop.item order by 1")
+            sp_run(mut t, "select name from shop.item order by 1")
+        }
+        // Another run of the program still finds them.
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_sp_log3")
+        t.cmd('y')
+        assert t.shows("Query history") && t.shows("insert into shop.ran values (7)") && !t.shows("pg_catalog")
+        t.type_text("RAN insert")
+        assert t.shows("insert into shop.ran") && !t.shows("order by 1")
+        t.key(.Enter)
+        let w = t.s.app.windows[0]
+        assert w.tabs.len() == 1 && w.tabs[0].query.editor.text_lf() == "insert into shop.ran values (7)" && w.tabs[0].query.results.is_empty()
+        assert testkit.query("dbx_sp_log3", "select count(*) from shop.ran").rows[0][0] == .Some("1")
+        assert sp_read("$root/scratch/${w.tabs[0].query.file}") == "insert into shop.ran values (7)"
+        t.run_command("query history")
+        t.type_text("name")
+        t.click(testkit.in_body("dialog").child("q0"))
+        assert t.s.app.windows[0].tabs.len() == 2 && t.s.app.windows[0].tabs[1].query.editor.text_lf() == "select name from shop.item order by 1"
+        sp_drop("dbx_sp_log3")
+    }
+}
+
+test "[EDIT-01] bytes that are not UTF-8 are shown, and never edited, copied or exported" {
+    provide { pq.Libpq, std.sys.Host } {
+        testkit.exec("postgres", "drop database if exists dbx_sp_ascii with (force)")
+        testkit.exec("postgres", "create database dbx_sp_ascii encoding 'SQL_ASCII' lc_collate 'C' lc_ctype 'C' template template0")
+        testkit.exec("dbx_sp_ascii", "create schema shop; create table shop.raw(id int primary key, v text, w text); insert into shop.raw values (1, E'caf\\xe9', 'plain'), (2, 'fine', 'also'); create table shop.keyed(k text primary key, n int); insert into shop.keyed values (E'k\\xff', 1)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/out")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_sp_ascii")
+        t.click_schema("shop")
+        t.click_table("raw")
+        assert t.shows("caf\\xe9") && t.shows("cannot be edited, copied or exported")
+        t.edit_cell(0, 1, "clobbered")
+        assert t.shows("Not editable: this value is not UTF-8") && t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        t.clipboard = "kept"
+        t.cmd('c')
+        assert t.clipboard == "kept" && t.shows("Not copied")
+        t.run_command("duplicate")
+        assert t.shows("Not duplicated") && t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        // Other cells of the same row are fine.
+        t.edit_cell(0, 2, "changed")
+        t.cmd('s')
+        t.cmd('s')
+        assert testkit.query("dbx_sp_ascii", "select w, encode(convert_to(v, 'SQL_ASCII'), 'hex') from shop.raw where id = 1").rows[0] == [.Some("changed"), .Some("636166e9")]
+        t.click(testkit.action("export"))
+        t.fill(sp_export(t), "$root/out/raw.csv")
+        t.key(.Enter)
+        assert t.shows("Export failed: Not exported: row ") && t.shows("column v holds bytes") && sp_read("$root/out/raw.csv") == "<missing>" && sp_partial("$root/out") == 0
+        // A row whose key is not text cannot be written at all.
+        t.click_table("keyed")
+        t.edit_cell(0, 1, "9")
+        assert t.shows("this row's key is not UTF-8") && t.s.app.windows[0].tabs[1].table.staged.is_empty()
+        t.run_command("delete rows")
+        assert t.shows("Not deleted") && t.s.app.windows[0].tabs[1].table.staged.is_empty()
+        t.cmd('t')
+        sp_run(mut t, "select v from shop.raw order by id")
+        let (qx, qy) = t.cell(0, 0)
+        t.click_at(qx, qy)
+        t.cmd('c')
+        assert t.clipboard == "kept" && t.shows("Not copied")
+        t.run_command("export to file")
+        t.fill(sp_export(t), "$root/out/q.csv")
+        t.key(.Enter)
+        assert t.shows("Not exported") && sp_read("$root/out/q.csv") == "<missing>"
+        sp_drop("dbx_sp_ascii")
+    }
+}
+
+test "[CAT-06] the catalog of last time is shown while connecting, then refreshed" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_cat6")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            t.connect("dbx_sp_cat6")
+            t.click_schema("shop")
+            assert t.shows("item")
+        }
+        testkit.exec("dbx_sp_cat6", "create schema added; create table shop.newest(id int); drop table shop.tag; drop schema billing cascade")
+        let t = testkit.start(root)
+        defer t.close()
+        t.fill(testkit.form("port"), "54329")
+        t.fill(testkit.form("host"), testkit.HOST)
+        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.fill(testkit.form("dbname"), "dbx_sp_cat6")
+        t.fill(testkit.form("sslmode"), "disable")
+        t.hold = true
+        t.click(testkit.form("actions").child("connect"))
+        assert t.s.app.windows[0].conn is .Connecting
+        assert t.shows("cached, refreshing") && t.shows("> billing") && !t.shows("added")
+        // Its tables are there too for a schema opened last time.
+        t.click_schema("shop")
+        assert t.shows("tag") && !t.shows("newest")
+        t.click_schema("billing")
+        t.hold = false
+        t.pump()
+        assert t.s.app.windows[0].conn is .Connected && !t.shows("cached")
+        assert t.shows("added") && !t.shows("billing") && t.shows("newest") && !t.shows("tag")
+        // Refresh by hand picks up what changed since.
+        testkit.exec("dbx_sp_cat6", "create table shop.later(id int)")
+        t.cmd('r')
+        assert t.shows("later")
+        assert !sp_read("$root/config/catalog-${"postgres_127.0.0.1_54329_dbx_sp_cat6"}.json").contains(testkit.PASSWORD)
+        sp_drop("dbx_sp_cat6")
+    }
+}
+
+priv fn sp_pick(mut t: testkit.Harness, typed: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.cmd('j')
+    if !typed.is_empty() { t.fill(app.completion_field_id(), typed) }
+    t.key(.Enter)
+}
+
+priv fn sp_text(t: testkit.Harness) -> str {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active].query.editor.text_lf().to_owned()
+}
+
+test "[SQL-09] names complete from what has been read of the catalog, without asking the server" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_sql9")
+        testkit.exec("dbx_sp_sql9", "create table shop.\"Odd Name\"(id int, \"Total Price\" int, colour text)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_sp_sql9")
+        t.click_schema("shop")
+        t.click_table("item")
+        t.click_table("Odd Name")
+        t.cmd('t')
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("sel")
+        let asked = t.s.app.log.len()
+        t.cmd('j')
+        assert t.shows("select    (keyword)")
+        t.key(.Enter)
+        assert sp_text(t) == "select"
+        t.type_text(" * from shop.")
+        t.cmd('j')
+        assert t.shows("item    (table)") && t.shows("\"Odd Name\"    (table)") && !t.shows("(keyword)") && !t.shows("invoice")
+        t.key(.Escape)
+        sp_pick(mut t, "ite")
+        assert sp_text(t) == "select * from shop.item"
+        // An alias gives that table's columns.
+        t.type_text(" i where i.")
+        t.cmd('j')
+        assert t.shows("name    (column of shop.item)") && !t.shows("Total Price")
+        t.key(.Down)
+        t.key(.Enter)
+        assert sp_text(t) == "select * from shop.item i where i.name"
+        t.type_text(";\nselect  from shop.\"Odd Name\"")
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.cmd('a')
+        t.type_text("select tot from shop.\"Odd Name\"")
+        for _ in 0..21 { t.key(.Left) }
+        sp_pick(mut t, "")
+        assert sp_text(t) == "select \"Total Price\" from shop.\"Odd Name\""
+        assert t.s.app.log.len() == asked
+        sp_drop("dbx_sp_sql9")
+    }
+}
+
+priv fn sp_tokens(sql: str) -> str {
+    let out = [sql[t.start..t.end].clone() for t in sqltext.tokenize(sql)]
+    std.text.join(out, "|")
+}
+
+test "[SQL-10] the formatter only moves whitespace" {
+    let cases: Vec<str> = [
+        "select a,b from t where x=1 and y between 2 and 3 or z is distinct from 4 order by 1"
+        "with q as (select * from a left join b on a.id=b.id) delete from c where id in (select id from q)"
+        "update t set a = 'x  y', b = $$$$ from where $$$$ -- set,\n where id = 1; select 1"
+        "select 'one'\n'two', E'a\\'b', \"Mixed Case\".c::text, - -1, a<=-1 from /* x, y */ s.\"T\"\n-- end\n"
+        "insert into t(a,b) values (1,2),(3,4) on conflict (a) do update set b = excluded.b returning *"
+    ]
+    for sql in cases {
+        let once = sqltext.format_sql(sql)
+        assert sp_tokens(once) == sp_tokens(sql)
+        assert sqltext.format_sql(once) == once
+    }
+    assert sqltext.format_sql("select a,b from t where x=1 and y=2") == "select a,\n  b\nfrom t\nwhere x=1\n  and y=2"
+    assert sqltext.format_sql("select 1 -- n\nfrom t") == "select 1 -- n\nfrom t"
+}
+
+test "[SQL-10] a plan is shown as text, explain analyze of a write asks first, and formatting can be undone" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_sql10")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_sp_sql10")
+        t.cmd('t')
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("select name from shop.item where id=1")
+        t.run_command("explain statement")
+        assert t.shows("Index Scan using item_pkey") || t.shows("Seq Scan on item")
+        assert !t.shows("actual time")
+        t.run_command("explain analyze")
+        assert t.shows("actual time")
+        t.run_command("format sql")
+        assert sp_text(t) == "select name\nfrom shop.item\nwhere id=1"
+        t.cmd('z')
+        assert sp_text(t) == "select name from shop.item where id=1"
+        t.cmd('a')
+        t.type_text("insert into shop.item(name) values ('fig')")
+        t.run_command("explain analyze")
+        assert t.shows("EXPLAIN ANALYZE runs the statement")
+        t.key(.Escape)
+        assert testkit.query("dbx_sp_sql10", "select count(*) from shop.item").rows[0][0] == .Some("2")
+        t.run_command("explain statement")
+        assert t.shows("Insert on item") && testkit.query("dbx_sp_sql10", "select count(*) from shop.item").rows[0][0] == .Some("2")
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.cmd('a')
+        t.type_text("select nope from shop.item")
+        t.run_command("explain statement")
+        assert t.shows("ERROR") && t.s.app.windows[0].tabs[0].query.editor.text_lf() == "select nope from shop.item"
+        sp_drop("dbx_sp_sql10")
+    }
+}
+
+priv const SP_FAKE_SSH: str = """
+        import json, os, socket, sys, threading
+        here = os.path.dirname(os.path.abspath(__file__))
+        args = sys.argv[1:]
+        with open(os.path.join(here, "ssh.log"), "a") as f:
+            f.write(json.dumps({"pid": os.getpid(), "args": args}) + "\\n")
+        dest = args[-1]
+        if dest == "nowhere":
+            sys.stderr.write("debug1: Reading configuration\\nssh: Could not resolve hostname nowhere\\n")
+            sys.exit(255)
+        bind, local, host, port = args[args.index("-L") + 1].split(":")
+        server = socket.socket()
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((bind, int(local)))
+        server.listen()
+        sys.stderr.write("debug1: Local forwarding listening on %s port %s.\\n" % (bind, local))
+        sys.stderr.write("debug1: Entering interactive session.\\n")
+        sys.stderr.flush()
+        def pipe(a, b):
+            try:
+                while True:
+                    data = a.recv(65536)
+                    if not data:
+                        break
+                    b.sendall(data)
+            except OSError:
+                pass
+            for s in (a, b):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        while True:
+            client, _ = server.accept()
+            # The host name is one only the far end knows: here it is the test server.
+            remote = socket.create_connection(("127.0.0.1", int(port)))
+            threading.Thread(target=pipe, args=(client, remote), daemon=True).start()
+            threading.Thread(target=pipe, args=(remote, client), daemon=True).start()
+        """
+
+priv fn sp_tunnel_form(mut t: testkit.Harness, db: str, dest: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.fill(testkit.form("port"), "54329")
+    t.fill(testkit.form("host"), "db.internal.test")
+    t.fill(testkit.form("password"), testkit.PASSWORD)
+    t.fill(testkit.form("dbname"), db)
+    t.fill(testkit.form("sslmode"), "disable")
+    t.fill(testkit.form("ssh"), dest)
+    t.click(testkit.form("actions").child("connect"))
+}
+
+/// Whether any process of the stand-in is still there, after giving it time to go.
+priv fn sp_ssh_alive(root: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let pids: Vec<u64> = []
+    for line in sp_read("$root/ssh.log").lines() {
+        let from = "{\"pid\": ".len()
+        let text = line[from..line.len()].clone()
+        let end: Option<u64> = try text.find(",")
+        if end is .Some(at) { pids.push(std.num.parse_u64(text[0..at].clone()) catch { _ => 0 }) }
+    }
+    assert !pids.is_empty()
+    for _ in 0..200 {
+        let any = false
+        for p in pids {
+            let cmd = std.sys.command("/bin/sh")
+            cmd.args = ["-c", "kill -0 $p 2>/dev/null"]
+            let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+            if ran.is_some() { any = true }
+        }
+        if !any { return false }
+        std.time.sleep(std.time.millis(10))
+    }
+    true
+}
+
+test "[CONN-05] a connection goes through the system ssh, which ends with it" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_ssh")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/fake_ssh.py", SP_FAKE_SSH)?
+        let keys: Map<str, str> = []
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            t.host.ssh = ["python3", "-I", "$root/fake_ssh.py"]
+            // Nothing the user types is read by a shell, or by ssh as an option.
+            sp_tunnel_form(mut t, "dbx_sp_ssh", "-oProxyCommand=touch $root/owned")
+            assert t.shows("The SSH destination may hold only")
+            sp_tunnel_form(mut t, "dbx_sp_ssh", "nowhere")
+            assert t.shows("SSH tunnel: ssh: Could not resolve hostname nowhere") && !t.shows("debug1")
+            sp_tunnel_form(mut t, "dbx_sp_ssh", "me@bastion")
+            assert t.s.app.windows[0].conn is .Connected
+            t.click_schema("shop")
+            t.click_table("item")
+            assert t.shows("apple")
+            let log = sp_read("$root/ssh.log")
+            assert log.contains(":db.internal.test:54329\"") && log.contains("\"--\", \"me@bastion\"]") && log.contains("BatchMode=yes") && !log.contains(testkit.PASSWORD)
+            // pg_dump goes the same way, not to whatever answers the name here.
+            t.run_command("dump with pg_dump")
+            assert t.shows("PGHOSTADDR=127.0.0.1") && !t.shows("--port=54329 ")
+            t.fill(testkit.in_body("dialog").child("path"), "$root/out.sql")
+            t.click(testkit.in_body("dialog").child("actions").child("run"))
+            assert t.shows("Finished") && sp_read("$root/out.sql").contains("CREATE TABLE shop.item")
+            t.click(testkit.in_body("dialog").child("actions").child("close"))
+            assert sp_ssh_alive(root)
+            t.click(testkit.status("disconnect"))
+            assert !sp_ssh_alive(root)
+            t.click(testkit.status("reconnect"))
+            assert t.s.app.windows[0].conn is .Connected && sp_ssh_alive(root)
+            keys = std.mem.replace(mut t.keychain, [])
+        }
+        // Quitting leaves no ssh behind, and a restart opens a new one.
+        assert !sp_ssh_alive(root) && sp_read("$root/owned") == "<missing>"
+        let t = testkit.start(root)
+        defer t.close()
+        sp_drop("dbx_sp_ssh")
+    }
+}
+
+priv fn sp_ddl(mut t: testkit.Harness, command: str, name: str, value: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.run_command(command)
+    if !name.is_empty() { t.fill(testkit.in_body("dialog").child("name"), name) }
+    if !value.is_empty() { t.fill(testkit.in_body("dialog").child("value"), value) }
+}
+
+priv fn sp_one(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(v) => v.clone(), .None => "NULL" }
+}
+
+test "[DDL-01] schemas, tables, columns and indexes are changed through a preview" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_ddl")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_sp_ddl")
+        sp_ddl(mut t, "create schema", "My Schema", "")
+        assert t.shows("CREATE SCHEMA \"My Schema\"")
+        t.click(sp_button("run"))
+        assert t.shows("Done: Create schema") && t.shows("> My Schema")
+        t.run_command("create table")
+        t.fill(testkit.in_body("dialog").child("schema"), "My Schema")
+        t.fill(testkit.in_body("dialog").child("name"), "note")
+        t.fill(testkit.in_body("dialog").child("value"), "id int); drop schema shop cascade; create table shop.z(y int")
+        t.click(sp_button("run"))
+        // Only one statement can be sent, whatever is typed.
+        assert t.shows("cannot insert multiple commands") && sp_one("dbx_sp_ddl", "select count(*) from shop.item") == "2"
+        t.fill(testkit.in_body("dialog").child("value"), "id int primary key, body text")
+        t.click(sp_button("run"))
+        assert t.shows("Done: Create table")
+        t.click_schema("My Schema")
+        t.click_table("note")
+        sp_ddl(mut t, "add column", "extra", "int not null default 7")
+        t.click(sp_button("run"))
+        t.paint()
+        assert t.shows("extra") && sp_order(t) == "id,body,extra"
+        sp_ddl(mut t, "create index", "note_body", "body")
+        t.click(testkit.in_body("dialog").child("flag"))
+        assert t.shows("CREATE UNIQUE INDEX \"note_body\" ON \"My Schema\".\"note\" (body)")
+        t.click(sp_button("run"))
+        assert sp_one("dbx_sp_ddl", "select indexdef like 'CREATE UNIQUE%' from pg_indexes where indexname = 'note_body'") == "t"
+        sp_ddl(mut t, "rename column", "extra", "count")
+        t.click(sp_button("run"))
+        sp_ddl(mut t, "change column type", "count", "bigint")
+        t.click(sp_button("run"))
+        sp_ddl(mut t, "set or drop column default", "count", "")
+        assert t.shows("DROP DEFAULT")
+        t.click(sp_button("run"))
+        sp_ddl(mut t, "set or drop not null", "count", "")
+        assert t.shows("DROP NOT NULL")
+        t.click(sp_button("run"))
+        assert sp_one("dbx_sp_ddl", "select data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') from information_schema.columns where table_name = 'note' and column_name = 'count'") == "bigint YES -"
+        sp_ddl(mut t, "drop index", "note_body", "")
+        t.click(sp_button("run"))
+        assert t.shows("Press Run again") && sp_one("dbx_sp_ddl", "select count(*) from pg_indexes where indexname = 'note_body'") == "1"
+        t.click(sp_button("run"))
+        assert sp_one("dbx_sp_ddl", "select count(*) from pg_indexes where indexname = 'note_body'") == "0"
+        sp_ddl(mut t, "drop column", "count", "")
+        t.click(sp_button("run"))
+        t.click(sp_button("run"))
+        t.paint()
+        assert sp_order(t) == "id,body"
+        // Staged changes are not thrown away by a change of the table under them.
+        t.run_command("insert row")
+        sp_ddl(mut t, "drop table", "", "")
+        t.click(sp_button("run"))
+        assert t.shows("Apply or discard the staged changes")
+        t.click(sp_button("close"))
+        t.run_command("discard")
+        sp_ddl(mut t, "rename table", "", "memo")
+        t.click(sp_button("run"))
+        assert t.s.app.windows[0].tabs.is_empty()
+        t.run_command("drop schema")
+        t.fill(testkit.in_body("dialog").child("name"), "My Schema")
+        t.click(sp_button("run"))
+        t.click(sp_button("run"))
+        assert t.shows("depends on it") || t.shows("other objects depend")
+        t.click(testkit.in_body("dialog").child("flag"))
+        t.click(sp_button("run"))
+        t.click(sp_button("run"))
+        assert sp_one("dbx_sp_ddl", "select count(*) from pg_namespace where nspname = 'My Schema'") == "0" && !t.shows("> My Schema")
+        sp_drop("dbx_sp_ddl")
+    }
+}
+
+test "[CAT-08] views, functions, sequences, types and extensions are in the tree, each read when opened" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_cat8")
+        testkit.exec("dbx_sp_cat8", "create view shop.cheap as select 1 as one; create materialized view shop.totals as select 2 as two; create type shop.mood as enum ('sad', 'ok'); create domain shop.positive as int check (value > 0); create sequence shop.ticket increment 5; create function shop.double(n int) returns int language sql as 'select n * 2'")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_sp_cat8")
+        t.click_schema("shop")
+        assert t.shows("cheap (view)") && t.shows("totals (matview)") && t.shows("> Functions") && !t.shows("double") && !t.shows("mood")
+        assert sp_sent(t, model.objects_sql("Functions")) == 0 && sp_sent(t, model.objects_sql("Extensions")) == 0
+        let oid = ""
+        for s in t.s.app.windows[0].sidebar.schemas { if s.name == "shop" { oid = s.oid.clone() } }
+        t.click(testkit.side("g$oid-Functions"))
+        assert t.shows("double(n integer)")
+        let function = t.s.app.windows[0].sidebar.objects[0].items[0].oid.clone()
+        t.click(testkit.side("oFunctions-$function"))
+        assert t.shows("CREATE OR REPLACE FUNCTION shop.double") && t.shows("select n * 2")
+        t.key(.Escape)
+        t.click(testkit.side("g$oid-Functions"))
+        assert !t.shows("double(n integer)")
+        t.click(testkit.side("g$oid-Types"))
+        assert t.shows("mood") && t.shows("positive")
+        let mood = t.s.app.windows[0].sidebar.objects[0].items[0].oid.clone()
+        t.click(testkit.side("oTypes-$mood"))
+        assert t.shows("enum: sad, ok")
+        t.key(.Escape)
+        t.click(testkit.side("g$oid-Types"))
+        t.click(testkit.side("g$oid-Sequences"))
+        assert t.shows("ticket") && t.shows("item_id_seq")
+        t.click(testkit.side("g$oid-Sequences"))
+        t.click(testkit.side("g-Extensions"))
+        assert t.shows("plpgsql")
+        sp_drop("dbx_sp_cat8")
+    }
+}
+
+test "[CONN-07] a connection that fails with tabs open can be given its password again" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_repass")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            t.connect("dbx_sp_repass")
+            t.click_schema("shop")
+            t.click_table("item")
+            t.cmd('q')
+        }
+        // The keychain has nothing for it.
+        let keys: Map<str, str> = []
+        let t = testkit.restart(root, move keys)
+        defer t.close()
+        assert t.s.app.windows[0].conn is .Failed
+        assert t.shows("Back to tabs") && !t.shows("Loading")
+        t.click(testkit.root().child("back").child("tabs"))
+        assert t.shows("Not connected")
+        t.click(testkit.status("edit"))
+        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.click(testkit.form("actions").child("connect"))
+        assert t.s.app.windows[0].conn is .Connected
+        assert t.shows("shop.item") && !t.shows("Not connected")
+        drop("dbx_sp_repass")
+    }
+}

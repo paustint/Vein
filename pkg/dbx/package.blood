@@ -1,0 +1,17 @@
+/// The program: windows, the event loop, and the platform services.
+Package {
+    name: "dbx"
+    entry: "dbx.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "host", allow_ffi: true }
+        Dep { name: "dbcore" }
+        Dep { name: "model" }
+        Dep { name: "editor", allow_ffi: true }
+        Dep { name: "pq", allow_ffi: true }
+        Dep { name: "runtime", allow_ffi: true }
+    ]
+}

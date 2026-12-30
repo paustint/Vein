@@ -1,0 +1,420 @@
+/// Non-blocking PostgreSQL access over libpq.
+///
+/// Nothing here waits unless its name says so (`wait`). The app watches `socket()` and calls
+/// `ready()`; tests and tools use `run`, which blocks.
+namespace pq
+
+pub extern service Libpq {
+    fn connect_start(info: [u8], delay_ms: i32) -> u64 = "dbx_connect_start"
+    fn resolving(h: u64) -> i32 = "dbx_resolving"
+    fn bad(h: u64) -> i32 = "dbx_bad"
+    fn copy_skip(h: u64) -> i32 = "dbx_copy_skip"
+    fn copy_refuse(h: u64) -> i32 = "dbx_copy_refuse"
+    fn cancel_wait(ms: i32) = "dbx_cancel_wait"
+    fn connect_poll(h: u64) -> i32 = "dbx_connect_poll"
+    fn status_ok(h: u64) -> i32 = "dbx_status_ok"
+    fn socket(h: u64) -> i32 = "dbx_socket"
+    fn wait(h: u64, for_write: i32, ms: i32) -> i32 = "dbx_wait"
+    fn error(h: u64, mut b: [u8]) -> u64 = "dbx_error"
+    fn take_notices(h: u64, mut b: [u8]) -> u64 = "dbx_take_notices"
+    fn send(h: u64, sql: [u8], params: [u8], nparams: i32) -> i32 = "dbx_send"
+    fn single_row(h: u64) -> i32 = "dbx_single_row"
+    fn flush(h: u64) -> i32 = "dbx_flush"
+    fn consume(h: u64) -> i32 = "dbx_consume"
+    fn busy(h: u64) -> i32 = "dbx_busy"
+    fn next_result(h: u64) -> u64 = "dbx_next_result"
+    fn tx_status(h: u64) -> i32 = "dbx_tx_status"
+    fn server_version(h: u64) -> i32 = "dbx_server_version"
+    fn sql_ascii(h: u64) -> i32 = "dbx_sql_ascii"
+    fn cancel(h: u64, delay_ms: i32) -> i32 = "dbx_cancel"
+    fn finish(h: u64) = "dbx_finish"
+    fn res_status(r: u64) -> i32 = "dbx_res_status"
+    fn res_nrows(r: u64) -> i32 = "dbx_res_nrows"
+    fn res_ncols(r: u64) -> i32 = "dbx_res_ncols"
+    fn res_colname(r: u64, c: i32, mut b: [u8]) -> u64 = "dbx_res_colname"
+    fn res_coltable(r: u64, c: i32) -> u32 = "dbx_res_coltable"
+    fn res_colnum(r: u64, c: i32) -> i32 = "dbx_res_colnum"
+    fn res_coltype(r: u64, c: i32) -> u32 = "dbx_res_coltype"
+    fn res_len(r: u64, row: i32, c: i32) -> i64 = "dbx_res_len"
+    fn res_value(r: u64, row: i32, c: i32, mut b: [u8]) -> u64 = "dbx_res_value"
+    fn res_affected(r: u64) -> i64 = "dbx_res_affected"
+    fn res_tag(r: u64, mut b: [u8]) -> u64 = "dbx_res_tag"
+    fn res_field(r: u64, code: i32, mut b: [u8]) -> u64 = "dbx_res_field"
+    fn res_clear(r: u64) = "dbx_res_clear"
+}
+
+pub enum Progress {
+    /// Still waiting for the server.
+    Pending
+    /// Every result of the query has arrived.
+    Done { results: Vec<dbcore.ResultSet> }
+}
+
+pub enum ConnectStep { WaitRead, WaitWrite, Ready, Failed { message: str } }
+
+/// A connection plus the results collected so far for the query in flight.
+pub struct Conn {
+    pub handle: u64
+    pub partial: Vec<dbcore.ResultSet> = []
+    pub streaming: dbcore.ResultSet = dbcore.ResultSet {}
+    pub row_cap: u64 = 0
+    pub in_flight: bool = false
+    /// Part of the statement is still waiting to be written to the socket.
+    pub flushing: bool = false
+    /// 1 while discarding COPY output, 2 while refusing COPY input.
+    pub copy_mode: u64 = 0
+    pub copied_out: bool = false
+}
+
+priv fn bytes_to_str(bytes: Vec<u8>) -> str {
+    std.text.from_utf8(bytes.clone()) catch { std.Malformed { .. } => "<invalid utf-8>" }
+}
+
+/// What stands for a value that is not text: ASCII kept, other bytes in hex.
+priv fn describe_bytes(bytes: Vec<u8>) -> str {
+    let hex: view str = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    out.push_str("<not UTF-8: ")
+    for i in 0..bytes.len() {
+        if out.len() > 200 {
+            out.push_str("…")
+            break
+        }
+        let b = bytes[i]
+        if b >= 32 && b < 127 {
+            out.push_byte(b)
+        } else {
+            out.push_str("\\x")
+            out.push_byte(hex.byte((b / 16).to_u64()))
+            out.push_byte(hex.byte((b % 16).to_u64()))
+        }
+    }
+    out.push_byte('>')
+    out.to_str() ?? "<not UTF-8>"
+}
+
+/// A cell, and whether it is text.
+priv fn read_cell(fill: (mut [u8]) -> u64) -> (str, bool) {
+    let small = Vec.filled(256, 0u8)
+    let n = fill(mut small.items.slice_mut(0, 256))
+    let buf = if n <= 256 { small.view_of()[0..n].to_vec() } else { Vec.filled(n, 0u8) }
+    if n > 256 { let _ = fill(mut buf.items.slice_mut(0, n)) }
+    match try std.text.from_utf8(buf.clone()) {
+        .Ok(s) => (s.clone(), true)
+        .Err(_) => (describe_bytes(buf), false)
+    }
+}
+
+/// Calls `fill` with a buffer, growing it when the value is longer.
+priv fn read_text(fill: (mut [u8]) -> u64) -> str {
+    let buf = Vec.filled(256, 0u8)
+    let n = fill(mut buf.items.slice_mut(0, 256))
+    if n <= 256 { return bytes_to_str(buf.view_of()[0..n].to_vec()) }
+    let big = Vec.filled(n, 0u8)
+    let _ = fill(mut big.items.slice_mut(0, n))
+    bytes_to_str(big)
+}
+
+/// Starts connecting without blocking, the host lookup included.
+/// `lookup_delay_ms` stands in for a slow DNS server in tests.
+pub fn connect_start(conninfo: str, lookup_delay_ms: i32 = 0) -> pq.Conn needs { pq.Libpq } {
+    pq.Conn { handle: Libpq.connect_start(std.bytes.of_str(conninfo).view_of(), lookup_delay_ms) }
+}
+
+pub fn Conn.resolving(c: pq.Conn) -> bool needs { pq.Libpq } { Libpq.resolving(c.handle) == 1 }
+
+/// The connection attempt has already failed, possibly before there was a socket.
+pub fn Conn.failed(c: pq.Conn) -> bool needs { pq.Libpq } { Libpq.bad(c.handle) == 1 }
+
+/// Waits up to `ms` for cancel requests still being sent.
+pub fn flush_cancels(ms: i32) needs { pq.Libpq } { Libpq.cancel_wait(ms) }
+
+/// libpq takes C strings: a NUL byte would silently cut the SQL or a value short.
+pub fn has_nul(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) == 0 { return true } }
+    false
+}
+
+/// Advances an asynchronous connect. Call again once the socket is ready as asked.
+pub fn Conn.connect_step(c: pq.Conn) -> pq.ConnectStep needs { pq.Libpq } {
+    // PostgresPollingStatusType: 0 failed, 1 reading, 2 writing, 3 ok
+    let s = Libpq.connect_poll(c.handle)
+    if s == 3 { return .Ready }
+    if s == 1 { return .WaitRead }
+    if s == 2 { return .WaitWrite }
+    .Failed { message: c.last_error() }
+}
+
+pub fn Conn.last_error(c: pq.Conn) -> str needs { pq.Libpq } {
+    let h = c.handle
+    let text = read_text({ mut b => Libpq.error(h, mut b) }).trim().clone()
+    if text.is_empty() && Libpq.status_ok(h) != 1 { "could not connect to the server: timed out" } else { text }
+}
+
+pub fn Conn.take_notices(c: pq.Conn) -> str needs { pq.Libpq } {
+    let h = c.handle
+    read_text({ mut b => Libpq.take_notices(h, mut b) })
+}
+
+pub fn Conn.is_ok(c: pq.Conn) -> bool needs { pq.Libpq } { Libpq.status_ok(c.handle) == 1 }
+
+pub fn Conn.socket(c: pq.Conn) -> i32 needs { pq.Libpq } { Libpq.socket(c.handle) }
+
+/// Waits up to `ms` for the socket; true when it is ready. `ms: 0` just asks.
+pub fn Conn.wait(c: pq.Conn, for_write: bool, ms: i32) -> bool needs { pq.Libpq } {
+    Libpq.wait(c.handle, if for_write { 1 } else { 0 }, ms) != 0
+}
+
+pub fn Conn.server_version(c: pq.Conn) -> i32 needs { pq.Libpq } { Libpq.server_version(c.handle) }
+
+/// The database declares no encoding, so its text may be any bytes.
+pub fn Conn.is_sql_ascii(c: pq.Conn) -> bool needs { pq.Libpq } { Libpq.sql_ascii(c.handle) == 1 }
+
+pub fn Conn.tx_state(c: pq.Conn) -> dbcore.TxState needs { pq.Libpq } {
+    let s = Libpq.tx_status(c.handle)
+    if s == 0 { .Idle } else if s == 1 { .Active } else if s == 2 { .InTransaction } else if s == 3 { .Failed } else { .Unknown }
+}
+
+/// Asks the server to stop the statement, without waiting for it to answer.
+pub fn Conn.cancel(c: pq.Conn, delay_ms: i32 = 0) -> bool needs { pq.Libpq } { Libpq.cancel(c.handle, delay_ms) == 1 }
+
+pub fn Conn.close(move c: pq.Conn) needs { pq.Libpq } { Libpq.finish(c.handle) }
+
+priv fn pack_params(params: Vec<Option<str>>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for p in params {
+        match p {
+            .Some(s) => {
+                let raw = std.bytes.of_str(s)
+                out.push_u32_le(raw.len().to_u32())
+                out.push_bytes(raw.view_of())
+            }
+            .None => out.push_u32_le(4294967295u32)
+        }
+    }
+    out
+}
+
+priv fn start(mut c: pq.Conn, row_cap: u64) needs { pq.Libpq } {
+    c.partial = []
+    c.streaming = dbcore.ResultSet {}
+    c.row_cap = row_cap
+    c.in_flight = true
+    c.flushing = false
+    c.copy_mode = 0
+    c.copied_out = false
+}
+
+/// Sends SQL with the simple protocol: several statements allowed, no parameters.
+/// With `row_cap > 0`, at most that many rows of each result are kept.
+pub fn Conn.send(mut c: pq.Conn, sql: str, row_cap: u64 = 0) -> bool needs { pq.Libpq } {
+    start(mut c, row_cap)
+    if pq.has_nul(sql) {
+        c.in_flight = false
+        return false
+    }
+    let none = std.bytes.Bytes.new()
+    if Libpq.send(c.handle, std.bytes.of_str(sql).view_of(), none.view_of(), -1) != 1 {
+        c.in_flight = false
+        return false
+    }
+    if row_cap > 0 { let _ = Libpq.single_row(c.handle) }
+    true
+}
+
+/// Sends one statement with bound text parameters (`$1`, ...).
+pub fn Conn.send_params(mut c: pq.Conn, sql: str, params: Vec<Option<str>>, by_row: bool = false) -> bool needs { pq.Libpq } {
+    start(mut c, 0)
+    let nul = pq.has_nul(sql)
+    for p in params { if p is .Some(v) && pq.has_nul(v) { nul = true } }
+    if nul {
+        c.in_flight = false
+        return false
+    }
+    let packed = pack_params(params)
+    let n = params.len().to_u32().to_i32()
+    if Libpq.send(c.handle, std.bytes.of_str(sql).view_of(), packed.view_of(), n) != 1 {
+        c.in_flight = false
+        return false
+    }
+    if by_row { let _ = Libpq.single_row(c.handle) }
+    true
+}
+
+/// The rows of a row-by-row statement that have arrived, taken out so that they
+/// are not held. The columns stay known.
+pub fn Conn.take_rows(mut c: pq.Conn) -> dbcore.ResultSet {
+    let out = dbcore.ResultSet {
+        columns: [dbcore.Column { name: k.name.clone(), type_oid: k.type_oid } for k in c.streaming.columns]
+    }
+    out.rows = std.mem.replace(mut c.streaming.rows, [])
+    out.invalid = std.mem.replace(mut c.streaming.invalid, [])
+    out
+}
+
+priv fn columns_of(r: u64) -> Vec<dbcore.Column> needs { pq.Libpq } {
+    let out: Vec<dbcore.Column> = []
+    let n = Libpq.res_ncols(r)
+    for i in 0..n {
+        out.push(dbcore.Column {
+            name: read_text({ mut b => Libpq.res_colname(r, i, mut b) })
+            table_oid: Libpq.res_coltable(r, i)
+            attnum: Libpq.res_colnum(r, i)
+            type_oid: Libpq.res_coltype(r, i)
+        })
+    }
+    out
+}
+
+priv fn append_rows(r: u64, mut into: dbcore.ResultSet, cap: u64) needs { pq.Libpq } {
+    let nrows = Libpq.res_nrows(r)
+    let ncols = Libpq.res_ncols(r)
+    for row in 0..nrows {
+        if cap > 0 && into.rows.len() >= cap {
+            into.truncated = true
+            return
+        }
+        let cells: Vec<Option<str>> = []
+        for col in 0..ncols {
+            if Libpq.res_len(r, row, col) < 0 {
+                cells.push(.None)
+            } else {
+                let value = read_cell({ mut b => Libpq.res_value(r, row, col, mut b) })
+                if !value.1 { into.invalid.push(dbcore.CellPos { row: into.rows.len(), col: col.to_u64() }) }
+                cells.push(.Some(value.0.clone()))
+            }
+        }
+        into.rows.push(move cells)
+    }
+}
+
+priv fn error_field(r: u64, code: i32) -> str needs { pq.Libpq } {
+    read_text({ mut b => Libpq.res_field(r, code, mut b) })
+}
+
+priv fn error_of(r: u64) -> dbcore.PgError needs { pq.Libpq } {
+    // PG_DIAG_* field codes are ASCII letters.
+    dbcore.PgError {
+        message: error_field(r, 77)
+        sqlstate: error_field(r, 67)
+        position: std.num.parse_u64(error_field(r, 80)) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        detail: error_field(r, 68)
+        hint: error_field(r, 72)
+    }
+}
+
+/// ExecStatusType values used here.
+priv const COMMAND_OK: i32 = 1
+priv const TUPLES_OK: i32 = 2
+priv const COPY_OUT: i32 = 3
+priv const COPY_IN: i32 = 4
+priv const COPY_BOTH: i32 = 8
+priv const FATAL_ERROR: i32 = 7
+priv const SINGLE_TUPLE: i32 = 9
+
+priv fn absorb(mut c: pq.Conn, r: u64) needs { pq.Libpq } {
+    defer Libpq.res_clear(r)
+    let status = Libpq.res_status(r)
+    if status == SINGLE_TUPLE {
+        if c.streaming.columns.is_empty() { c.streaming.columns = columns_of(r) }
+        append_rows(r, mut c.streaming, c.row_cap)
+        return
+    }
+    let set = std.mem.replace(mut c.streaming, dbcore.ResultSet {})
+    if status == TUPLES_OK {
+        if set.columns.is_empty() { set.columns = columns_of(r) }
+        append_rows(r, mut set, c.row_cap)
+    }
+    if status == COMMAND_OK && c.copied_out {
+        c.copied_out = false
+        set.error = .Some(dbcore.PgError { message: "COPY TO STDOUT is not supported here: its output was discarded. Use Export.", sqlstate: "0A000" })
+    } else if status == TUPLES_OK || status == COMMAND_OK {
+        set.affected = Libpq.res_affected(r)
+        set.tag = read_text({ mut b => Libpq.res_tag(r, mut b) })
+    } else {
+        set.error = .Some(error_of(r))
+    }
+    c.partial.push(move set)
+}
+
+/// Takes whatever the server has sent, without blocking.
+pub fn Conn.ready(mut c: pq.Conn) -> pq.Progress needs { pq.Libpq } {
+    if !c.in_flight { return .Done { results: [] } }
+    c.flushing = Libpq.flush(c.handle) == 1
+    if Libpq.consume(c.handle) != 1 {
+        c.in_flight = false
+        let results = std.mem.replace(mut c.partial, [])
+        results.push(dbcore.ResultSet { error: .Some(dbcore.PgError { message: c.last_error(), sqlstate: "08006" }) })
+        return .Done { results }
+    }
+    loop {
+        // While copying, libpq hands out the same result forever until the copy ends.
+        if c.copy_mode == 2 {
+            if Libpq.copy_refuse(c.handle) == 0 {
+                c.flushing = true
+                break
+            }
+            c.copy_mode = 0
+            c.flushing = Libpq.flush(c.handle) == 1
+        }
+        if c.copy_mode == 1 {
+            if Libpq.copy_skip(c.handle) == 0 { break }
+            c.copy_mode = 0
+        }
+        if Libpq.busy(c.handle) != 0 { break }
+        let r = Libpq.next_result(c.handle)
+        if r == 0 {
+            c.in_flight = false
+            c.flushing = false
+            return .Done { results: std.mem.replace(mut c.partial, []) }
+        }
+        let status = Libpq.res_status(r)
+        if status == COPY_OUT {
+            c.copy_mode = 1
+            c.copied_out = true
+            Libpq.res_clear(r)
+        } else if status == COPY_IN || status == COPY_BOTH {
+            c.copy_mode = 2
+            Libpq.res_clear(r)
+        } else {
+            absorb(mut c, r)
+        }
+    }
+    .Pending
+}
+
+/// Blocks until the query in flight finishes. For tests and command-line tools.
+pub fn Conn.drain(mut c: pq.Conn) -> Vec<dbcore.ResultSet> needs { pq.Libpq } {
+    loop {
+        match c.ready() {
+            .Done { results } => return results
+            .Pending => { let _ = c.wait(false, 1000) }
+        }
+    }
+}
+
+/// Connects, blocking for at most `timeout_ms`. For tests and command-line tools.
+/// `connect_step` must only be called once the socket is ready, or libpq blocks.
+pub fn connect_blocking(conninfo: str, timeout_ms: u64 = 10000) -> pq.Conn needs { pq.Libpq } {
+    let c = pq.connect_start(conninfo)
+    let started = std.perf.now_ns()
+    let for_write = true
+    while (std.perf.now_ns() - started) / 1000000 < timeout_ms {
+        if !c.wait(for_write, 100) { continue }
+        match c.connect_step() {
+            .WaitRead => for_write = false
+            .WaitWrite => for_write = true
+            .Ready => break
+            .Failed { .. } => break
+        }
+    }
+    c
+}
+
+/// Sends and waits. For tests and command-line tools.
+pub fn Conn.run(mut c: pq.Conn, sql: str, row_cap: u64 = 0) -> Vec<dbcore.ResultSet> needs { pq.Libpq } {
+    if !c.send(sql, row_cap) {
+        return [dbcore.ResultSet { error: .Some(dbcore.PgError { message: c.last_error() }) }]
+    }
+    c.drain()
+}

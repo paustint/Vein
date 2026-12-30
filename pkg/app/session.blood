@@ -1,0 +1,151 @@
+/// Windows and tabs that come back after a restart (WIN-05). Only where things
+/// were is remembered, with each table's filters, sort and applied WHERE: no
+/// staged changes are kept, and no statement of the user's editor is run.
+namespace app
+
+@derive(std.Json)
+pub struct SessionTab {
+    /// "table" or "query".
+    pub kind: str = ""
+    pub schema: str = ""
+    pub name: str = ""
+    pub relkind: str = ""
+    pub file: str = ""
+    pub filters: Vec<app.SessionFilter> = []
+    /// What was applied in the WHERE box.
+    pub applied_where: str = ""
+    pub sort: Vec<app.SessionSort> = []
+    /// A filter or the WHERE looked like it held a password and was not written.
+    pub withheld: bool = false
+}
+
+@derive(std.Json)
+pub struct SessionFilter {
+    pub column: str = ""
+    pub op: str = ""
+    pub value: str = ""
+}
+
+@derive(std.Json)
+pub struct SessionSort {
+    pub column: str = ""
+    pub descending: bool = false
+}
+
+@derive(std.Json)
+pub struct SessionWindow {
+    /// The connection, without its password.
+    pub profile: model.Profile = model.Profile {}
+    pub connected: bool = false
+    pub tabs: Vec<app.SessionTab> = []
+    pub active: u64 = 0
+    pub show_log: bool = false
+    pub show_record: bool = false
+    /// Zero in a file from before sizes were kept.
+    pub width: u64 = 0
+    pub height: u64 = 0
+}
+
+@derive(std.Json)
+pub struct SessionFile {
+    pub version: u64 = 1
+    pub windows: Vec<app.SessionWindow> = []
+}
+
+priv const OPS: [model.FilterOp; 12] = [.Eq, .Ne, .Lt, .Le, .Gt, .Ge, .Contains, .StartsWith, .IsNull, .NotNull, .In, .NotIn]
+
+/// A filter this version does not know is left out rather than taken for another.
+priv fn query_of(t: app.SessionTab) -> model.Query {
+    let q = model.Query { raw_where: t.applied_where.clone() }
+    for f in t.filters {
+        for op in OPS {
+            if op.label() == f.op { q.filters.push(model.Filter { column: f.column.clone(), op, value: f.value.clone() }) }
+        }
+    }
+    q.sort = [model.Sort { column: o.column.clone(), descending: o.descending } for o in t.sort]
+    move q
+}
+
+priv fn window_of(w: app.Win) -> app.SessionWindow {
+    let tabs: Vec<app.SessionTab> = []
+    let active: u64 = 0
+    for i in 0..w.tabs.len() {
+        let t = w.tabs[i]
+        if i == w.active { active = tabs.len() }
+        if t.kind is .Table {
+            let filters = [app.SessionFilter { column: f.column.clone(), op: f.op.label(), value: f.value.clone() } for f in t.table.query.filters if !model.secret_filter(f)]
+            let secret = model.secretive(t.table.query.raw_where)
+            let applied_where = if secret { "" } else { t.table.query.raw_where.clone() }
+            let withheld = secret || filters.len() != t.table.query.filters.len()
+            let sort = [app.SessionSort { column: o.column.clone(), descending: o.descending } for o in t.table.query.sort]
+            tabs.push(app.SessionTab { kind: "table", schema: t.table.rel.schema.clone(), name: t.table.rel.name.clone(), relkind: t.table.rel.kind.clone(), filters: move filters, applied_where: move applied_where, sort: move sort, withheld })
+        } else if !t.query.file.is_empty() {
+            tabs.push(app.SessionTab { kind: "query", file: t.query.file.clone() })
+        }
+    }
+    app.SessionWindow { profile: w.profile.duplicate(), connected: w.conn is .Connected || w.conn is .Connecting, tabs: move tabs, active, show_log: w.show_log, show_record: w.show_record, width: w.width.to_u64(), height: w.height.to_u64() }
+}
+
+/// Saves the arrangement when it has changed. Not while quitting, which takes
+/// the windows apart.
+pub fn save_session(mut s: app.App) {
+    if s.ctx.quitting || s.windows.is_empty() { return }
+    let json = std.json.encode(app.SessionFile { windows: [window_of(w) for w in s.windows] })
+    if json == s.ctx.saved_session { return }
+    s.ctx.saved_session = json.clone()
+    s.ctx.outbox.push(app.Effect.SaveSession { json: move json })
+}
+
+priv fn worth_restoring(f: app.SessionFile) -> bool {
+    for w in f.windows { if w.connected || !w.tabs.is_empty() { return true } }
+    false
+}
+
+/// What a run begins with: the last arrangement back first, then the scratch
+/// listing. Anything delivered before the restore would save an empty session
+/// over the file.
+pub fn App.start(mut s: app.App, session: str) {
+    s.restore(session)
+    s.ctx.outbox.push(app.Effect.ListScratch)
+}
+
+/// Rebuilds the windows of `json`, the last saved arrangement. A damaged one is ignored.
+pub fn App.restore(mut s: app.App, json: str) {
+    let parsed: Option<app.SessionFile> = try std.json.decode<app.SessionFile>(json)
+    let .Some(file) = parsed else { return }
+    if !worth_restoring(file) { return }
+    for n in 0..file.windows.len() {
+        if n >= s.windows.len() { let _ = s.add_window() }
+        let saved = file.windows[n]
+        let id = s.windows[n].id
+        s.windows[n].profile = saved.profile.duplicate()
+        s.windows[n].form = app.form_of(saved.profile)
+        s.windows[n].show_log = saved.show_log
+        s.windows[n].show_record = saved.show_record
+        if saved.width >= 200 && saved.height >= 150 {
+            s.windows[n].width = saved.width.to_f64().to_f32()
+            s.windows[n].height = saved.height.to_f64().to_f32()
+        }
+        for t in saved.tabs {
+            if t.kind == "table" {
+                let rel = model.Relation { oid: "", schema: t.schema.clone(), name: t.name.clone(), kind: t.relkind.clone() }
+                app.restore_table_tab(mut s.ctx, mut s.windows[n], move rel)
+                let last = s.windows[n].tabs.len() - 1
+                s.windows[n].tabs[last].table.query = query_of(t)
+                s.windows[n].tabs[last].table.where_draft = t.applied_where.clone()
+                s.windows[n].tabs[last].table.restored_where = t.applied_where.clone()
+                if t.withheld { s.windows[n].tabs[last].table.notice = "A filter that looked like it held a password was not kept" }
+            } else {
+                let tab = app.restore_query_tab(mut s.ctx, mut s.windows[n], t.file)
+                s.ctx.outbox.push(app.Effect.RestoreScratch { win: id, tab, file: t.file.clone() })
+            }
+        }
+        if saved.active < s.windows[n].tabs.len() { s.windows[n].active = saved.active }
+        // Startup SQL is run by connecting, so that waits to be asked for.
+        let connect = saved.connected && saved.profile.startup_sql.is_empty()
+        if saved.connected && !connect { s.windows[n].status = "Press Reconnect: connecting runs this connection's startup SQL" }
+        if saved.connected {
+            s.ctx.outbox.push(app.Effect.RestorePassword { win: id, account: saved.profile.account(), connect })
+        }
+    }
+}

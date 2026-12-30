@@ -1,0 +1,66 @@
+namespace edpoc
+
+pub enum Msg { Insert { text: str }, Key { key: ui.KeyIn, cmd: bool }, Focus }
+
+/// A minimal app-owned code editor: append-at-caret over `ui.doc.Document`.
+pub struct Editor {
+    pub doc: ui.doc.Document
+    pub caret: u64 = 0
+    pub top_line: u64 = 0
+}
+
+fn keyword(w: str) -> bool { w == "select" || w == "from" || w == "where" || w == "order" || w == "by" }
+
+pub fn draw(s: Editor, mut v: ui.View<Msg>) {
+    let kw = v.style(ui.Style { color: .Some(ui.Color.over_srgb(ui.Theme.dark().text, ui.Color.over_srgb(ui.Theme.dark().text, ui.Theme.dark().surface, 0.5), 0.5)) })
+    v.col("editor", ui.Box { h: .Fill }) { mut v =>
+        let n: u64 = 0
+        let body: str = s.doc.to_str()
+        for line in body.lines() {
+            if n >= s.top_line && n < s.top_line + 40 {
+                v.row_ix(n, ui.Box {}) { mut v =>
+                    let i: u64 = 0
+                    for word in line.split(" ") {
+                        v.col_ix(i, ui.Box { w: .Hug }) { mut v =>
+                            v.text("w", "${word} ", if keyword(word) { kw } else { ui.StyleId.none() })
+                        }
+                        i += 1
+                    }
+                }
+            }
+            n += 1
+        }
+    }
+    v.on_input({ move e => route(e) })
+}
+
+fn route(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } => .Send(Msg.Focus)
+        .Text { text } => .Send(Msg.Insert { text: text.clone() })
+        .Key { key, .. } => .Send(Msg.Key { key, cmd: e.mods.cmd })
+        _ => .Pass
+    }
+}
+
+fn replace(mut s: Editor, from: u64, to: u64, text: str) {
+    let edit = ui.doc.Edit.Replace { selection: ui.doc.Selection { anchor: from, caret: to }, text: text.clone() }
+    if s.doc.apply(s.doc.rev(), edit) is .Some(d) { s.caret = d.at + d.inserted_len }
+}
+
+pub fn on(mut s: Editor, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Insert { text } => replace(mut s, s.caret, s.caret, text)
+        .Key { key, cmd } => match key {
+            .Enter => replace(mut s, s.caret, s.caret, "\n")
+            .Space => replace(mut s, s.caret, s.caret, " ")
+            .Backspace => if s.caret > 0 { replace(mut s, s.caret - 1, s.caret, "") }
+            .Char { ch } => if cmd && ch == 122 {
+                if s.doc.apply(s.doc.rev(), .Undo) is .Some(d) { s.caret = d.at + d.inserted_len }
+            }
+            _ => {}
+        }
+        .Focus => {}
+    }
+    move cmds
+}

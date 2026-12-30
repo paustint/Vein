@@ -1,0 +1,134 @@
+namespace sqltext
+
+fn sample_columns() -> Vec<str> { ["id", "name", "active"] }
+
+fn sample_kinds() -> Vec<ColumnKind> {
+    let k: Vec<ColumnKind> = []
+    k.push(.Number)
+    k.push(.Text)
+    k.push(.Bool)
+    k
+}
+
+fn sample_rows() -> Vec<Vec<Option<str>>> {
+    let a: Vec<Option<str>> = [.Some("1"), .Some("O'Hara, \"J\""), .Some("t")]
+    let b: Vec<Option<str>> = [.Some("2"), .None, .Some("f")]
+    let c: Vec<Option<str>> = [.Some("3"), .Some(""), .None]
+    let rows: Vec<Vec<Option<str>>> = []
+    rows.push(move a)
+    rows.push(move b)
+    rows.push(move c)
+    rows
+}
+
+fn people() -> TableRef { TableRef { schema: "app", name: "people" } }
+
+fn keys(a: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(a.clone())
+    out
+}
+
+test "[IO-01] TSV" {
+    assert copy_tsv(sample_columns(), sample_rows(), true) == "id\tname\tactive\n1\t\"O'Hara, \"\"J\"\"\"\tt\n2\t\tf\n3\t\"\"\t"
+    assert copy_tsv(sample_columns(), sample_rows(), false).starts_with("1\t")
+    let one: Vec<Vec<Option<str>>> = []
+    one.push(row1("a,b"))
+    assert copy_tsv(sample_columns(), one, false) == "a,b"
+    assert copy_tsv(sample_columns(), [], false) == ""
+    assert copy_tsv(sample_columns(), [], true) == "id\tname\tactive"
+}
+
+test "[IO-01] CSV" {
+    assert copy_csv(sample_columns(), sample_rows(), true) == "id,name,active\n1,\"O'Hara, \"\"J\"\"\",t\n2,,f\n3,\"\",\n"
+    assert copy_csv(sample_columns(), [], false) == ""
+}
+
+test "[IO-01] JSON leaves numbers and booleans unquoted by column kind" {
+    let want = "[\n  {\"id\": 1, \"name\": \"O'Hara, \\\"J\\\"\", \"active\": true},\n  {\"id\": 2, \"name\": null, \"active\": false},\n  {\"id\": 3, \"name\": \"\", \"active\": null}\n]"
+    assert copy_json(sample_columns(), sample_kinds(), sample_rows()) == want
+    assert copy_json(sample_columns(), sample_kinds(), []) == "[]"
+}
+
+test "[IO-01] JSON escapes, invalid numbers, nested JSON and repeated names" {
+    let columns: Vec<str> = ["a", "a", "j", "k"]
+    let kinds: Vec<ColumnKind> = []
+    kinds.push(.Number)
+    kinds.push(.Text)
+    kinds.push(.Json)
+    kinds.push(.Json)
+    let row: Vec<Option<str>> = [.Some("NaN"), .Some("\\\n\u{1}é"), .Some("{\"x\": [1]}"), .Some("{oops")]
+    let rows: Vec<Vec<Option<str>>> = []
+    rows.push(move row)
+    assert copy_json(columns, kinds, rows) == "[\n  {\"a\": \"NaN\", \"a_2\": \"\\\\\\n\\u0001é\", \"j\": {\"x\": [1]}, \"k\": \"{oops\"}\n]"
+    assert is_json_number("-0.5e+10") && is_json_number("0")
+    assert !is_json_number("01") && !is_json_number("1.") && !is_json_number(".5") && !is_json_number("Infinity") && !is_json_number("")
+}
+
+test "[IO-02] INSERT" {
+    let want = "INSERT INTO \"app\".\"people\" (\"id\", \"name\", \"active\") VALUES\n  (1, 'O''Hara, \"J\"', TRUE),\n  (2, NULL, FALSE),\n  (3, '', NULL);"
+    assert copy_insert(people(), sample_columns(), sample_kinds(), sample_rows())? == want
+    assert copy_insert(people(), sample_columns(), sample_kinds(), [])? == ""
+}
+
+test "[IO-02] a number column never emits unquoted junk" {
+    let rows: Vec<Vec<Option<str>>> = []
+    rows.push(row1("1); drop table t; --"))
+    let kinds: Vec<ColumnKind> = []
+    kinds.push(.Number)
+    let sql = copy_insert(TableRef { schema: "", name: "t" }, keys("n"), kinds, rows)?
+    assert sql == "INSERT INTO \"t\" (\"n\") VALUES\n  ('1); drop table t; --');"
+}
+
+test "[IO-02] UPDATE by key columns" {
+    let sql = copy_update(people(), sample_columns(), sample_kinds(), sample_rows(), keys("id"))?
+    let lines = sql.lines()
+    assert lines.len() == 3
+    assert lines[1] == "UPDATE \"app\".\"people\" SET \"name\" = NULL, \"active\" = FALSE WHERE \"id\" = 2;"
+    let by_name = copy_update(people(), sample_columns(), sample_kinds(), sample_rows(), keys("name"))?
+    assert by_name.contains("WHERE \"name\" IS NULL;")
+}
+
+test "[IO-02] generators refuse unusable input" {
+    let none: Vec<str> = []
+    let refused1: Option<str> = try copy_update(people(), sample_columns(), sample_kinds(), sample_rows(), none)
+    assert refused1 is .None
+    let refused2: Option<str> = try copy_update(people(), sample_columns(), sample_kinds(), sample_rows(), keys("nope"))
+    assert refused2 is .None
+    let refused3: Option<str> = try copy_update(people(), sample_columns(), sample_kinds(), sample_rows(), sample_columns())
+    assert refused3 is .None
+    let refused4: Option<str> = try copy_insert(people(), keys("only"), sample_kinds(), sample_rows())
+    assert refused4 is .None
+    let refused5: Option<str> = try copy_where(none, sample_kinds(), sample_rows())
+    assert refused5 is .None
+    let refused6: Option<str> = try copy_in_list(sample_kinds(), sample_rows(), 9)
+    assert refused6 is .None
+    let nul: Vec<Vec<Option<str>>> = []
+    nul.push(row1("a\0"))
+    let refused7: Option<str> = try copy_insert(people(), keys("c"), sample_kinds(), nul)
+    assert refused7 is .None
+}
+
+test "[IO-02] IN list" {
+    assert copy_in_list(sample_kinds(), sample_rows(), 0)? == "(1, 2, 3)"
+    assert copy_in_list(sample_kinds(), sample_rows(), 1)? == "('O''Hara, \"J\"', '')"
+    let nulls: Vec<Option<str>> = [.None]
+    let rows: Vec<Vec<Option<str>>> = []
+    rows.push(move nulls)
+    assert copy_in_list(sample_kinds(), rows, 0)? == "(NULL)"
+}
+
+test "[IO-02] WHERE clause" {
+    assert copy_where(sample_columns(), sample_kinds(), sample_rows())? == "WHERE (\"id\" = 1 AND \"name\" = 'O''Hara, \"J\"' AND \"active\" = TRUE)\n   OR (\"id\" = 2 AND \"name\" IS NULL AND \"active\" = FALSE)\n   OR (\"id\" = 3 AND \"name\" = '' AND \"active\" IS NULL)"
+    let one: Vec<Vec<Option<str>>> = []
+    one.push(row1("x"))
+    assert copy_where(keys("a"), sample_kinds(), one)? == "WHERE \"a\" = 'x'"
+    assert copy_where(keys("a"), sample_kinds(), [])? == "WHERE FALSE"
+}
+
+test "[IO-02] Markdown" {
+    assert copy_markdown(sample_columns(), sample_kinds(), sample_rows()) == "| id | name | active |\n| ---: | --- | --- |\n| 1 | O'Hara, \"J\" | t |\n| 2 | NULL | f |\n| 3 |  | NULL |"
+    let rows: Vec<Vec<Option<str>>> = []
+    rows.push(row1("a|b\\\r\nc"))
+    assert copy_markdown(keys("x|y"), [], rows) == "| x\\|y |\n| --- |\n| a\\|b\\\\<br>c |"
+}

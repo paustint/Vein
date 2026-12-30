@@ -1,0 +1,220 @@
+namespace dbx
+
+priv const KEYCHAIN: str = "dbx"
+
+/// Where settings and scratch files live. `DBX_HOME` puts both under one folder.
+priv fn folders() -> (str, str) needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("DBX_HOME") is .Some(base) { return ("$base/config", "$base/scratch") }
+    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    if std.os.target() is .MacOs {
+        ("$home/Library/Application Support/dbx", "$home/Documents/dbx")
+    } else {
+        ("$home/.config/dbx", "$home/dbx")
+    }
+}
+
+priv fn draw(win: u64, s: app.App, mut v: ui.View<app.Msg>) { app.draw(win, s, mut v) }
+
+priv fn password_of(account: str) -> Option<str> needs { ui.desktop.CredentialHost } {
+    let found: Option<Vec<u8>> = try ui.desktop.CredentialHost.get(dbx.KEYCHAIN, account)
+    match found {
+        .Some(bytes) => match try std.text.from_utf8(bytes.clone()) { .Ok(s) => .Some(s), .Err(_) => .None }
+        .None => .None
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { ui.WindowHost } {
+            provide { pq.Libpq } {
+                provide { ui.desktop.KeychainSys } {
+                    provide { ui.desktop.CredentialHost.Live } { run() }
+                }
+            }
+        }
+    }
+}
+
+priv fn run() -> u8 needs { ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let dirs = folders()
+    let h = host.open(dirs.0, dirs.1)
+    defer h.shutdown()
+    let s = app.App.new(h.load_profiles(), h.load_prefs())
+    // For screenshots and manual testing: connect straight away.
+    if std.sys.Env.var_non_empty("DBX_URL") is .Some(url) {
+        if model.profile_from_url(url) is .Some(pair) {
+            let form = app.form_of(pair.0)
+            form.password = pair.1.clone()
+            s.windows[0].form = move form
+        }
+    }
+    // Bring back the windows and tabs of the last run, before any window exists.
+    if std.sys.Env.var_non_empty("DBX_URL").is_some() {
+        s.start("")
+        demo(mut h, mut s)
+    } else {
+        s.start(h.load_session())
+        restore_now(mut h, mut s)
+    }
+    let r = ui.app.Runner.open<u64, app.Msg>()
+    defer r.close()
+    loop {
+        perform(mut h, mut s, mut r)
+        let watched = h.driver.watched()
+        let timed = h.driver.needs_timer() || h.busy()
+        let aging = false
+        for w in s.windows { if w.in_transaction() { aging = true } }
+        let more = r.next(mut s, { s, mut sh => {
+            for w in s.windows {
+                let id = w.id
+                sh.window(id, app.window_title(w), w.width, w.height)
+                sh.on_close(app.Msg { win: id, act: .CloseWindow })
+                sh.on_change({ info => app.Msg { win: id, act: .WindowResized { w: info.w, h: info.h } } })
+            }
+            if !s.windows.is_empty() {
+                let first = s.windows[0].id
+                sh.on_quit(app.Msg { win: first, act: .Quit })
+                if timed { sh.every("connect", std.time.millis(4), app.Msg { win: first, act: .Tick }) }
+                if aging { sh.every("age", std.time.millis(1000), app.Msg { win: first, act: .Tick }) }
+                for fd in watched { sh.fd(fd, app.Msg { win: first, act: .Tick }) }
+            }
+        } }, draw, app.update)
+        if !more { break }
+        perform(mut h, mut s, mut r)
+    }
+    0
+}
+
+/// Runs queued effects and delivers what the database sent, until neither has more.
+priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.Msg>) needs { ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for _ in 0..100 {
+        let msgs: Vec<app.Msg> = []
+        let platform: Vec<app.Effect> = []
+        let effects = s.take_effects()
+        for e in move effects { h.perform(move e, mut msgs, mut platform) }
+        for p in move platform {
+            match move p {
+                .Copy { text } => {
+                    if !s.windows.is_empty() {
+                        let _ = r.with_window(s.windows[0].id, { mut sh => { let _ = sh.clipboard_write(text) } })
+                    }
+                }
+                .Paste { win, tab } => {
+                    let pasted = ""
+                    let _ = r.with_window(win, { mut sh => { pasted = sh.clipboard_read() ?? "" } })
+                    msgs.push(app.Msg { win, act: .Editor { tab, msg: editor.Msg { act: .Paste { text: move pasted } } } })
+                }
+                .SavePassword { account, password } => {
+                    let saved = try ui.desktop.CredentialHost.set(dbx.KEYCHAIN, account, std.bytes.of_str(password).view_of())
+                    if saved is .Err(_) && !s.windows.is_empty() {
+                        msgs.push(app.Msg { win: s.windows[0].id, act: .Status { text: "Saved without the password: the keychain refused it" } })
+                    }
+                }
+                .LoadPassword { win, account } => {
+                    if password_of(account) is .Some(password) { msgs.push(app.Msg { win, act: .PasswordLoaded { password: password.clone() } }) }
+                }
+                .DeletePassword { account } => { let _ = try ui.desktop.CredentialHost.delete(dbx.KEYCHAIN, account) }
+                .ReadClock { win } => msgs.push(app.Msg { win, act: .Clock { ms: now_ms() } })
+                _ => {}
+            }
+        }
+        h.tick(mut msgs)
+        for w in s.windows {
+            // Only a change of the shown second needs a redraw.
+            if w.in_transaction() && now_ms() / 1000 != w.now / 1000 { msgs.push(app.Msg { win: w.id, act: .Clock { ms: now_ms() } }) }
+        }
+        if msgs.is_empty() && s.ctx.outbox.is_empty() { break }
+        for m in move msgs {
+            if s.windows.is_empty() { break }
+            let target = if m.win == 0 { s.windows[0].id } else { m.win }
+            let _ = r.send(mut s, target, move m, app.update)
+        }
+    }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { ns.to_u64() / 1000000 }
+}
+
+priv fn apply(mut s: app.App, move act: app.Act) {
+    let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+    app.update(mut s, app.Msg { win: 1, act: move act }, mut cmds)
+}
+
+/// Performs what restoring asked for, straight into the app: there is no window
+/// to deliver to yet. Connections go on connecting once the loop runs.
+priv fn restore_now(mut h: host.Host, mut s: app.App) needs { pq.Libpq, ui.desktop.CredentialHost, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for _ in 0..10 {
+        let effects = s.take_effects()
+        if effects.is_empty() { return }
+        let msgs: Vec<app.Msg> = []
+        let platform: Vec<app.Effect> = []
+        for e in move effects { h.perform(move e, mut msgs, mut platform) }
+        for p in move platform {
+            if p is .RestorePassword { win, account, connect } {
+                let password = password_of(account) ?? ""
+                msgs.push(app.Msg { win, act: .PasswordRestored { password: move password, connect } })
+            }
+        }
+        for m in move msgs {
+            let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+            app.update(mut s, move m, mut cmds)
+        }
+    }
+}
+
+/// Waits for the database. Only used before the first window opens.
+priv fn settle(mut h: host.Host, mut s: app.App) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for _ in 0..50 {
+        let msgs: Vec<app.Msg> = []
+        let platform: Vec<app.Effect> = []
+        let effects = s.take_effects()
+        for e in move effects { h.perform(move e, mut msgs, mut platform) }
+        h.settle(mut msgs)
+        if msgs.is_empty() && s.ctx.outbox.is_empty() { break }
+        for m in move msgs {
+            let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+            app.update(mut s, move m, mut cmds)
+        }
+    }
+}
+
+/// For screenshots and manual testing: connect to `DBX_URL`, then open `DBX_TABLE`
+/// (`schema.table`) and a query tab running `DBX_SQL`. `DBX_PALETTE` leaves the
+/// command palette open with that text in it.
+priv fn demo(mut h: host.Host, mut s: app.App) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let url = std.sys.Env.var_non_empty("DBX_URL") ?? ""
+    let .Some(pair) = model.profile_from_url(url) else { return }
+    let form = app.form_of(pair.0)
+    form.password = pair.1.clone()
+    s.windows[0].form = move form
+    apply(mut s, .Connect)
+    settle(mut h, mut s)
+    if std.sys.Env.var_non_empty("DBX_TABLE") is .Some(name) {
+        apply(mut s, .SearchText { text: name.clone() })
+        settle(mut h, mut s)
+        if !s.windows[0].sidebar.matches.is_empty() {
+            let m = s.windows[0].sidebar.matches[0]
+            let rel = model.Relation { oid: m.oid.clone(), schema: m.schema.clone(), name: m.name.clone(), kind: m.kind.clone() }
+            apply(mut s, .SearchText { text: "" })
+            let oid = ""
+            for schema in s.windows[0].sidebar.schemas { if schema.name == rel.schema { oid = schema.oid.clone() } }
+            apply(mut s, .ToggleSchema { oid: move oid })
+            apply(mut s, .OpenRelation { rel: move rel })
+            settle(mut h, mut s)
+        }
+    }
+    if std.sys.Env.var_non_empty("DBX_SQL") is .Some(sql) {
+        apply(mut s, .NewQueryTab)
+        let tab = s.windows[0].tabs[s.windows[0].active].id
+        apply(mut s, .Editor { tab, msg: editor.Msg { act: .Insert { text: sql.clone() } } })
+        apply(mut s, .RunStatement)
+        settle(mut h, mut s)
+    }
+    if std.sys.Env.var_non_empty("DBX_PALETTE") is .Some(text) {
+        apply(mut s, .OpenPalette)
+        apply(mut s, .PaletteText { text: text.clone() })
+        settle(mut h, mut s)
+    }
+}

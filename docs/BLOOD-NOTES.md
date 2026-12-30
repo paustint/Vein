@@ -1,0 +1,76 @@
+# Blood: what we learned (verified on 0.0.26 unless noted)
+
+Read first: `~/.blood/default/share/skill/SKILL.md`, `blood guide <topic>`.
+Package sources with examples: `.local/blood-src/` (shallow clone of tag v0.0.26).
+
+## Language / toolchain
+- Closures must spell parameter modes: `{ move t => .. }`, `{ s, mut v => .. }`. Compiler hints are exact.
+- `for line in std.text.split(doc.text(), ..)` can trip `view_escapes`; take `to_str()` first.
+- `blood test` in debug is fast (about 1-4 s per POC package). Release: `--release`.
+- After changing deps delete/regenerate the lock: `blood pkg lock`.
+
+- `@std.Json(omit_empty)` is refused on `bool`; use `Option<bool> = .None`.
+
+## FFI
+- `extern service X { fn f(..) = "c_symbol" }`, symbols allow-listed in `ffi.symbols`.
+- `c_flags`/`lib_dirs` may not point outside the package. `-I/usr/include/...` is allowed,
+  `-I/opt/homebrew/...` is NOT. `ld_flags: ["-L/opt/homebrew/lib"]` is allowed.
+
+## ui
+- Custom drawn (Metal + CoreText on macOS), not AppKit widgets.
+- `v.on_input` / `v.on_click` attach AFTER a container closes; calling on_input first inside it is a silent no-op.
+- `v.scroll` scrolls vertically only. Horizontal wheel deltas reach `on_input`. No translate style.
+- `v.field`/`ui.TextField` are single-line (newlines become spaces). `v.editor` renders a
+  `SharedDocument` but the app must apply edits. `platform_field` has no macOS backend (by source reading).
+- Native menu bar is fixed (App, Edit, View, Window); `ui.Menu` is not wired to it (by source reading).
+- `step_with` may reuse a staged frame: `w.invalidate()` after out-of-band state changes.
+- `ui.app.Runner`: multi-window; `shell.fd` uses a GCD source on macOS. `open_headless`
+  still needs the Linux window headers.
+- `ui.desktop`: file dialogs and Keychain (`CredentialHost`), macOS; unsupported on Linux.
+  Clipboard text: `ui.Window.clipboard_read/write` (needs WindowHost).
+- macOS build needs Xcode CLT 16.3+. Linux rendering needs Clang 19 (`#embed`) + wgpu-native v29;
+  tests need neither. `scripts/screenshot.sh` sets both up privately and renders to PNG.
+- `--headless-render <png> --frames N` is read by the native shell from the process command line.
+- External packages may only include headers from their own root or system roots, even with
+  `-isystem`. With `BLOOD_CC=PREFIX/bin/x`, `PREFIX/include` and `PREFIX/lib/clang` count as
+  system roots; that is how headers under `.local/` are accepted (symlinks are resolved first).
+- A `BLOOD_CC` wrapper must have a name ending in `clang` and pass `-v` probes through unchanged.
+
+## Upstream
+Pre-alpha, no back-compat before 1.0, outside PRs not accepted. Pin the toolchain;
+treat upgrades as their own task with a full `scripts/check.sh`.
+- `$$` inside a normal string is one `$`; `"$fn"` is a syntax error. Use `r"..."` for dollar-quoted SQL.
+- `try f()` is refused when `f` has two failure types; write `let x: Option<T> = try f()`.
+- `std.json.Cursor` child offsets are not document offsets; track positions yourself.
+- `for x in std.text.split(s[a..], ..)` escapes a view; bind an owned `.clone()` first.
+- Never call `PQconnectPoll` before the socket is ready: it blocks in `recv`.
+- Join strings with `std.text.join(vec, sep)`; `Vec` has no `.join`.
+- `?` between creating a linear value (e.g. `TempDir`) and consuming it is refused; `defer` the close.
+- `copy`, `clone`, `to_owned` are reserved method names; use `duplicate`.
+- `blood test -k TEXT` runs tests whose name contains TEXT.
+- A closure parameter taken by mutation is `{ mut d => .. }`; `move mut d` does not parse.
+- After `let .Variant { .. } = move x else { .. }`, `x` is moved even on the else path;
+  copy the fields out with a borrowing `match` instead.
+- There is no `r"""`; in ordinary and `"""` strings `$$` is one `$`, so SQL `$$` is `$$$$`.
+- A function cannot `provide` a default layer such as `std.sys.SystemProcess` itself: the
+  service goes in `needs` all the way up, or is provided at `main`/`test`.
+- A focused `ui` field claims editing keys (and Up/Down on macOS only) before `View.key`;
+  bind them with `v.on_key` right after the field. Enter and Escape fall through.
+- Child processes: `std.sys.IoChild` is linear, awkward to keep in a struct. `pkg/host`
+  runs tools through `/bin/sh` in the background and polls an exit-status file.
+
+## Gotchas found 2026-12-29 (spec-gap work)
+
+- A `priv` field seals a struct literal outside its package, even when every other field is `pub`.
+- Returning `rows[0][0] ?? x` or a slice (`word[1..n]`, or `.replace` on one) borrows the local and is refused (`view_escapes`); bind to a `let v: str = slice.clone()` first.
+- `for x in vec { other.push(move x) }` only moves the borrow; drain with `while !v.is_empty() { let .Ok(x) = try v.remove(0) else { break } ... }`.
+- `str.lines()` has no `.enumerate()`; use `std.text.split` and index.
+- A declaration that is `priv` cannot be named with its qualified name from another file of the same namespace.
+- In a `"..."` string (also `"""`), `$` must be written `$$`.
+- `ui.View.stack` lays children over each other: use it for palettes and popups. It takes part in node ids.
+- With `client_encoding=UTF8` a SQL_ASCII server refuses the whole read on one bad byte; the driver switches such connections to SQL_ASCII and the app blocks writing those values.
+- libpq through a tunnel: keep `host` (TLS name), set `hostaddr=127.0.0.1` and the local port; pg_dump and friends need `PGHOSTADDR`.
+- The tests share one server with 100 connections; a rare "no connection to the server" in `testkit.exec` passed on rerun.
+- `try x catch {..}` is not an `Option`; in a helper that cannot use `?`, pass the value in from the test body.
+- `ssh -v` through `ProxyJump` prints "Entering interactive session" from the inner `ssh -W` first; wait for "Local forwarding listening on 127.0.0.1 port N." instead.
+- Tests expect the TLS server and sshd as well: `scripts/pg-test.sh start-tls` and `scripts/ssh-test.sh start` (check.sh runs both).

@@ -1,0 +1,145 @@
+namespace sqltext
+
+@derive(Copy, Eq)
+pub enum JsonFault {
+    Syntax
+    NotArray
+    NotObject { index: u64 }
+    DuplicateKey { index: u64 }
+}
+
+@derive(Copy, Eq)
+pub struct JsonImportError {
+    pub line: u64
+    pub fault: JsonFault
+}
+
+/// A JSON array of objects. Columns are all keys in first-seen order; a missing key or
+/// `null` is NULL, strings are unescaped, numbers and booleans keep their spelling and
+/// nested objects or arrays stay JSON text. A leading BOM is ignored.
+pub fn parse_json_rows(input: str) -> ImportTable fails { JsonImportError } {
+    let text: view str = if input.starts_with("\u{FEFF}") { input[3..] } else { input }
+    let bytes = std.bytes.of_str(text)
+    try {
+        read_rows(bytes)?
+    } catch {
+        JsonImportError { line, fault } => fail JsonImportError { line, fault },
+        bad => fail JsonImportError { line: line_at(text, bad.offset()), fault: .Syntax },
+    }
+}
+
+priv fn line_at(text: str, offset: u64) -> u64 {
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < offset && i < text.len() {
+        if text.byte(i) == '\n' { line += 1 }
+        i += 1
+    }
+    line
+}
+
+priv fn read_rows(bytes: Vec<u8>) -> ImportTable fails { std.json.Bad, JsonImportError } {
+    // Validate the whole document first: only this cursor's offsets are absolute.
+    let whole = std.json.Cursor.new(bytes.view_of())
+    whole.skip_value()?
+    let end = skip_blank(bytes, whole.offset())
+    if end < bytes.len() {
+        fail JsonImportError { line: line_at_bytes(bytes, end), fault: .Syntax }
+    }
+    let doc = std.json.Cursor.new(bytes.view_of())
+    if !(doc.kind()? is .Array) {
+        fail JsonImportError { line: 1, fault: .NotArray }
+    }
+    let columns: Vec<str> = []
+    let index_of: Map<str, u64> = Map.new()
+    let rows: Vec<Vec<Option<str>>> = []
+    let lines: Vec<u64> = []
+    // Elements arrive in order, so positions and lines are counted incrementally.
+    let line: u64 = 1
+    let counted: u64 = 0
+    let position: u64 = skip_blank(bytes, 0) + 1
+    let array = doc
+    while array.next_elem()? is .Some(element) {
+        position = skip_blank(bytes, position)
+        if bytes[position] == ',' { position = skip_blank(bytes, position + 1) }
+        while counted < position {
+            if bytes[counted] == '\n' { line += 1 }
+            counted += 1
+        }
+        let start_line = line
+        position += element.raw()?.len()
+        let index = rows.len()
+        if !(element.kind()? is .Object) {
+            fail JsonImportError { line: start_line, fault: .NotObject { index } }
+        }
+        let row: Vec<Option<str>> = []
+        for i in 0..columns.len() { row.push(.None) }
+        let seen: Set<str> = Set.new()
+        let object = element
+        while object.next_field()? is .Some(field) {
+            let key = field.key_str()?
+            if !seen.insert(key.clone()) {
+                fail JsonImportError { line: start_line, fault: .DuplicateKey { index } }
+            }
+            let value = json_cell(field.value)?
+            if index_of.lookup(key) is .Some(i) {
+                row[i] = value
+            } else {
+                index_of.insert(key.clone(), columns.len())
+                columns.push(move key)
+                row.push(move value)
+            }
+        }
+        rows.push(move row)
+        lines.push(start_line)
+    }
+    // Keys first seen in later objects leave earlier rows short.
+    for r in 0..rows.len() {
+        while rows[r].len() < columns.len() { rows[r].push(.None) }
+    }
+    ImportTable { columns, rows, lines }
+}
+
+priv fn skip_blank(bytes: Vec<u8>, from: u64) -> u64 {
+    let i = from
+    while i < bytes.len() && (bytes[i] == ' ' || bytes[i] == '\n' || bytes[i] == '\r' || bytes[i] == '\t') { i += 1 }
+    i
+}
+
+priv fn line_at_bytes(bytes: Vec<u8>, offset: u64) -> u64 {
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < offset && i < bytes.len() {
+        if bytes[i] == '\n' { line += 1 }
+        i += 1
+    }
+    line
+}
+
+priv fn json_cell(value: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    match value.kind()? {
+        .Null => {
+            value.as_null()?
+            .None
+        },
+        .Str => .Some(value.as_str()?),
+        .Bool => .Some(if value.as_bool()? { "true" } else { "false" }),
+        _ => .Some(std.text.from_utf8_slice(value.raw()?) ?? ""),
+    }
+}
+
+/// Whether `v` is exactly one JSON value.
+fn is_json_document(v: str) -> bool {
+    let bytes = std.bytes.of_str(v)
+    try {
+        check_json(bytes)?
+    } catch {
+        std.json.Bad => false,
+    }
+}
+
+priv fn check_json(bytes: Vec<u8>) -> bool fails { std.json.Bad } {
+    let whole = std.json.Cursor.new(bytes.view_of())
+    whole.skip_value()?
+    skip_blank(bytes, whole.offset()) == bytes.len()
+}

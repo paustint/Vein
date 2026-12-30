@@ -1,0 +1,60 @@
+/// SSH tunnels through the system `ssh` (CONN-05), so that ~/.ssh/config, the
+/// agent and jump hosts apply. No shell parses anything the user typed: every
+/// word reaches ssh as one argument.
+namespace host
+
+pub const TUNNEL_WAIT_MS: u64 = 30000
+
+pub struct Tunnel {
+    pub id: u64
+    pub win: u64
+    /// Files `.out`, `.status` and `.stop` next to this path.
+    pub prefix: str
+    pub port: u64
+    pub since_ns: u64
+    pub ready: bool = false
+}
+
+priv fn name_byte(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 45u8 || b == 95u8
+}
+
+priv fn only(text: str, more: str) -> bool {
+    let bytes = std.bytes.of_str(text)
+    let extra = std.bytes.of_str(more)
+    for i in 0..bytes.len() {
+        let ok = name_byte(bytes[i])
+        for k in 0..extra.len() { if extra[k] == bytes[i] { ok = true } }
+        if !ok { return false }
+    }
+    !text.is_empty()
+}
+
+/// Why these cannot be given to ssh, or empty. A destination that begins with `-`
+/// would be read as an option, and ssh expands a few characters itself.
+pub fn tunnel_refusal(dest: str, target: str) -> str {
+    if dest.starts_with("-") || !only(dest, "@") { return "The SSH destination may hold only letters, digits and . - _ @ (use a Host entry in ~/.ssh/config for more)" }
+    if target.starts_with("-") || !only(target, ":") { return "A host reached over SSH must be a host name or an address" }
+    ""
+}
+
+/// What ssh is run with.
+pub fn tunnel_args(dest: str, local: u64, target: str, port: u64) -> Vec<str> {
+    let to = if target.contains(":") { "[$target]" } else { target.clone() }
+    ["-v", "-N", "-L", "127.0.0.1:$local:$to:$port", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes", "-o", "ControlPath=none", "--", dest.clone()]
+}
+
+/// Runs `words` until `$$0.stop` appears or the app is gone, then ends it.
+pub const TUNNEL_SCRIPT: str = "app=$$1; shift; \"$$@\" >\"$$0.out\" 2>&1 </dev/null & p=$$!; while kill -0 $$p 2>/dev/null && kill -0 $$app 2>/dev/null && [ ! -e \"$$0.stop\" ]; do sleep 0.1; done; kill $$p 2>/dev/null; wait $$p 2>/dev/null; if [ -e \"$$0.stop\" ]; then rm -f \"$$0.stop\" \"$$0.out\"; else echo gone >\"$$0.status\"; fi"
+
+/// ssh's own account of what went wrong, without the debugging lines.
+pub fn tunnel_failure(output: str) -> str {
+    let kept: Vec<str> = []
+    for line in output.lines() {
+        if !line.starts_with("debug") && !line.starts_with("OpenSSH") && !line.trim().is_empty() { kept.push(line.trim().clone()) }
+    }
+    if kept.is_empty() { return "ssh ended without saying why" }
+    let from = kept.len() - std.num.min(kept.len(), 3)
+    let last = [kept[i].clone() for i in from..kept.len()]
+    std.text.join(last, " ")
+}

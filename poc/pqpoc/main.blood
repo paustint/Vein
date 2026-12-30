@@ -1,0 +1,92 @@
+namespace pqpoc
+
+pub extern service Pq {
+    fn connect_start(info: [u8]) -> u64 = "dbx_connect_start"
+    fn connect_poll(h: u64) -> i32 = "dbx_connect_poll"
+    fn ok(h: u64) -> i32 = "dbx_ok"
+    fn socket(h: u64) -> i32 = "dbx_socket"
+    fn wait(h: u64, for_write: i32, ms: i32) -> i32 = "dbx_wait"
+    fn error(h: u64, mut b: [u8]) -> u64 = "dbx_error"
+    fn send(h: u64, q: [u8]) -> i32 = "dbx_send"
+    fn consume(h: u64) -> i32 = "dbx_consume"
+    fn busy(h: u64) -> i32 = "dbx_busy"
+    fn next(h: u64) -> i32 = "dbx_next"
+    fn nrows(h: u64) -> i32 = "dbx_nrows"
+    fn ncols(h: u64) -> i32 = "dbx_ncols"
+    fn colname(h: u64, c: i32, mut b: [u8]) -> u64 = "dbx_colname"
+    fn coltable(h: u64, c: i32) -> u32 = "dbx_coltable"
+    fn colnum(h: u64, c: i32) -> i32 = "dbx_colnum"
+    fn len(h: u64, r: i32, c: i32) -> i64 = "dbx_len"
+    fn value(h: u64, r: i32, c: i32, mut b: [u8]) -> u64 = "dbx_value"
+    fn sqlstate(h: u64, mut b: [u8]) -> u64 = "dbx_sqlstate"
+    fn errpos(h: u64, mut b: [u8]) -> u64 = "dbx_errpos"
+    fn txstatus(h: u64) -> i32 = "dbx_txstatus"
+    fn cancel(h: u64) -> i32 = "dbx_cancel"
+    fn finish(h: u64) = "dbx_finish"
+}
+
+fn text_of(b: [u8], n: u64) -> str {
+    let s = std.text.from_utf8(b[0..n].to_vec()) catch { std.Malformed { .. } => "<bin>" }
+    s
+}
+
+fn drive(h: u64) needs { Pq } {
+    while Pq.busy(h) == 1 {
+        let _ = Pq.wait(h, 0, 5000)
+        let _ = Pq.consume(h)
+    }
+}
+
+fn run(h: u64, sql: str) needs { Pq, std.sys.Stdio } fails { std.sys.IoError } {
+    let t0 = std.perf.now_ns()
+    let _ = Pq.send(h, std.bytes.of_str(sql).view_of())
+    let buf = Vec.filled(512, 0u8)
+    while true {
+        drive(h)
+        let st = Pq.next(h)
+        if st < 0 { break }
+        let rows = Pq.nrows(h)
+        let cols = Pq.ncols(h)
+        std.sys.Stdio.eprintln("status=$st rows=$rows cols=$cols tx=${Pq.txstatus(h)}")
+        if st == 7 {
+            let n = Pq.sqlstate(h, mut buf.items.slice_mut(0, 512))
+            std.sys.Stdio.eprintln("  sqlstate=${text_of(buf.view_of(), n)}")
+        }
+        for c in 0..cols {
+            let n = Pq.colname(h, c, mut buf.items.slice_mut(0, 512))
+            std.sys.Stdio.eprintln("  col ${text_of(buf.view_of(), n)} table_oid=${Pq.coltable(h, c)} attnum=${Pq.colnum(h, c)}")
+        }
+        if rows > 0 && cols > 0 {
+            let n = Pq.value(h, 0, 0, mut buf.items.slice_mut(0, 512))
+            std.sys.Stdio.eprintln("  first=${text_of(buf.view_of(), n)}")
+        }
+    }
+    let ms = (std.perf.now_ns() - t0) / 1000000
+    std.sys.Stdio.eprintln("  [${ms} ms] ${sql}")
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        provide { Pq } {
+            let h = Pq.connect_start(std.bytes.of_str("host=127.0.0.1 port=54329 user=postgres password=testpw dbname=bigcat").view_of())
+                    loop (w: i32 = 1) {
+                let _ = Pq.wait(h, w, 5000)
+                let s = Pq.connect_poll(h)
+                if s == 3 || s == 0 { break }
+                continue(if s == 2 { 1 } else { 0 })
+            }
+            std.sys.Stdio.eprintln("connected=${Pq.ok(h)} socket=${Pq.socket(h)}")
+            run(h, "select oid, nspname from pg_namespace where nspname like 'tenant%' order by 2")?
+            run(h, "begin; select id, name from tenant_001.t01 order by id limit 100; select 1/0")?
+            run(h, "rollback")?
+            run(h, "select * from tenant_001.t01")?
+            let _ = Pq.send(h, std.bytes.of_str("select pg_sleep(10)").view_of())
+            let _ = Pq.wait(h, 0, 100)
+            std.sys.Stdio.eprintln("cancel=${Pq.cancel(h)}")
+            drive(h)
+            std.sys.Stdio.eprintln("after cancel status=${Pq.next(h)}")
+            let _ = Pq.next(h)
+            Pq.finish(h)
+        }
+    }
+}

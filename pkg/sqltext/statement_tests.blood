@@ -1,0 +1,135 @@
+namespace sqltext
+
+fn parts(sql: str) -> str {
+    let out: Vec<str> = []
+    for s in split_statements(sql) {
+        let text = sql[s.start..s.end]
+        out.push("[$text]")
+    }
+    std.text.join(out, "")
+}
+
+fn at_cursor(sql: str, cursor: u64) -> str {
+    let found = statement_at(sql, cursor)
+    if found is .Some(s) {
+        let text = sql[s.start..s.end]
+        "$text"
+    } else {
+        "-"
+    }
+}
+
+fn hazard_names(sql: str) -> str {
+    let out: Vec<str> = []
+    for f in find_hazards(sql) {
+        out.push(match f.hazard {
+            .UpdateWithoutWhere => "update",
+            .DeleteWithoutWhere => "delete",
+            .Drop => "drop",
+            .Truncate => "truncate",
+            .AlterDrop => "alter-drop",
+        })
+    }
+    std.text.join(out, ",")
+}
+
+test "[SQL-05] splits on top-level semicolons only" {
+    assert parts("select 1; select 2") == "[select 1;][select 2]"
+    assert parts("select ';', \";\", $$$$;$$$$ /* ; */ -- ;\n;x") == "[select ';', \";\", $$$$;$$$$ /* ; */ -- ;\n;][x]"
+    assert parts("create rule r as on insert to t do (delete from a; delete from b); select 1") == "[create rule r as on insert to t do (delete from a; delete from b);][select 1]"
+    assert parts("  -- lead\n select 1 -- tail\n;\n;;/* only */") == "[select 1 -- tail\n;]"
+    assert parts("") == ""
+    assert parts(") ; select 2") == "[) ;][select 2]"
+}
+
+test "[SQL-05] BEGIN ATOMIC bodies stay one statement" {
+    let body = "create or replace function f() returns int language sql begin atomic select case when true then 1 end; select 2; end;"
+    let sql = "$body begin; select 1; end;"
+    assert parts(sql) == "[$body][begin;][select 1;][end;]"
+    assert parts("create function f(begin int) returns int language sql return 1; x") == "[create function f(begin int) returns int language sql return 1;][x]"
+}
+
+test "[SQL-05] statement at cursor" {
+    let sql = "select 1;  \nselect 2; select 3\n\n  select '4"
+    assert at_cursor(sql, 0) == "select 1;"
+    assert at_cursor(sql, 8) == "select 1;"
+    // Same line after the semicolon.
+    assert at_cursor(sql, 11) == "select 1;"
+    assert at_cursor(sql, 12) == "select 2;"
+    assert at_cursor(sql, 22) == "select 3\n\n  select '4"
+    assert at_cursor("a;\n\nb", 3) == "b"
+    assert at_cursor("a;b", 2) == "b"
+    assert at_cursor("a;\n", 3) == "a;"
+    assert at_cursor("  a", 0) == "a"
+    assert at_cursor("-- x", 1) == "-"
+    assert at_cursor("", 0) == "-"
+}
+
+test "[SQL-05] joined statements split back" (seed: u64, mut t: std.Tape) {
+    for trial in 0..100 {
+        let n = t.pick(5) + 1
+        let sql = ""
+        let want = ""
+        for i in 0..n {
+            let value = gen_text(mut t, 8)
+            let lit = quote_literal(value)?
+            let stmt = "select $lit;"
+            sql.push(stmt)
+            sql.push("\n")
+            want.push("[$stmt]")
+        }
+        assert parts(sql) == want
+    }
+}
+
+test "[SAFE-03] UPDATE and DELETE without WHERE" {
+    assert hazard_names("delete from t") == "delete"
+    assert hazard_names("DELETE FROM ONLY s.t;") == "delete"
+    assert hazard_names("update t set a = 1") == "update"
+    assert hazard_names("update only s.\"t\" as x set a = (select b from u where true)") == "update"
+    assert hazard_names("delete from t where id = 1") == ""
+    assert hazard_names("update t set a = 1 where current of c") == ""
+    assert hazard_names("delete from t using (select 1 from u where true) s") == "delete"
+    assert hazard_names("with d as (delete from t returning *) select * from d where x") == "delete"
+    assert hazard_names("with d as (delete from t where a returning *) select * from d") == ""
+    assert hazard_names("with a as (select 1) update t set b = 2") == "update"
+}
+
+test "[SAFE-03] other uses of UPDATE and DELETE are not flagged" {
+    assert hazard_names("select * from t for update") == ""
+    assert hazard_names("select * from t for no key update") == ""
+    assert hazard_names("insert into t values (1) on conflict (a) do update set a = 1") == ""
+    assert hazard_names("create table c (p int references p on delete cascade on update set null)") == ""
+    assert hazard_names("merge into t using s on t.a = s.a when matched then update set b = 1") == ""
+    assert hazard_names("grant select, update, delete on t to r") == ""
+    assert hazard_names("revoke delete on t from r") == ""
+    assert hazard_names("explain delete from t") == ""
+    assert hazard_names("explain (analyze) delete from t") == "delete"
+}
+
+test "[SAFE-03] destructive DDL" {
+    assert hazard_names("drop table t") == "drop"
+    assert hazard_names("DROP SCHEMA s CASCADE") == "drop"
+    assert hazard_names("truncate a, b") == "truncate"
+    assert hazard_names("alter table t drop column c") == "alter-drop"
+    assert hazard_names("alter table t add x int, drop constraint k") == "alter-drop"
+    assert hazard_names("alter table t alter column c drop default") == ""
+    assert hazard_names("alter table t alter column c drop not null") == ""
+    assert hazard_names("create temp table x (a int) on commit drop") == ""
+}
+
+test "[SAFE-03] strings, comments and quoted names are ignored" {
+    assert hazard_names("select 'delete from t', $$$$drop table t$$$$ -- truncate t\n/* drop */") == ""
+    assert hazard_names("select \"delete\" from \"drop\"") == ""
+    assert hazard_names("delete from t -- where id = 1") == "delete"
+    assert hazard_names("delete from t /* where */ returning 'where'") == "delete"
+    assert hazard_names("delete from \"where\"") == "delete"
+}
+
+test "[SAFE-03] every finding names its statement" {
+    let sql = "select 1; drop table a; delete from b where x; update c set d = 1"
+    let found = find_hazards(sql)
+    assert found.len() == 2
+    assert sql[found[0].statement.start..found[0].statement.end] == "drop table a;"
+    assert sql[found[1].statement.start..found[1].statement.end] == "update c set d = 1"
+}

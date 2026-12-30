@@ -1,0 +1,384 @@
+namespace sqltext
+
+/// How a column's text value is written in JSON, Markdown and SQL.
+@derive(Copy, Eq)
+pub enum ColumnKind { Text, Number, Bool, Json }
+
+pub enum CopyError {
+    NoColumns
+    RowWidth { row: u64 }
+    NoKeyColumns
+    UnknownKeyColumn { name: str }
+    NothingToSet
+    NoSuchColumn { index: u64 }
+}
+
+/// `schema` may be empty.
+pub struct TableRef {
+    pub schema: str
+    pub name: str
+}
+
+/// Tab-separated, no trailing newline. NULL is an empty field and the empty string is
+/// `""`; fields holding tabs, newlines or quotes are CSV-quoted.
+pub fn copy_tsv(columns: Vec<str>, rows: Vec<Vec<Option<str>>>, header: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if header { push_record_names(mut out, columns, '\t') }
+    for r in 0..rows.len() {
+        if r > 0 || header { out.push_byte('\n') }
+        push_record(mut out, rows[r], '\t')
+    }
+    utf8_text(out)
+}
+
+/// RFC 4180 quoting with `\n` line ends, each line terminated. NULL is an empty field
+/// and the empty string is `""`, which `parse_csv` reads back.
+pub fn copy_csv(columns: Vec<str>, rows: Vec<Vec<Option<str>>>, header: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if header {
+        push_record_names(mut out, columns, ',')
+        out.push_byte('\n')
+    }
+    for r in 0..rows.len() {
+        push_record(mut out, rows[r], ',')
+        out.push_byte('\n')
+    }
+    utf8_text(out)
+}
+
+priv fn push_record_names(mut out: std.bytes.Bytes, columns: Vec<str>, delimiter: u8) {
+    for i in 0..columns.len() {
+        if i > 0 { out.push_byte(delimiter) }
+        push_field(mut out, columns[i], delimiter)
+    }
+}
+
+priv fn push_record(mut out: std.bytes.Bytes, row: Vec<Option<str>>, delimiter: u8) {
+    for i in 0..row.len() {
+        if i > 0 { out.push_byte(delimiter) }
+        match row[i] {
+            .Some(v) => push_field(mut out, v, delimiter),
+            .None => {},
+        }
+    }
+}
+
+priv fn push_field(mut out: std.bytes.Bytes, v: str, delimiter: u8) {
+    let quote = v.is_empty()
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if c == delimiter || c == '"' || c == '\n' || c == '\r' { quote = true }
+    }
+    // A leading BOM would be eaten by the reader.
+    if v.starts_with("\u{FEFF}") { quote = true }
+    if !quote {
+        out.push_str(v)
+        return
+    }
+    out.push_byte('"')
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if c == '"' { out.push_byte('"') }
+        out.push_byte(c)
+    }
+    out.push_byte('"')
+}
+
+/// How a value of the type with this oid is written when copied.
+pub fn kind_of_oid(type_oid: u32) -> ColumnKind {
+    if type_oid == 20 || type_oid == 21 || type_oid == 23 || type_oid == 26 || type_oid == 700 || type_oid == 701 || type_oid == 1700 { return .Number }
+    if type_oid == 16 { return .Bool }
+    if type_oid == 114 || type_oid == 3802 { return .Json }
+    .Text
+}
+
+priv fn kind_of(kinds: Vec<ColumnKind>, i: u64) -> ColumnKind {
+    if i < kinds.len() { kinds[i] } else { .Text }
+}
+
+/// Array of objects, one per line. Missing kinds mean `Text`. Repeated column names get
+/// `_2`, `_3` so no value is lost. A value that is not valid for its kind (`NaN`, say)
+/// is written as a string.
+pub fn copy_json(columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>) -> str {
+    if rows.is_empty() { return "[]" }
+    let keys = unique_keys(columns)
+    let out = std.bytes.Bytes.new()
+    out.push_str("[\n")
+    for r in 0..rows.len() {
+        if r > 0 { out.push_str(",\n") }
+        out.push_str("  {")
+        for i in 0..keys.len() {
+            if i > 0 { out.push_str(", ") }
+            push_json_string(mut out, keys[i])
+            out.push_str(": ")
+            if i < rows[r].len() {
+                push_json_value(mut out, rows[r][i], kind_of(kinds, i))
+            } else {
+                out.push_str("null")
+            }
+        }
+        out.push_byte('}')
+    }
+    out.push_str("\n]")
+    utf8_text(out)
+}
+
+priv fn unique_keys(columns: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for c in columns {
+        let key = c.clone()
+        let n: u64 = 2
+        while seen.contains(key) {
+            key = "${c}_$n"
+            n += 1
+        }
+        seen.insert(key.clone())
+        out.push(move key)
+    }
+    out
+}
+
+priv fn push_json_value(mut out: std.bytes.Bytes, value: Option<str>, kind: ColumnKind) {
+    match value {
+        .None => out.push_str("null"),
+        .Some(v) => {
+            if kind is .Number && is_json_number(v) {
+                out.push_str(v)
+            } else if kind is .Bool && bool_word(v) is .Some(b) {
+                out.push_str(if b { "true" } else { "false" })
+            } else if kind is .Json && is_json_document(v) {
+                out.push_str(v)
+            } else {
+                push_json_string(mut out, v)
+            }
+        },
+    }
+}
+
+priv fn push_json_string(mut out: std.bytes.Bytes, v: str) {
+    let hex: view str = "0123456789abcdef"
+    out.push_byte('"')
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c < 32 {
+            out.push_str("\\u00")
+            out.push_byte(hex.byte((c / 16).to_u64()))
+            out.push_byte(hex.byte((c % 16).to_u64()))
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte('"')
+}
+
+/// The JSON number grammar (RFC 8259 section 6).
+fn is_json_number(v: str) -> bool {
+    let n = v.len()
+    let i: u64 = 0
+    if i < n && v.byte(i) == '-' { i += 1 }
+    let int_end = skip_digits(v, i)
+    if int_end == i || (v.byte(i) == '0' && int_end > i + 1) { return false }
+    i = int_end
+    if i < n && v.byte(i) == '.' {
+        let end = skip_digits(v, i + 1)
+        if end == i + 1 { return false }
+        i = end
+    }
+    if i < n && (v.byte(i) == 'e' || v.byte(i) == 'E') {
+        let k = i + 1
+        if k < n && (v.byte(k) == '+' || v.byte(k) == '-') { k += 1 }
+        let end = skip_digits(v, k)
+        if end == k { return false }
+        i = end
+    }
+    i == n
+}
+
+priv fn skip_digits(v: str, from: u64) -> u64 {
+    let i = from
+    while i < v.len() && v.byte(i) >= '0' && v.byte(i) <= '9' { i += 1 }
+    i
+}
+
+/// Postgres sends booleans as `t`/`f`.
+priv fn bool_word(v: str) -> Option<bool> {
+    match v {
+        "t" | "true" => .Some(true),
+        "f" | "false" => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn sql_value(value: Option<str>, kind: ColumnKind) -> str fails { NulByte } {
+    match value {
+        .None => "NULL",
+        .Some(v) => {
+            if kind is .Number && is_json_number(v) { return v.clone() }
+            if kind is .Bool && bool_word(v) is .Some(b) { return if b { "TRUE" } else { "FALSE" } }
+            quote_literal(v)?
+        },
+    }
+}
+
+priv fn check_shape(columns: Vec<str>, rows: Vec<Vec<Option<str>>>) fails { CopyError } {
+    if columns.is_empty() { fail CopyError.NoColumns }
+    for r in 0..rows.len() {
+        if rows[r].len() != columns.len() { fail CopyError.RowWidth { row: r } }
+    }
+}
+
+priv fn quoted_names(columns: Vec<str>) -> Vec<str> fails { NulByte } {
+    let out: Vec<str> = []
+    for c in columns { out.push(quote_ident(c)?) }
+    out
+}
+
+/// One multi-row INSERT; empty for no rows.
+pub fn copy_insert(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>) -> str fails { NulByte, CopyError } {
+    check_shape(columns, rows)?
+    if rows.is_empty() { return "" }
+    let target = quote_qualified(table.schema, table.name)?
+    let names = std.text.join(quoted_names(columns)?, ", ")
+    let out = "INSERT INTO $target ($names) VALUES"
+    for r in 0..rows.len() {
+        out.push(if r == 0 { "\n  (" } else { ",\n  (" })
+        for i in 0..columns.len() {
+            if i > 0 { out.push(", ") }
+            out.push(sql_value(rows[r][i], kind_of(kinds, i))?)
+        }
+        out.push(")")
+    }
+    out.push(";")
+    out
+}
+
+/// One UPDATE per row: non-key columns are set, key columns form the WHERE.
+pub fn copy_update(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>, keys: Vec<str>) -> str fails { NulByte, CopyError } {
+    check_shape(columns, rows)?
+    if keys.is_empty() { fail CopyError.NoKeyColumns }
+    for k in keys {
+        if !columns.contains(k) { fail CopyError.UnknownKeyColumn { name: k.clone() } }
+    }
+    let is_key: Vec<bool> = []
+    let settable = false
+    for c in columns {
+        let key = keys.contains(c)
+        if !key { settable = true }
+        is_key.push(key)
+    }
+    if !settable { fail CopyError.NothingToSet }
+    let target = quote_qualified(table.schema, table.name)?
+    let names = quoted_names(columns)?
+    let lines: Vec<str> = []
+    for r in 0..rows.len() {
+        let sets: Vec<str> = []
+        let wheres: Vec<str> = []
+        for i in 0..columns.len() {
+            let kind = kind_of(kinds, i)
+            if is_key[i] {
+                wheres.push(predicate(names[i], rows[r][i], kind)?)
+            } else {
+                let value = sql_value(rows[r][i], kind)?
+                sets.push("${names[i]} = $value")
+            }
+        }
+        let set_list = std.text.join(sets, ", ")
+        let condition = std.text.join(wheres, " AND ")
+        lines.push("UPDATE $target SET $set_list WHERE $condition;")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn predicate(name: str, value: Option<str>, kind: ColumnKind) -> str fails { NulByte } {
+    if value is .None { return "$name IS NULL" }
+    let v = sql_value(value, kind)?
+    "$name = $v"
+}
+
+/// `(a, b, c)` from one column. NULLs are left out, as `IN` never matches them; with
+/// nothing left the list is `(NULL)`, which matches no row.
+pub fn copy_in_list(kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>, column: u64) -> str fails { NulByte, CopyError } {
+    let values: Vec<str> = []
+    for r in 0..rows.len() {
+        if column >= rows[r].len() { fail CopyError.NoSuchColumn { index: column } }
+        if rows[r][column] is .Some(_) {
+            values.push(sql_value(rows[r][column], kind_of(kinds, column))?)
+        }
+    }
+    if values.is_empty() { return "(NULL)" }
+    let list = std.text.join(values, ", ")
+    "($list)"
+}
+
+/// A `WHERE` clause matching exactly the given rows' values; `WHERE FALSE` for none.
+pub fn copy_where(columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>) -> str fails { NulByte, CopyError } {
+    check_shape(columns, rows)?
+    if rows.is_empty() { return "WHERE FALSE" }
+    let names = quoted_names(columns)?
+    let groups: Vec<str> = []
+    for r in 0..rows.len() {
+        let parts: Vec<str> = []
+        for i in 0..columns.len() {
+            parts.push(predicate(names[i], rows[r][i], kind_of(kinds, i))?)
+        }
+        let group = std.text.join(parts, " AND ")
+        if rows.len() > 1 && columns.len() > 1 {
+            groups.push("($group)")
+        } else {
+            groups.push(move group)
+        }
+    }
+    let condition = std.text.join(groups, "\n   OR ")
+    "WHERE $condition"
+}
+
+/// GitHub table. NULL prints as `NULL`, number columns align right, `|` and `\` are
+/// escaped and newlines become `<br>`.
+pub fn copy_markdown(columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>) -> str {
+    if columns.is_empty() { return "" }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('|')
+    for c in columns { push_markdown_cell(mut out, c) }
+    out.push_str("\n|")
+    for i in 0..columns.len() {
+        out.push_str(if kind_of(kinds, i) is .Number { " ---: |" } else { " --- |" })
+    }
+    for r in 0..rows.len() {
+        out.push_str("\n|")
+        for i in 0..columns.len() {
+            if i < rows[r].len() && rows[r][i] is .Some(v) {
+                push_markdown_cell(mut out, v)
+            } else {
+                push_markdown_cell(mut out, "NULL")
+            }
+        }
+    }
+    utf8_text(out)
+}
+
+priv fn push_markdown_cell(mut out: std.bytes.Bytes, v: str) {
+    out.push_byte(' ')
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if c == '|' || c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(c)
+        } else if c == '\n' {
+            out.push_str("<br>")
+        } else if c != '\r' {
+            out.push_byte(c)
+        }
+    }
+    out.push_str(" |")
+}

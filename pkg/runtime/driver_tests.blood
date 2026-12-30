@@ -1,0 +1,235 @@
+namespace runtime
+
+priv fn key(window: u64) -> dbcore.ConnKey { dbcore.ConnKey { window } }
+
+priv fn connect(window: u64, password: str = "testpw") -> dbcore.Command {
+    dbcore.Command.Connect { key: key(window), conninfo: "host=127.0.0.1 port=54329 user=postgres password=$password dbname=postgres", label: "local$window" }
+}
+
+priv fn run(window: u64, job: u64, sql: str) -> dbcore.Command {
+    dbcore.Command.Run { key: key(window), job, origin: .User, statement: dbcore.Statement { sql: sql.clone() } }
+}
+
+priv fn finished(events: Vec<dbcore.Event>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for e in events { if e is .Finished { job, .. } { out.push(job) } }
+    out
+}
+
+test "[LOG-01] every statement is logged with origin, rows, duration and error; also to disk" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = runtime.Driver { log_path: dir.join("log.jsonl")? }
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "select generate_series(1,3)"), mut events)
+        d.execute(run(1, 2, "select nope"), mut events)
+        d.execute(run(1, 3, "create user log_test password 'hunter2'"), mut events)
+        d.run_until_idle(mut events)
+        let logs: Vec<dbcore.LogEntry> = []
+        for e in events { if e is .Logged { entry } { logs.push(copy_entry(entry)) } }
+        assert logs.len() == 3
+        assert logs[0].origin == "user" && logs[0].rows == 3 && logs[0].connection == "local1" && logs[0].at_ms > 0
+        assert logs[1].sqlstate == "42703" && logs[1].error.contains("nope")
+        assert !logs[2].sql.contains("hunter2") && logs[2].sql.contains("***")
+        let file = std.sys.Fs.read_text(d.log_path)?
+        assert file.lines().len() == 3 && !file.contains("hunter2") && !file.contains("testpw")
+        d.execute(run(1, 4, "drop user if exists log_test"), mut events)
+        d.run_until_idle(mut events)
+        d.shutdown()
+    }
+}
+
+test "[CONN-07] connect runs without blocking, failures are reported, lost connections are noticed" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        let started = std.perf.now_ns()
+        d.execute(dbcore.Command.Connect { key: key(9), conninfo: "host=127.0.0.1 port=1 user=x", label: "nowhere" }, mut events)
+        assert elapsed_ms(started) < 500
+        d.execute(connect(2, "wrong"), mut events)
+        d.execute(connect(1), mut events)
+        d.run_until_idle(mut events, 3000)
+        let connected = false
+        let refused = false
+        for e in events {
+            if e is .Connected { key, .. } { connected = key.window == 1 }
+            if e is .ConnectFailed { message, .. } && message.contains("password authentication failed") { refused = true }
+        }
+        assert connected && refused
+        d.execute(run(1, 5, "select pg_terminate_backend(pg_backend_pid())"), mut events)
+        d.run_until_idle(mut events, 3000)
+        let lost = false
+        for e in events { if e is .Lost { key, .. } { lost = key.window == 1 } }
+        assert lost
+        d.shutdown()
+    }
+}
+
+test "statements on one connection run in order, and others are not blocked by a slow one" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(connect(2), mut events)
+        d.run_until_idle(mut events)
+        d.execute(run(1, 1, "select pg_sleep(0.3)"), mut events)
+        d.execute(run(1, 2, "select 1"), mut events)
+        d.execute(run(2, 3, "select 2"), mut events)
+        d.run_until_idle(mut events)
+        let order = finished(events)
+        assert order.len() == 3 && order[0] == 3 && order[1] == 1 && order[2] == 2
+        d.execute(run(1, 4, "select pg_sleep(30)"), mut events)
+        d.execute(run(1, 5, "select 1"), mut events)
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        d.run_until_idle(mut events, 5000)
+        assert d.idle()
+        // The one that was still queued is answered too.
+        assert finished(events).len() == 5
+        d.shutdown()
+    }
+}
+
+test "[LOG-01] R13 passwords stay out of the log however they are written" {
+    for sql in [
+        "-- alice's account\nalter role alice password 'hunter2'"
+        "alter role alice password $$$$hunter2$$$$"
+        "alter role alice password $$t$$hunter2$$t$$"
+        "alter role alice password E'hunter2'"
+        "alter role alice password /* hunter2 */ 'hunter2'"
+        "alter role alice password hunter2"
+        "alter role alice password \"hunter2\""
+        "create user mapping for bob server s options (user 'b', password 'hunter2')"
+        "select dblink('host=x password=hunter2', 'select 1')"
+    ] {
+        assert !runtime.redact(sql).contains("hunter2")
+    }
+    assert runtime.redact("alter role a password null") == "alter role a password null"
+}
+
+test "[LOG-01] R13 the server's error text does not put a password in the log" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "alter role nobody_here password_typo 'hunter2'"), mut events)
+        d.execute(run(1, 2, "select 'hunter2'::int /* password */"), mut events)
+        d.run_until_idle(mut events)
+        for e in events {
+            if e is .Logged { entry } { assert !entry.sql.contains("hunter2") && !entry.error.contains("hunter2") && !entry.error.is_empty() }
+        }
+        d.shutdown()
+    }
+}
+
+/// Ticks only when the app would: on a readable socket, or a timer it asked for.
+priv fn drive(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
+    let started = std.perf.now_ns()
+    while !d.idle() {
+        assert elapsed_ms(started) < 20000
+        d.tick(mut events)
+        std.time.sleep(std.time.millis(1))
+    }
+}
+
+test "[SQL-07] R21 a statement larger than the socket buffer asks for the timer until it is written" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.run_until_idle(mut events)
+        let big = std.bytes.Bytes.with_capacity(64000000)
+        big.push_str("select length('")
+        for _ in 0..1000000 { big.push_str("0123456789012345678901234567890123456789012345678901234567890123") }
+        big.push_str("')")
+        let sql = big.to_str()?
+        d.execute(run(1, 1, sql), mut events)
+        assert d.needs_timer()
+        drive(mut d, mut events)
+        assert finished(events).len() == 1 && !d.needs_timer()
+        d.shutdown()
+    }
+}
+
+test "[CONN-07] R23 a slow host lookup or cancel does not block the caller" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver { lookup_delay_ms: 1500 }
+        let events: Vec<dbcore.Event> = []
+        let started = std.perf.now_ns()
+        d.execute(connect(1), mut events)
+        d.tick(mut events)
+        assert elapsed_ms(started) < 700
+        d.run_until_idle(mut events)
+        let connected = false
+        for e in events { if e is .Connected { .. } { connected = true } }
+        assert connected
+        d.cancel_delay_ms = 1500
+        d.execute(run(1, 1, "select pg_sleep(30)"), mut events)
+        started = std.perf.now_ns()
+        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+        assert elapsed_ms(started) < 700
+        d.run_until_idle(mut events, 6000)
+        assert d.idle()
+        // Closing while the name is still being looked up is safe.
+        d.lookup_delay_ms = 300
+        d.execute(connect(2), mut events)
+        d.shutdown()
+        std.time.sleep(std.time.millis(600))
+    }
+}
+
+test "[PERF-01] R29 a connecting socket that waits to read is watched" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        let watched = false
+        let started = std.perf.now_ns()
+        while !d.idle() && elapsed_ms(started) < 5000 {
+            if !d.watched().is_empty() { watched = true }
+            d.tick(mut events)
+        }
+        assert watched && d.watched().is_empty()
+        d.shutdown()
+    }
+}
+
+test "[IO-03] R37 an export that never ran is a failure and leaves no partial file" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("out.csv")?
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.run_until_idle(mut events)
+        // More parameters than the protocol carries: the guard is sent, the statement is not.
+        let params: Vec<Option<str>> = [.Some("1") for _ in 0..70000]
+        let statement = dbcore.Statement { sql: "select 1", params: .Some(move params), export: .Some(dbcore.ExportTo { path: path.clone(), format: .Csv }), read_only: true }
+        d.execute(dbcore.Command.Run { key: key(1), job: 7, origin: .User, statement: move statement }, mut events)
+        d.run_until_idle(mut events)
+        let failed = false
+        for e in events { if e is .Finished { job, results, .. } && job == 7 { failed = dbcore.first_error(results).is_some() } }
+        assert failed
+        assert std.sys.Fs.list(dir.join(".")?)?.is_empty()
+        // The guard itself failing, on a connection the server has closed.
+        d.execute(connect(2), mut events)
+        d.run_until_idle(mut events)
+        d.execute(run(2, 8, "set idle_session_timeout = 50"), mut events)
+        d.run_until_idle(mut events)
+        std.time.sleep(std.time.millis(300))
+        let again = dbcore.Statement { sql: "select 1", params: .Some([]), export: .Some(dbcore.ExportTo { path: path.clone(), format: .Csv }), read_only: true }
+        d.execute(dbcore.Command.Run { key: key(2), job: 9, origin: .User, statement: move again }, mut events)
+        d.run_until_idle(mut events)
+        assert std.sys.Fs.list(dir.join(".")?)?.is_empty()
+        d.shutdown()
+    }
+}
+
+test "[LOG-01] a password under another name is kept out of the log too" {
+    for sql in ["select * from t where dsn = 'host=db pwd=hunter2'", "select 'postgres://bob:hunter2@db/app'", "update t set secret = 'hunter2'"] {
+        assert !runtime.redact(sql).contains("hunter2")
+    }
+    assert runtime.redact("select 'plain' from t") == "select 'plain' from t"
+}

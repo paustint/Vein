@@ -1,0 +1,51 @@
+namespace grid
+
+/// Caller-supplied marker for a row or a single cell.
+@derive(Copy, Eq, Show)
+pub enum Mark {
+    Edited
+    Deleted
+    Inserted
+    Conflict
+}
+
+/// A cell by data row and data column index.
+@derive(Copy, Eq, Hash, Show)
+pub struct CellRef {
+    pub row: u64 = 0
+    pub col: u64 = 0
+}
+
+/// One server-side sort key, shown as an arrow in the header.
+@derive(Copy, Eq, Show)
+pub struct SortKey {
+    pub col: u64
+    pub desc: bool = false
+}
+
+/// What the grid displays. The caller owns it; the grid only borrows it.
+pub struct Data {
+    pub columns: Vec<str> = []
+    pub rows: Vec<Vec<Option<str>>> = []
+    pub row_marks: Map<u64, grid.Mark> = []
+    pub cell_marks: Map<grid.CellRef, grid.Mark> = []
+    pub sort: Vec<grid.SortKey> = []
+    /// Why editing is not allowed (no primary key, read-only connection), or `.None`.
+    pub read_only: Option<str> = .None
+    /// Rows before this page, so row numbers continue across pages.
+    pub row_offset: u64 = 0
+}
+
+/// The text of a cell, `.None` for SQL NULL or a cell outside the data.
+pub fn Data.value(d: grid.Data, row: u64, col: u64) -> Option<str> {
+    if row >= d.rows.len() || col >= d.rows[row].len() { return .None }
+    d.rows[row][col].clone()
+}
+
+priv fn mark_of(d: grid.Data, row: u64, col: u64) -> Option<grid.Mark> {
+    if d.cell_marks.len() > 0 {
+        if d.cell_marks.lookup(grid.CellRef { row, col }) is .Some(m) { return .Some(m) }
+    }
+    if d.row_marks.len() > 0 { return d.row_marks.lookup(row) }
+    .None
+}

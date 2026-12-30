@@ -1,0 +1,1228 @@
+/// Regressions for docs/REVIEW-2026-12-29.md, numbered as there (R1..R29).
+namespace testkit
+
+priv fn rv_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.item(id serial primary key, name text not null, kind text default 'x', price int);
+        insert into shop.item(name, price) select 'item-' || g, g from generate_series(1, 650) g;
+        """)
+}
+
+priv fn rv_drop(db: str) needs { pq.Libpq } { testkit.exec("postgres", "drop database if exists $db with (force)") }
+
+priv fn rv_value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "NULL" }
+}
+
+priv fn rv_open(mut t: testkit.Harness, db: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("shop")
+    t.click_table("item")
+}
+
+priv fn rv_dialog(name: str) -> ui.Id { testkit.in_body("dialog").child("actions").child(name) }
+
+priv fn rv_tab(t: testkit.Harness, name: str) -> ui.Id { testkit.root().child("cols").child("main").child("tabs").child(name) }
+
+priv fn rv_read(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match move text { .Some(s) => s, .None => "<missing>" }
+}
+
+priv fn rv_staged(t: testkit.Harness) -> u64 {
+    let n: u64 = 0
+    for tab in t.s.app.windows[t.window()].tabs { n += tab.table.staged.count() }
+    n
+}
+
+/// Lets statements that were left running make progress until `sql` answers "t".
+priv fn rv_until(mut t: testkit.Harness, db: str, sql: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for _ in 0..500 {
+        t.pump()
+        if rv_value(db, sql) == "t" { return }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert false
+}
+
+priv fn rv_blocked(db: str) -> str { "select exists(select 1 from pg_stat_activity where datname = '$db' and wait_event_type = 'Lock')::text::bool" }
+
+priv fn rv_running(db: str, like: str) -> str { "select exists(select 1 from pg_stat_activity where datname = '$db' and state = 'active' and query like '$like' and pid <> pg_backend_pid())" }
+
+priv fn rv_bool(db: str, sql: str) -> bool needs { pq.Libpq } { rv_value(db, sql) == "t" }
+
+/// Answers the statement the app just asked for, standing in for the server.
+priv fn rv_answer(mut t: testkit.Harness, tag: str, rows: u64, sqlstate: str) -> str {
+    let effects = t.s.app.take_effects()
+    let sql = ""
+    let event: Option<dbcore.Event> = .None
+    for e in effects {
+        if e is .Db { command } {
+            if command is .Run { key, job, statement, .. } {
+                sql = statement.sql.clone()
+                let r = dbcore.ResultSet { tag: tag.clone(), rows: [[.Some("1")] for _ in 0..rows] }
+                if !sqlstate.is_empty() { r.error = .Some(dbcore.PgError { message: "refused", sqlstate: sqlstate.clone() }) }
+                event = .Some(dbcore.Event.Finished { key, job, results: [move r], tx: .InTransaction, notices: "", ms: 0 })
+            }
+        }
+    }
+    if move event is .Some(ev) { rv_act(mut t, .Db { event: move ev }) }
+    sql
+}
+
+priv fn rv_act(mut t: testkit.Harness, move act: app.Act) {
+    let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+    app.update(mut t.s.app, app.Msg { win: t.s.win, act: move act }, mut cmds)
+}
+
+test "[EDIT-08] R1 staged rows never follow the window to another database" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_a")
+        rv_seed("dbx_rv_b")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("port"), "54329")
+        t.fill(testkit.form("host"), testkit.HOST)
+        t.fill(testkit.form("password"), testkit.PASSWORD)
+        t.fill(testkit.form("dbname"), "dbx_rv_b")
+        t.fill(testkit.form("sslmode"), "disable")
+        t.click(testkit.form("actions").child("save"))
+        rv_open(mut t, "dbx_rv_a")
+        t.click(testkit.action("insert"))
+        assert rv_staged(t) == 1
+        t.run_command("disconnect")
+        t.run_command("use connection dbx_rv_b")
+        t.click(testkit.status("reconnect"))
+        assert t.shows("Apply or discard the staged changes")
+        assert t.s.app.windows[0].profile.dbname == "dbx_rv_a" && rv_staged(t) == 1
+        t.click(testkit.action("discard"))
+        t.click(testkit.status("reconnect"))
+        assert t.s.app.windows[0].profile.dbname == "dbx_rv_b" && t.s.app.windows[0].conn is .Connected
+        // The table read from the other database is gone.
+        assert t.s.app.windows[0].tabs.is_empty()
+        t.click_schema("shop")
+        t.click_table("item")
+        t.run_command("disconnect")
+        testkit.exec("dbx_rv_b", "update shop.item set name = 'changed meanwhile' where id = 1")
+        t.click(testkit.status("reconnect"))
+        assert t.shows("changed meanwhile")
+        rv_drop("dbx_rv_a")
+        rv_drop("dbx_rv_b")
+    }
+}
+
+test "[EDIT-04] R2 a commit answered with ROLLBACK is a failure, and no page loads run inside an apply" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_commit")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_commit")
+        t.edit_cell(0, 1, "kept")
+        t.cmd('s')
+        rv_act(mut t, .ApplyChanges)
+        assert rv_answer(mut t, "BEGIN", 0, "") == "begin"
+        rv_act(mut t, .Reload)
+        rv_act(mut t, .NextPage)
+        rv_act(mut t, .CountRows)
+        rv_act(mut t, .ApplyWhere)
+        rv_act(mut t, .ClearSort)
+        rv_act(mut t, .SortCurrent { additive: false })
+        rv_act(mut t, .ExportDialog)
+        rv_act(mut t, .DialogPath { text: "/nonexistent/x.csv" })
+        rv_act(mut t, .Export { format: .Csv })
+        rv_act(mut t, .CloseDialog)
+        // The only statement waiting to be sent is still the apply's own.
+        assert rv_answer(mut t, "UPDATE 1", 1, "").starts_with("update ")
+        assert rv_answer(mut t, "ROLLBACK", 0, "") == "commit"
+        let tab = t.s.app.windows[0].tabs[0].table
+        assert tab.notice.starts_with("Not saved") && tab.staged.count() == 1
+        rv_drop("dbx_rv_commit")
+    }
+}
+
+test "[EDIT-04] R3 apply waits for a statement in flight instead of committing it" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_flight")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_flight")
+        t.cmd('t')
+        t.type_text("begin; insert into shop.item(name) values ('mine'); select pg_sleep(1)")
+        t.hold = true
+        t.key(.Enter, ui.Mods { cmd: true, shift: true })
+        t.chord('[')
+        t.edit_cell(0, 1, "staged")
+        t.cmd('s')
+        t.cmd('s')
+        assert t.shows("Wait for the running statement")
+        t.hold = false
+        t.pump()
+        assert rv_staged(t) == 1 && t.s.app.windows[0].tx is .InTransaction
+        assert rv_value("dbx_rv_flight", "select count(*) from shop.item where name = 'mine'") == "0"
+        rv_drop("dbx_rv_flight")
+    }
+}
+
+test "[EDIT-04] R4 R16 nothing can be staged, discarded or closed while an apply is writing" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_applying")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/more.csv", "name\nimported\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_applying")
+        t.edit_cell(0, 1, "applied")
+        // Someone else holds the row, so the apply waits.
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rv_applying"))
+        defer other.close()
+        let _ = other.run("begin; select * from shop.item where id = 1 for update")
+        t.hold = true
+        t.cmd('s')
+        t.cmd('s')
+        rv_until(mut t, "dbx_rv_applying", rv_blocked("dbx_rv_applying"))
+        let tab = t.active_tab()
+        t.click(testkit.action("insert"))
+        t.click(testkit.action("duplicate"))
+        t.click(testkit.action("delete"))
+        t.run_command("discard staged")
+        t.edit_cell(1, 1, "late")
+        t.run_command("import csv")
+        t.fill(testkit.in_body("dialog").child("path"), "$root/more.csv")
+        t.click(rv_dialog("import"))
+        t.click(rv_dialog("import"))
+        assert t.shows("Wait for the changes being applied")
+        t.click(rv_dialog("close"))
+        assert rv_staged(t) == 1
+        t.click(rv_tab(t, "x$tab"))
+        assert !t.shows("Discard them and close") && t.active_tab() == tab
+        t.hold = false
+        let _ = other.run("rollback")
+        t.pump()
+        assert rv_staged(t) == 0 && rv_value("dbx_rv_applying", "select name from shop.item where id = 1") == "applied"
+        assert rv_value("dbx_rv_applying", "select count(*) from shop.item") == "650"
+        rv_drop("dbx_rv_applying")
+    }
+}
+
+test "[EDIT-04] an apply stuck on another session's lock can be cancelled" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_stuck")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_stuck")
+        t.edit_cell(0, 1, "never")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rv_stuck"))
+        defer other.close()
+        let _ = other.run("begin; select * from shop.item where id = 1 for update")
+        t.hold = true
+        t.cmd('s')
+        t.cmd('s')
+        rv_until(mut t, "dbx_rv_stuck", rv_blocked("dbx_rv_stuck"))
+        t.cmd('.')
+        rv_until(mut t, "dbx_rv_stuck", "select not exists(select 1 from pg_stat_activity where datname = 'dbx_rv_stuck' and wait_event_type = 'Lock')")
+        t.hold = false
+        t.pump()
+        assert t.shows("Not saved: id=1") && rv_staged(t) == 1
+        rv_drop("dbx_rv_stuck")
+    }
+}
+
+test "[EDIT-02] R5 an open cell editor or record field does not move to another row" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_editor")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_editor")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_rv_editor"))
+        defer other.close()
+        let _ = other.run("begin; lock table shop.item in access exclusive mode")
+        t.hold = true
+        t.click(testkit.action("next"))
+        // Every `kind` is the same, so only the row under the editor tells them apart.
+        let (x, y) = t.cell(0, 2)
+        t.click_at(x, y)
+        t.key(.Enter)
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("wrong row")
+        t.hold = false
+        let _ = other.run("rollback")
+        t.pump()
+        t.key(.Enter)
+        assert rv_staged(t) == 0
+
+        // The same for the record sidebar, when a reload puts another row under it.
+        t.click(testkit.action("prev"))
+        t.cmd('i')
+        let loaded = t.s.app.windows[0].tabs[0].table.loaded
+        let fields = testkit.root().child("cols").child("record").child("fields")
+        let field = fields.child("f1-$loaded")
+        t.click(if t.w.rect_of(field).is_some() { field } else { fields.child("f1") })
+        testkit.exec("dbx_rv_editor", "delete from shop.item where id = 1")
+        t.cmd('r')
+        t.type_text("z")
+        assert rv_staged(t) == 0
+        rv_drop("dbx_rv_editor")
+    }
+}
+
+test "[SQL-03] R6 the scratch list arrives without window 1, and a new tab never takes a name in use" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        rv_act(mut t, .CloseDialog)
+        t.s.win = 1
+        t.close_window()
+        t.s.win = 2
+        std.sys.write_text("$root/scratch/query-1.sql", "select 'keep me'")?
+        std.sys.write_text("$root/scratch/later.sql", "select 1")?
+        t.paint()
+        t.cmd('r')
+        assert t.s.app.ctx.scratch_files.contains("later.sql")
+        // A file that appears after the last listing is not overwritten either.
+        std.sys.write_text("$root/scratch/query-2.sql", "select 'also mine'")?
+        t.cmd('t')
+        t.type_text("select ")
+        t.type_text("3")
+        assert rv_read("$root/scratch/query-1.sql") == "select 'keep me'"
+        assert rv_read("$root/scratch/query-2.sql") == "select 'also mine'"
+        assert rv_read("$root/scratch/query-3.sql") == "select 3"
+        assert t.s.app.windows[0].tabs[0].title == "query-3.sql" && !t.shows("changed on disk")
+        assert rv_read("$root/scratch/query-2.sql.conflict") == "<missing>"
+    }
+}
+
+test "[CONN-07] R7 text from a LATIN1 database arrives intact" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_drop("dbx_rv_latin1")
+        testkit.exec("postgres", "create database dbx_rv_latin1 encoding 'LATIN1' lc_collate 'C' lc_ctype 'C' template template0")
+        testkit.exec("dbx_rv_latin1", "create schema shop; create table shop.item(id int primary key, name text); insert into shop.item values (1, 'caf' || chr(233))")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_latin1")
+        assert t.shows("café")
+        t.edit_cell(0, 1, "naïve")
+        t.cmd('s')
+        t.cmd('s')
+        assert rv_value("dbx_rv_latin1", "select (name = 'na' || chr(239) || 've')::text from shop.item") == "true"
+        rv_drop("dbx_rv_latin1")
+    }
+}
+
+test "[SQL-07] R8 a NUL byte is refused rather than cutting the SQL or a value short" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_nul")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let nul = std.text.from_utf8([0u8])?
+        std.sys.write_text("$root/nul.csv", "name\nab${nul}cd\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_nul")
+        t.run_command("import csv")
+        t.fill(testkit.in_body("dialog").child("path"), "$root/nul.csv")
+        t.click(rv_dialog("import"))
+        t.click(rv_dialog("import"))
+        t.cmd('s')
+        t.cmd('s')
+        assert t.shows("NUL byte") && rv_staged(t) == 1
+        t.cmd('t')
+        t.type_text("delete from shop.item where id = 1 ${nul} and false")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("NUL byte")
+        assert rv_value("dbx_rv_nul", "select count(*) from shop.item") == "650"
+        rv_drop("dbx_rv_nul")
+    }
+}
+
+test "[SAFE-02] R9 the word concurrently inside a string does not skip manual commit" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_conc")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rv_conc")
+        t.click(testkit.status("manual"))
+        t.cmd('t')
+        t.type_text("insert into shop.item(name) values ('ran concurrently , twice')")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.s.app.windows[0].tx is .InTransaction
+        assert rv_value("dbx_rv_conc", "select count(*) from shop.item") == "650"
+        rv_drop("dbx_rv_conc")
+    }
+}
+
+test "[SAFE-03] R10 every way of writing is confirmed on production" {
+    for sql in [
+        "with gone as (delete from t where id = 1 returning *) select * from gone"
+        "with new as (insert into t values (1) returning id) select * from new"
+        "explain analyze update t set a = 1 where id = 2"
+        "explain (analyze, buffers) delete from t where id = 2"
+        "explain analyse create table u as select 1"
+        "select * into u from t"
+        "(with x as (update t set a = 1 where id = 2 returning 1) select * from x)"
+        "select 1; insert into t values (1)"
+    ] {
+        assert !app.hazard_reason(sql, true).is_empty()
+    }
+    for sql in [
+        "select * from t for update"
+        "select * from t for no key update"
+        "with x as (select 'delete' as w) select * from x"
+        "explain update t set a = 1 where id = 2"
+        "explain analyze select * from t"
+        "show all; begin; commit"
+    ] {
+        assert app.hazard_reason(sql, true).is_empty()
+    }
+}
+
+test "[IO-05] R10 restoring into production takes a second press" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_restore")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.sql", "delete from shop.item;\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.click(testkit.form("env"))
+        t.click(testkit.form("env"))
+        t.connect("dbx_rv_restore")
+        t.run_command("restore a dump")
+        t.fill(testkit.in_body("dialog").child("path"), "$root/in.sql")
+        t.click(rv_dialog("run"))
+        assert t.shows("PRODUCTION database") && !t.shows("Finished")
+        assert rv_value("dbx_rv_restore", "select count(*) from shop.item") == "650"
+        t.click(rv_dialog("run"))
+        assert t.shows("Finished") && rv_value("dbx_rv_restore", "select count(*) from shop.item") == "0"
+        rv_drop("dbx_rv_restore")
+    }
+}
+
+test "[IO-01] R11 copying after the results changed under the dialog does not trap" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_copy")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rv_copy")
+        t.cmd('t')
+        t.type_text("select 1 a, 2 b, 3 c")
+        t.key(.Enter, ui.Mods { cmd: true })
+        let (x, y) = t.cell(0, 2)
+        t.click_at(x, y)
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("select pg_sleep(0.2)")
+        t.hold = true
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.chord('c')
+        assert t.shows("Copy selection as")
+        t.hold = false
+        t.pump()
+        assert !t.shows("Copy selection as")
+        t.key(.Char { ch: '1' })
+        assert t.s.app.windows[0].tabs[0].query.data.columns.len() == 1
+        // The bounds themselves, whatever opened the selection.
+        let stale = grid.Selection { first_row: 0, last_row: 4, cols: [0, 7], whole_rows: false }
+        assert app.copy_query(t.s.app.windows[0].tabs[0].query, .Csv, stale).starts_with("pg_sleep")
+        rv_drop("dbx_rv_copy")
+    }
+}
+
+test "[SQL-07] R12 COPY to or from the client ends with an error instead of looping" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_copyproto")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rv_copyproto")
+        t.cmd('t')
+        t.type_text("copy shop.item to stdout")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("COPY TO STDOUT is not supported")
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("copy shop.item from stdin")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("COPY FROM STDIN is not supported")
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("select 'still alive'")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("still alive") && t.s.app.windows[0].conn is .Connected
+        rv_drop("dbx_rv_copyproto")
+    }
+}
+
+test "[SQL-06] R14 cancelling also answers the statements that were still queued" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_queue")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rv_queue")
+        t.hold = true
+        t.cmd('t')
+        t.type_text("select pg_sleep(30)")
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.cmd('t')
+        t.type_text("select 2")
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.hold = false
+        t.cmd('.')
+        for tab in t.s.app.windows[0].tabs { assert !tab.query.running }
+        assert t.s.app.windows[0].tabs[1].query.message.contains("Cancelled before it ran")
+        rv_drop("dbx_rv_queue")
+    }
+}
+
+test "[EDIT-04] R15 losing the connection during commit is reported as unknown" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_lost")
+        // A deferred trigger keeps the commit itself busy.
+        testkit.exec("dbx_rv_lost", """
+            create function shop.slow() returns trigger language plpgsql as $$$$ begin perform pg_sleep(30); return null; end $$$$;
+            create constraint trigger slow after update on shop.item deferrable initially deferred for each row execute function shop.slow();
+            """)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_lost")
+        t.edit_cell(0, 1, "maybe")
+        t.hold = true
+        t.cmd('s')
+        t.cmd('s')
+        rv_until(mut t, "dbx_rv_lost", rv_running("dbx_rv_lost", "commit"))
+        let _ = testkit.query("dbx_rv_lost", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_rv_lost' and query = 'commit'")
+        rv_until(mut t, "dbx_rv_lost", "select not exists(select 1 from pg_stat_activity where datname = 'dbx_rv_lost' and query = 'commit')")
+        t.hold = false
+        t.pump()
+        assert t.shows("UNKNOWN whether the changes were saved") && !t.shows("Not saved") && rv_staged(t) == 1
+
+        // The same when the window drops its connections with the commit on its way,
+        // as it does when the other (catalog) connection is lost.
+        t.click(testkit.status("reconnect"))
+        t.hold = true
+        t.cmd('s')
+        t.cmd('s')
+        rv_until(mut t, "dbx_rv_lost", rv_running("dbx_rv_lost", "commit"))
+        t.s.app.windows[0].tabs[0].table.notice = ""
+        rv_act(mut t, .Db { event: .Lost { key: t.s.app.windows[0].meta_key(), message: "gone" } })
+        t.hold = false
+        t.pump()
+        assert t.s.app.windows[0].conn is .Disconnected && t.s.app.windows[0].tabs[0].table.notice.starts_with("UNKNOWN")
+        rv_drop("dbx_rv_lost")
+    }
+}
+
+test "[SQL-06] R17 disconnecting or closing the window stops the running statement" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_close")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        let sleeping = rv_running("dbx_rv_close", "%pg_sleep%")
+        let gone = "select not exists(select 1 from pg_stat_activity where datname = 'dbx_rv_close' and state = 'active' and query like '%pg_sleep%' and pid <> pg_backend_pid())"
+        t.connect("dbx_rv_close")
+        t.cmd('t')
+        t.type_text("select pg_sleep(30)")
+        t.hold = true
+        t.key(.Enter, ui.Mods { cmd: true })
+        rv_until(mut t, "dbx_rv_close", sleeping)
+        t.run_command("disconnect")
+        rv_until(mut t, "dbx_rv_close", gone)
+        t.hold = false
+        t.click(testkit.status("reconnect"))
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.hold = true
+        t.key(.Enter, ui.Mods { cmd: true })
+        rv_until(mut t, "dbx_rv_close", sleeping)
+        t.close_window()
+        rv_until(mut t, "dbx_rv_close", gone)
+        rv_drop("dbx_rv_close")
+    }
+}
+
+test "[IO-05] R18 a path starting with ~/ means the home folder for dump and restore" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_home")
+        rv_drop("dbx_rv_home2")
+        testkit.exec("postgres", "create database dbx_rv_home2")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.host.home = root.clone()
+        t.connect("dbx_rv_home")
+        t.run_command("pg_dump")
+        t.fill(testkit.in_body("dialog").child("path"), "~/out.sql")
+        assert t.shows("--file=\"$$HOME\"/out.sql")
+        t.click(rv_dialog("run"))
+        assert t.shows("Finished") && rv_read("$root/out.sql").contains("CREATE TABLE shop.item")
+        // A second dump asks before replacing the file.
+        std.sys.write_text("$root/out.sql", "precious")?
+        t.click(rv_dialog("run"))
+        assert t.shows("Press Run again to replace it") && rv_read("$root/out.sql") == "precious"
+        t.click(rv_dialog("run"))
+        assert t.shows("Finished") && rv_read("$root/out.sql").contains("CREATE TABLE shop.item")
+        t.click(rv_dialog("close"))
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        t.connect("dbx_rv_home2")
+        t.run_command("restore a dump")
+        t.fill(testkit.in_body("dialog").child("path"), "~/out.sql")
+        t.click(rv_dialog("run"))
+        assert t.shows("Finished") && rv_value("dbx_rv_home2", "select count(*) from shop.item") == "650"
+        rv_drop("dbx_rv_home")
+        rv_drop("dbx_rv_home2")
+    }
+}
+
+test "[IO-03] R19 export says when a result was cut off and asks before overwriting" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_export")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/out.csv", "precious")?
+        let t = testkit.start(root)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_export")
+        t.click(testkit.action("export"))
+        t.fill(testkit.in_body("dialog").child("path"), "$root/out.csv")
+        t.click(rv_dialog("csv"))
+        assert t.shows("The file exists") && rv_read("$root/out.csv") == "precious"
+        t.click(rv_dialog("csv"))
+        assert t.shows("Exported 650 rows") && rv_read("$root/out.csv").lines().len() == 651
+        t.cmd('t')
+        t.type_text("select generate_series(1, 1500)")
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.run_command("export to file")
+        assert t.shows("the query runs again, read-only")
+        t.click(rv_dialog("close"))
+        t.cmd('t')
+        // A statement that may write is not run a second time: only what was kept is written.
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("with x as (delete from shop.item where false returning 1) select generate_series(1, 1500)")
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.run_command("export to file")
+        assert t.shows("Export only the first 1000 rows")
+        t.fill(testkit.in_body("dialog").child("path"), "$root/query.csv")
+        t.click(rv_dialog("csv"))
+        assert t.shows("only the first 1000 rows: the result was cut off")
+        // A table export has no limit of its own.
+        let sql = app.export_sql(t.s.app.windows[0].tabs[0].table)
+        assert !sql.text.contains(" limit ")
+        rv_drop("dbx_rv_export")
+    }
+}
+
+test "[DATA-05] R20 a bad WHERE or count inside a transaction leaves it usable" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_savepoint")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_savepoint")
+        t.click(testkit.status("begin"))
+        t.cmd('t')
+        t.type_text("insert into shop.item(name) values ('in the transaction')")
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.chord('[')
+        t.cmd('e')
+        t.type_text("no_such_column = 1")
+        t.key(.Enter)
+        assert t.shows("no_such_column") && t.s.app.windows[0].tx is .InTransaction
+        t.click(testkit.action("count"))
+        assert t.s.app.windows[0].tx is .InTransaction
+        // Good reads still see the transaction's own rows.
+        t.run_command("clear filters")
+        t.click(testkit.action("count"))
+        assert t.shows("651 rows in total")
+        t.click(testkit.status("commit"))
+        assert rv_value("dbx_rv_savepoint", "select count(*) from shop.item") == "651"
+        rv_drop("dbx_rv_savepoint")
+    }
+}
+
+test "[CONN-07] R22 a connection that fails at once says why at once" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(testkit.form("port"), "54329")
+        t.fill(testkit.form("host"), testkit.HOST)
+        t.fill(testkit.form("sslmode"), "bogus")
+        let started = std.perf.now_ns()
+        t.click(testkit.form("actions").child("connect"))
+        assert t.shows("invalid sslmode value")
+        assert std.perf.now_ns() - started < 5000000000
+    }
+}
+
+test "[IO-05] R23 looking for pg_dump does not wait for a slow program" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/dbx-slow-tool", "#!/bin/sh\nsleep 2\necho 'slow 1.0'\n")?
+        let chmod = std.sys.command("/bin/chmod")
+        chmod.args = ["+x", "$root/dbx-slow-tool"]
+        let _ = std.sys.Process.run(chmod)?
+        let h = host.open("$root/config", "$root/scratch")
+        h.tool_dirs = [root.clone()]
+        let msgs: Vec<app.Msg> = []
+        let platform: Vec<app.Effect> = []
+        let started = std.perf.now_ns()
+        h.perform(.FindTool { win: 1, name: "dbx-slow-tool" }, mut msgs, mut platform)
+        assert std.perf.now_ns() - started < 1000000000 && msgs.is_empty()
+        for _ in 0..600 {
+            h.tick(mut msgs)
+            if !msgs.is_empty() { break }
+            std.time.sleep(std.time.millis(10))
+        }
+        let found = false
+        for m in move msgs {
+            if m.act is .ToolFound { path, version, .. } { found = path.ends_with("/dbx-slow-tool") && version == "slow 1.0" }
+        }
+        assert found && !h.busy()
+    }
+}
+
+test "[SQL-03] R24 a file that cannot be read as text is never overwritten" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let binary: Vec<u8> = [255u8, 254u8, 0u8, 65u8]
+        std.sys.Fs.make_dir_all("$root/scratch")?
+        std.sys.Fs.make_dir_all("$root/config")?
+        std.sys.Fs.write("$root/config/connections.json", binary.clone())?
+        std.sys.write_text("$root/scratch/mine.sql", "select 1")?
+        let t = testkit.start(root)
+        defer t.close()
+        // The unreadable connections file is kept beside the new one.
+        assert std.sys.Fs.read("$root/config/connections.json.damaged")? == binary
+        rv_act(mut t, .OpenScratch { file: "mine.sql" })
+        t.pump()
+        std.sys.Fs.write("$root/scratch/mine.sql", binary.clone())?
+        std.sys.write_text("$root/scratch/mine.sql.conflict", "an older copy")?
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("x")
+        t.type_text("y")
+        assert std.sys.Fs.read("$root/scratch/mine.sql")? == binary
+        assert rv_read("$root/scratch/mine.sql.conflict") == "an older copy"
+        assert rv_read("$root/scratch/mine.sql.conflict-2").contains("xy")
+        assert rv_read("$root/scratch/mine.sql.conflict-3") == "<missing>"
+        // Nor is it replaced by renaming another file onto it.
+        std.sys.write_text("$root/scratch/other.sql", "select 2")?
+        let msgs: Vec<app.Msg> = []
+        let platform: Vec<app.Effect> = []
+        t.host.perform(.RenameScratch { win: 1, from: "other.sql", to: "mine.sql" }, mut msgs, mut platform)
+        assert std.sys.Fs.read("$root/scratch/mine.sql")? == binary && rv_read("$root/scratch/other.sql") == "select 2"
+        // A conflict after the first one is settled leaves its copy alone.
+        std.sys.write_text("$root/scratch/mine.sql", "select 'fresh start'")?
+        t.click(testkit.in_body("actions").child("reload"))
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("1")
+        std.sys.write_text("$root/scratch/mine.sql", "select 'theirs again'")?
+        t.type_text("2")
+        assert rv_read("$root/scratch/mine.sql.conflict-2").contains("xy")
+        assert rv_read("$root/scratch/mine.sql.conflict-3") != "<missing>"
+    }
+}
+
+test "[WIN-01] R26 closing a tab left of the active one keeps the same tab in front" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch")?
+        for n in ["a", "b", "c", "d"] { std.sys.write_text("$root/scratch/$n.sql", "select '$n'")? }
+        let t = testkit.start(root)
+        defer t.close()
+        rv_act(mut t, .NewQueryTab)
+        t.pump()
+        t.cmd('w')
+        for n in ["a", "b", "c", "d"] {
+            rv_act(mut t, .OpenScratch { file: "$n.sql" })
+            t.pump()
+        }
+        t.chord('[')
+        let kept = t.active_tab()
+        assert t.s.app.windows[0].tabs[t.s.app.windows[0].active].title == "c.sql"
+        let first = t.s.app.windows[0].tabs[0].id
+        t.click(rv_tab(t, "x$first"))
+        assert t.active_tab() == kept
+        rv_act(mut t, .ScratchDeleted { file: "b.sql" })
+        t.pump()
+        assert t.active_tab() == kept
+    }
+}
+
+test "[EDIT-08] R27 quitting with work in two windows asks once, about all of it" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_quit")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_quit")
+        t.click(testkit.action("insert"))
+        t.cmd('n')
+        t.s.win = 2
+        t.paint()
+        rv_open(mut t, "dbx_rv_quit")
+        t.click(testkit.action("insert"))
+        t.click(testkit.action("insert"))
+        t.s.win = 1
+        t.paint()
+        t.run_command("quit")
+        assert t.shows("shop.item: 1 staged changes") && t.shows("Window 2: shop.item: 2 staged changes")
+        t.click(rv_dialog("close"))
+        assert t.s.app.windows[0].tabs[0].table.staged.count() == 1 && t.s.app.windows[1].tabs[0].table.staged.count() == 2
+        t.run_command("quit")
+        t.click(rv_dialog("discard"))
+        for w in t.s.app.windows { assert w.conn is .Disconnected && w.tabs[0].table.staged.is_empty() }
+        rv_drop("dbx_rv_quit")
+    }
+}
+
+test "[IO-05] R28 a database name with = in it is not read as a connection string" {
+    provide { pq.Libpq, std.sys.Host } {
+        let name = "dbx_rv_eq host=nowhere.invalid"
+        testkit.exec("postgres", "drop database if exists \"$name\" with (force)")
+        testkit.exec("postgres", "create database \"$name\"")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect(name)
+        t.run_command("pg_dump")
+        t.fill(testkit.in_body("dialog").child("path"), "$root/eq.sql")
+        t.click(rv_dialog("run"))
+        assert t.shows("Finished") && rv_read("$root/eq.sql").contains("PostgreSQL database dump")
+        testkit.exec("postgres", "drop database \"$name\" with (force)")
+    }
+}
+
+test "[SAFE-03] dialogs meant for one database close with its connection, and Review runs only what it showed" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_dialogs")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_dialogs")
+        t.edit_cell(0, 1, "shown")
+        t.cmd('s')
+        t.run_command("insert row")
+        t.cmd('s')
+        // More was staged behind the dialog: show it again instead of running it.
+        assert t.shows("insert into") && rv_value("dbx_rv_dialogs", "select count(*) from shop.item") == "650"
+        t.click(rv_dialog("close"))
+        t.click(testkit.action("discard"))
+        t.cmd('t')
+        t.type_text("delete from shop.item")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("removes every row")
+        t.run_command("disconnect")
+        assert !t.shows("removes every row") && t.s.app.windows[0].dialog is .Closed
+        rv_drop("dbx_rv_dialogs")
+    }
+}
+
+test "[DATA-02] a count that answers after the filters changed is dropped" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_count")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_count")
+        rv_act(mut t, .CountRows)
+        rv_act(mut t, .WhereText { text: "id < 5" })
+        rv_act(mut t, .ApplyWhere)
+        t.pump()
+        assert !t.shows("650 rows in total")
+        rv_drop("dbx_rv_count")
+    }
+}
+
+test "[EDIT-01] a table dropped or re-keyed while disconnected keeps staged rows from being applied to it" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_rekey")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_rekey")
+        t.edit_cell(0, 1, "staged")
+        t.run_command("disconnect")
+        testkit.exec("dbx_rv_rekey", "drop table shop.item; create table shop.item(id int, name text); insert into shop.item values (1, 'new table')")
+        t.click(testkit.status("reconnect"))
+        assert t.shows("dropped or its key changed")
+        t.cmd('s')
+        t.cmd('s')
+        assert rv_value("dbx_rv_rekey", "select string_agg(name, ',') from shop.item") == "new table" && rv_staged(t) == 1
+        rv_drop("dbx_rv_rekey")
+    }
+}
+
+/// Takes the statement just asked for without running it.
+priv fn rv_hold(mut t: testkit.Harness) -> (dbcore.ConnKey, u64) {
+    for e in t.s.app.take_effects() {
+        if e is .Db { command } {
+            if command is .Run { key, job, .. } { return (key, job) }
+        }
+    }
+    assert false
+    (dbcore.ConnKey { window: 0 }, 0)
+}
+
+/// The server's answer to a held statement that changes nothing here.
+priv fn rv_done(mut t: testkit.Harness, held: (dbcore.ConnKey, u64)) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    rv_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { tag: "DROP TABLE" }], tx: .Idle, notices: "", ms: 0 } })
+    t.pump()
+}
+
+priv fn rv_text(mut t: testkit.Harness, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let tab = t.active_tab()
+    rv_act(mut t, .Editor { tab, msg: editor.Msg { act: .SelectAll } })
+    rv_act(mut t, .Editor { tab, msg: editor.Msg { act: .Insert { text: text.clone() } } })
+    t.pump()
+}
+
+priv fn rv_editor(t: testkit.Harness) -> str {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active].query.editor.text()
+}
+
+priv fn rv_export(mut t: testkit.Harness, path: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    rv_act(mut t, .ExportDialog)
+    rv_act(mut t, .DialogPath { text: path.clone() })
+    rv_act(mut t, .Export { format: .Csv })
+    t.pump()
+}
+
+test "[DDL-01] R30 a finishing schema change acts on what it named, not on the dialog open by then" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_ddl")
+        testkit.exec("dbx_rv_ddl", "create table shop.other(id int primary key)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        rv_open(mut t, "dbx_rv_ddl")
+        t.click_table("other")
+        rv_act(mut t, .OpenDdl { op: .DropTable })
+        rv_act(mut t, .DdlRun)
+        rv_act(mut t, .DdlRun)
+        let held = rv_hold(mut t)
+        rv_act(mut t, .CloseDialog)
+        rv_act(mut t, .SelectTab { index: 0 })
+        rv_act(mut t, .InsertRow)
+        rv_act(mut t, .OpenDdl { op: .DropTable })
+        rv_done(mut t, held)
+        let w = 0
+        assert t.s.app.windows[w].tabs.len() == 1 && t.s.app.windows[w].tabs[0].title == "shop.item" && rv_staged(t) == 1
+        // The dialog for the other table is still there, not reported as done.
+        assert t.s.app.windows[w].dialog is .Ddl { .. }
+        // Its own change finishing after it was closed leaves the staged rows alone.
+        rv_act(mut t, .CloseDialog)
+        rv_act(mut t, .Discard)
+        rv_act(mut t, .OpenDdl { op: .DropTable })
+        rv_act(mut t, .DdlRun)
+        rv_act(mut t, .DdlRun)
+        let second = rv_hold(mut t)
+        rv_act(mut t, .CloseDialog)
+        rv_act(mut t, .InsertRow)
+        rv_done(mut t, second)
+        assert t.s.app.windows[w].tabs.len() == 1 && rv_staged(t) == 1 && t.shows("staged changes are kept")
+        rv_drop("dbx_rv_ddl")
+    }
+}
+
+test "[IO-03] R31 R35 an export runs again only the single statement that made the rows shown" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_rerun")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_rv_rerun")
+        t.cmd('t')
+        rv_text(mut t, "select 'first' as v from generate_series(1, 1500)")
+        rv_act(mut t, .RunAll)
+        t.pump()
+        // A second run that never answers: the connection is made again first.
+        rv_text(mut t, "select 'second' as v from generate_series(1, 1500)")
+        rv_act(mut t, .RunAll)
+        let _ = rv_hold(mut t)
+        t.run_command("disconnect")
+        t.click(testkit.status("reconnect"))
+        rv_export(mut t, "$root/a.csv")
+        let a = rv_read("$root/a.csv")
+        assert a.contains("first") && !a.contains("second") && a.lines().len() == 1501
+        // One statement of a batch relies on what ran before it.
+        rv_text(mut t, "set search_path to shop; select name from item, generate_series(1, 2)")
+        rv_act(mut t, .RunAll)
+        t.pump()
+        rv_export(mut t, "$root/b.csv")
+        assert rv_read("$root/b.csv").lines().len() == 1001 && t.shows("only the first 1000 rows")
+        rv_drop("dbx_rv_rerun")
+    }
+}
+
+test "[WIN-05] R32 starting up does not save an empty session over the last one" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_start")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let first = testkit.start(root)
+        rv_open(mut first, "dbx_rv_start")
+        first.run_command("disconnect")
+        first.close()
+        // Nothing the start asks to be written may have lost the tab.
+        let s = app.App.new()
+        s.start(rv_read("$root/config/session.json"))
+        for e in s.take_effects() { if e is .SaveSession { json } { assert json.contains("\"item\"") } }
+        for _ in 0..2 {
+            let t = testkit.restart(root, [])
+            assert t.s.app.windows[0].tabs.len() == 1
+            assert rv_read("$root/config/session.json").contains("\"item\"")
+            t.close()
+        }
+        rv_drop("dbx_rv_start")
+    }
+}
+
+test "[LOG-03] R33 a statement with hidden values reopens as a comment" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_hidden")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rv_hidden")
+        t.cmd('t')
+        rv_text(mut t, "delete from shop.item\nwhere name like 'item-1' and 'password' <> ''")
+        rv_act(mut t, .RunAll)
+        t.pump()
+        rv_act(mut t, .QueryHistory)
+        t.pump()
+        rv_act(mut t, .QueryLogAccept)
+        t.pump()
+        let text = rv_editor(t)
+        assert text.contains("***")
+        for line in text.lines() { assert line.starts_with("--") }
+        rv_drop("dbx_rv_hidden")
+    }
+}
+
+test "[CONN-01] R33 no password typed into a filter or WHERE reaches a file" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_secret")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        rv_open(mut t, "dbx_rv_secret")
+        rv_act(mut t, .FilterColumn { text: "name" })
+        rv_act(mut t, .CycleFilterOp)
+        rv_act(mut t, .FilterValue { text: "password=hunter2" })
+        rv_act(mut t, .AddFilter)
+        rv_act(mut t, .WhereText { text: "name <> 'postgres://u:swordfish@h/d' and 'pwd' <> 'letmein'" })
+        rv_act(mut t, .ApplyWhere)
+        t.pump()
+        t.close()
+        for file in ["session.json", "prefs.json"] {
+            let text = rv_read("$root/config/$file")
+            assert !text.contains("hunter2") && !text.contains("swordfish") && !text.contains("letmein")
+        }
+        let again = testkit.restart(root, [])
+        defer again.close()
+        assert again.s.app.windows[0].tabs[0].table.notice.contains("password")
+        rv_drop("dbx_rv_secret")
+    }
+}
+
+test "[SQL-09] R34 completing beside a quoted name still being typed" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.cmd('t')
+        rv_text(mut t, "select  from \"Café")
+        rv_act(mut t, .Complete)
+        t.pump()
+        assert t.s.app.windows[0].completion.is_some()
+        rv_act(mut t, .CompleteClose)
+        let tab = t.active_tab()
+        rv_act(mut t, .Editor { tab, msg: editor.Msg { act: .Select { anchor: 7, caret: 7 } } })
+        rv_act(mut t, .Editor { tab, msg: editor.Msg { act: .Insert { text: "se" } } })
+        t.pump()
+        assert rv_editor(t) == "select se from \"Café"
+    }
+}
+
+test "[SAFE-01] R36 a WHERE brought back from the last run cannot write until it is applied again" {
+    provide { pq.Libpq, std.sys.Host } {
+        rv_seed("dbx_rv_guard")
+        testkit.exec("dbx_rv_guard", "create sequence shop.seq")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let first = testkit.start(root)
+        rv_open(mut first, "dbx_rv_guard")
+        rv_act(mut first, .WhereText { text: "nextval('shop.seq') > 0" })
+        rv_act(mut first, .ApplyWhere)
+        first.pump()
+        first.close()
+        let before = rv_value("dbx_rv_guard", "select last_value from shop.seq")
+        let keychain: Map<str, str> = []
+        let _ = keychain.insert("postgres@127.0.0.1:54329/dbx_rv_guard", testkit.PASSWORD.clone())
+        let t = testkit.restart(root, move keychain)
+        defer t.close()
+        assert t.s.app.windows[0].conn is .Connected && t.shows("read-only transaction")
+        rv_act(mut t, .CountRows)
+        t.pump()
+        assert rv_value("dbx_rv_guard", "select last_value from shop.seq") == before
+        rv_act(mut t, .ApplyWhere)
+        t.pump()
+        assert rv_value("dbx_rv_guard", "select last_value from shop.seq") != before
+        rv_drop("dbx_rv_guard")
+    }
+}
+
+test "[SQL-01] R38 a new tab of a deleted folder is still saved" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch/old")?
+        let t = testkit.start(root)
+        defer t.close()
+        rv_act(mut t, .NewQueryIn { folder: "old" })
+        t.pump()
+        rv_act(mut t, .DeleteFolder { name: "old" })
+        t.pump()
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("kept")
+        assert rv_read("$root/scratch/query-1.sql") == "kept"
+    }
+}
+
+test "[EDIT-08] R38 quitting asks about text that could not be saved" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/away")?
+        std.sys.write_text("$root/away/q.sql", "")?
+        let t = testkit.start(root)
+        defer t.close()
+        rv_act(mut t, .OpenScratch { file: "$root/away/q.sql" })
+        t.pump()
+        std.sys.Fs.remove("$root/away/q.sql")?
+        std.sys.Fs.remove("$root/away")?
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("precious")
+        t.run_command("quit")
+        assert t.shows("could not be saved") && t.s.app.windows.len() == 1 && !t.s.app.ctx.quitting
+        t.click(rv_dialog("close"))
+        // Once it can be written there is nothing left to ask about.
+        std.sys.Fs.make_dir_all("$root/away")?
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("!")
+        assert rv_read("$root/away/q.sql") == "precious!" && t.s.app.windows[0].unsaved() == 0
+    }
+}
+
+test "[SQL-05] R39 formatting a selection inside a string leaves the string alone" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.cmd('t')
+        let sql = "select 'a from b where c' as x"
+        rv_text(mut t, sql)
+        let tab = t.active_tab()
+        rv_act(mut t, .Editor { tab, msg: editor.Msg { act: .Select { anchor: 10, caret: 24 } } })
+        rv_act(mut t, .FormatSql)
+        t.pump()
+        assert rv_editor(t) == sql && t.shows("Select whole words")
+    }
+}
+
+test "[CONN-01] R40 saving does not replace another connection of the same name" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        let save = testkit.form("actions").child("save")
+        rv_act(mut t, .FormName { text: "main" })
+        rv_act(mut t, .FormFolder { text: "work" })
+        t.paint()
+        t.click(save)
+        rv_act(mut t, .NewConnection)
+        rv_act(mut t, .FormName { text: "main" })
+        rv_act(mut t, .FormFolder { text: "home" })
+        rv_act(mut t, .FormDbname { text: "mine" })
+        t.paint()
+        t.click(save)
+        assert t.s.app.profiles.len() == 1 && t.s.app.profiles[0].folder == "work"
+        assert t.shows("already exists in folder work")
+        // Renaming one onto the other is refused too.
+        rv_act(mut t, .FormName { text: "other" })
+        t.paint()
+        t.click(save)
+        assert t.s.app.profiles.len() == 2
+        rv_act(mut t, .FormName { text: "main" })
+        t.paint()
+        t.click(save)
+        assert t.s.app.profiles[0].name == "main" && t.s.app.profiles[1].name == "other"
+    }
+}

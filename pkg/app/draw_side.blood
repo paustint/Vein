@@ -1,0 +1,193 @@
+/// The sidebar: table search, the schema list and scratch files.
+namespace app
+
+priv enum Item {
+    Title { text: str }
+    Schema { oid: str, name: str, open: bool, pinned: bool, hidden: bool, selected: bool }
+    Table { rel: model.Relation, label: str }
+    Folder { name: str, label: str, open: bool }
+    File { name: str, label: str }
+    ScratchTitle
+    Group { schema: str, kind: str, label: str }
+    Object { schema: str, kind: str, oid: str, label: str }
+}
+
+/// A row that opens a list of objects, and the list when it is open.
+priv fn object_group(side: app.Sidebar, schema: str, kind: str, pad: str, mut out: Vec<Item>) {
+    let at: Option<u64> = .None
+    for n in 0..side.objects.len() { if side.objects[n].schema == schema && side.objects[n].kind == kind { at = .Some(n) } }
+    let arrow = if at.is_some() { "v " } else { "> " }
+    out.push(.Group { schema: schema.clone(), kind: kind.clone(), label: "$pad$arrow$kind" })
+    let .Some(n) = at else { return }
+    if side.objects[n].loading { out.push(.Title { text: "$pad    loading…" }) }
+    else if side.objects[n].items.is_empty() { out.push(.Title { text: "$pad    none" }) }
+    for o in side.objects[n].items { out.push(.Object { schema: schema.clone(), kind: kind.clone(), oid: o.oid.clone(), label: "$pad    ${o.name}" }) }
+}
+
+priv fn kind_mark(kind: str) -> str {
+    if kind == "v" { " (view)" } else if kind == "m" { " (matview)" } else if kind == "f" { " (foreign)" } else { "" }
+}
+
+priv fn indent(depth: u64) -> str {
+    let out = ""
+    for _ in 0..depth { out.push("    ") }
+    out
+}
+
+/// The folders and files directly inside `folder` (empty, or ending in `/`).
+priv fn scratch_tree(s: app.App, side: app.Sidebar, folder: str, depth: u64, mut out: Vec<Item>) {
+    for d in s.ctx.scratch_folders {
+        if app.folder_of(d) != folder { continue }
+        let open = !side.closed_folders.contains(d)
+        let arrow = if open { "v " } else { "> " }
+        out.push(.Folder { name: d.clone(), label: "${indent(depth)}$arrow${app.file_title(d)}/", open })
+        if open {
+            let inner = "$d/"
+            scratch_tree(s, side, inner, depth + 1, mut out)
+        }
+    }
+    for f in s.ctx.scratch_files {
+        if app.folder_of(f) != folder { continue }
+        out.push(.File { name: f.clone(), label: "${indent(depth)}${app.file_title(f)}" })
+    }
+}
+
+/// The sidebar as a flat list, so that only the rows in view are drawn. Also
+/// answers where the keyboard cursor sits in it.
+priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
+    let side = s.windows[i].sidebar
+    let out: Vec<Item> = []
+    let at: Option<u64> = .None
+    let term = side.search.trim().clone()
+    if !term.is_empty() {
+        out.push(.Title { text: "Tables" })
+        for r in side.matches {
+            let label = "${r.schema}.${r.name}${kind_mark(r.kind)}"
+            out.push(.Table { rel: app.copy_relation(r), label })
+        }
+    }
+    out.push(.Title { text: if side.stale { "Schemas (cached, refreshing…)" } else { "Schemas" } })
+    let rows = app.listed_schemas(s, i)
+    for k in 0..rows.len() {
+        let schema = side.schemas[rows[k].at]
+        let node: Option<u64> = .None
+        for n in 0..side.open.len() { if side.open[n].oid == schema.oid { node = .Some(n) } }
+        let selected = side.cursor == .Some(k)
+        if selected { at = .Some(out.len()) }
+        out.push(.Schema { oid: schema.oid.clone(), name: schema.name.clone(), open: node.is_some(), pinned: rows[k].pinned, hidden: rows[k].hidden, selected })
+        if node is .Some(n) {
+            if side.open[n].loading && side.open[n].relations.is_empty() { out.push(.Title { text: "    loading…" }) }
+            for r in side.open[n].relations {
+                let label = "    ${r.name}${kind_mark(r.kind)}"
+                out.push(.Table { rel: app.copy_relation(r), label })
+            }
+            for kind in model.OBJECT_KINDS { object_group(side, schema.oid, kind, "    ", mut out) }
+        }
+    }
+    if s.windows[i].conn is .Connected { object_group(side, "", model.EXTENSIONS, "", mut out) }
+    if !s.ctx.scratch_files.is_empty() || !s.ctx.scratch_folders.is_empty() {
+        out.push(.ScratchTitle)
+        scratch_tree(s, side, "", 0, mut out)
+    }
+    (out, at)
+}
+
+/// Rows of the sidebar list that fit in a window `height` points tall.
+pub fn sidebar_rows(height: f32) -> u64 {
+    let n = ((height - 5.0 * app.LINE_H) / app.LINE_H).to_u64()
+    std.num.max(n, 5)
+}
+
+pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let w = s.windows[i]
+    let key = w.profile.account()
+    v.col("side", ui.Box { w: .Fixed(app.SIDE_W), h: .Fill, style: l.side }) { mut v =>
+        let spec = ui.FieldSpec { h: .Fixed(28.0) }
+        v.field("search", "Search tables (schema.table)", w.sidebar.search, spec, { move t => app.Act.SearchText { text: t } })
+        v.on_key(.PageUp, ui.Mods {}, app.Act.PageSidebar { pages: -1 })
+        v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
+        v.field("filter", "Filter schemas", w.sidebar.filter, spec, { move t => app.Act.FilterSchemas { text: t } })
+        v.on_key(.Up, ui.Mods {}, app.Act.SchemaCursor { delta: -1 })
+        v.on_key(.Down, ui.Mods {}, app.Act.SchemaCursor { delta: 1 })
+        v.on_key(.Enter, ui.Mods {}, app.Act.ToggleCursorSchema)
+        v.on_key(.Enter, ui.Mods { cmd: true }, app.Act.PinCursor)
+        v.on_key(.Backspace, ui.Mods { cmd: true }, app.Act.HideCursor)
+        v.on_key(.Escape, ui.Mods {}, app.Act.FilterSchemas { text: "" })
+        v.on_key(.PageUp, ui.Mods {}, app.Act.PageSidebar { pages: -1 })
+        v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
+        app.bar(mut v, "options", l.side) { mut v =>
+            let hidden = s.ctx.prefs.hidden_count(key)
+            app.button(mut v, "hidden", "Hidden ($hidden)", if w.sidebar.show_hidden { l.on } else { l.dim }, .ToggleShowHidden)
+            app.button(mut v, "pinned", "Pinned only", if w.sidebar.pinned_only { l.on } else { l.dim }, .TogglePinnedOnly)
+            if !w.sidebar.filter.trim().is_empty() {
+                app.button(mut v, "hide_all", "Hide all", l.item, .HideMatching)
+            }
+        }
+        let found = sidebar_items(s, i)
+        let rows = app.sidebar_rows(v.height())
+        let count = found.0.len()
+        let top = std.num.min(w.sidebar.top, if count > rows { count - rows } else { 0 })
+        // Keep the keyboard cursor in view.
+        if found.1 is .Some(at) {
+            if at < top { top = at }
+            if at >= top + rows { top = at + 1 - rows }
+        }
+        let end = std.num.min(count, top + rows)
+        v.col("list", ui.Box { h: .Fill }) { mut v =>
+            for n in top..end {
+                match found.0[n] {
+                    .Title { text } => app.text_line(mut v, "t$n", text, l.dim)
+                    .Schema { oid, name, open, pinned, hidden, selected } => {
+                        let arrow = if open { "v " } else { "> " }
+                        let note = if hidden { " (hidden)" } else { "" }
+                        v.row("sr$oid", ui.Box { h: .Fixed(app.LINE_H), gap: 1.0 }) { mut v =>
+                            app.wide(mut v, "s$oid", "$arrow$name$note", if selected { l.on } else { l.item }, .ToggleSchema { oid: oid.clone() })
+                            app.button(mut v, "pin", if pinned { "★" } else { "☆" }, l.dim, .PinSchema { name: name.clone() })
+                            app.button(mut v, "hide", if hidden { "+" } else { "–" }, l.dim, .HideSchema { name: name.clone() })
+                        }
+                    }
+                    .Table { rel, label } => {
+                        let active = w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && w.tabs[w.active].table.rel.oid == rel.oid
+                        app.wide(mut v, "r${rel.oid}", label, if active { l.on } else { l.item }, .OpenRelation { rel: app.copy_relation(rel) })
+                    }
+                    .Group { schema, kind, label } => app.wide(mut v, "g$schema-$kind", label, l.dim, .ToggleObjects { schema: schema.clone(), kind: kind.clone() })
+                    .Object { schema, kind, oid, label } => app.wide(mut v, "o$kind-$oid", label, l.item, .ShowObject { schema: schema.clone(), kind: kind.clone(), oid: oid.clone() })
+                    .ScratchTitle => {
+                        v.row("scratch", ui.Box { h: .Fixed(app.LINE_H), gap: 1.0 }) { mut v =>
+                            app.wide(mut v, "title", "Scratch files", l.dim, .NewFolderDialog)
+                            app.button(mut v, "folder", "+ Folder", l.dim, .NewFolderDialog)
+                        }
+                    }
+                    .Folder { name, label, .. } => {
+                        v.row("dr$name", ui.Box { h: .Fixed(app.LINE_H), gap: 1.0 }) { mut v =>
+                            app.wide(mut v, "d$name", label, l.item, .ToggleFolder { name: name.clone() })
+                            app.button(mut v, "new", "+", l.dim, .NewQueryIn { folder: name.clone() })
+                            app.button(mut v, "rename", "Ren", l.dim, .RenameFolderDialog { name: name.clone() })
+                            app.button(mut v, "delete", "Del", l.dim, .DeleteFolder { name: name.clone() })
+                        }
+                    }
+                    .File { name, label } => {
+                        v.row("fr$name", ui.Box { h: .Fixed(app.LINE_H), gap: 1.0 }) { mut v =>
+                            app.wide(mut v, "f$name", label, l.item, .OpenScratch { file: name.clone() })
+                            app.button(mut v, "rename", "Ren", l.dim, .RenameScratch { file: name.clone() })
+                            app.button(mut v, "delete", "Del", l.dim, .DeleteScratch { file: name.clone() })
+                        }
+                    }
+                }
+            }
+        }
+        v.on_input({ move e => wheel(e) })
+    }
+}
+
+priv fn wheel(e: ui.InputEvent) -> ui.Reply<app.Act> {
+    match e.kind {
+        .Wheel { dy, precise, .. } => {
+            // Trackpads report points, wheels report lines.
+            let lines = if precise { dy / 8.0 } else { dy }
+            let rows: i64 = if lines > 0.5 { -3 } else if lines < -0.5 { 3 } else { 0 }
+            if rows == 0 { .Take } else { .Send(.ScrollSidebar { rows }) }
+        }
+        _ => .Pass
+    }
+}

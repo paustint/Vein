@@ -1,0 +1,56 @@
+namespace sqltext
+
+/// Reads a quoted token back the way the server would.
+fn unquote(q: str) -> str {
+    let escape = q.byte(0) == 'E'
+    let i: u64 = if escape { 2 } else { 1 }
+    let mark = q.byte(i - 1)
+    let out = std.bytes.Bytes.new()
+    while i < q.len() - 1 {
+        let c = q.byte(i)
+        if c == mark || (escape && c == '\\') { i += 1 }
+        out.push_byte(q.byte(i))
+        i += 1
+    }
+    out.to_str() ?? "<bad>"
+}
+
+test "[EDIT-02] identifiers are always double quoted" {
+    assert quote_ident("users")? == "\"users\""
+    assert quote_ident("Order \"x\"")? == "\"Order \"\"x\"\"\""
+    assert quote_qualified("public", "a.b")? == "\"public\".\"a.b\""
+    assert quote_qualified("", "t")? == "\"t\""
+}
+
+test "[EDIT-02] literals are safe under either standard_conforming_strings setting" {
+    assert quote_literal("")? == "''"
+    assert quote_literal("it's")? == "'it''s'"
+    assert quote_literal("a\\b")? == "E'a\\\\b'"
+    assert quote_literal("\\'; drop table t; --")? == "E'\\\\''; drop table t; --'"
+}
+
+test "[EDIT-02] NUL is rejected with its offset" {
+    let bad = "ab\0c"
+    let at = try quote_literal(bad)
+    assert at is .Err(NulByte { at: 2 })
+    assert (try quote_ident(bad)).is_err()
+    assert (try quote_qualified("s", bad)).is_err()
+}
+
+test "[EDIT-02] quoting round trips and lexes as one token" (seed: u64, mut t: std.Tape) {
+    for trial in 0..100 {
+        let s = gen_text(mut t, 12)
+        let lit = quote_literal(s)?
+        assert unquote(lit) == s
+        let tokens = tokenize(lit)
+        assert tokens.len() == 1
+        assert tokens[0].kind is .Str
+        assert tokens[0].end == lit.len()
+        if !s.is_empty() {
+            let id = quote_ident(s)?
+            assert unquote(id) == s
+            let ids = tokenize(id)
+            assert ids.len() == 1 && ids[0].end == id.len()
+        }
+    }
+}

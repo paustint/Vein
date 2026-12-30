@@ -1,0 +1,5 @@
+/// Pure SQL text logic: quoting, lexing, statements, copy formats, import parsing, URLs.
+Package {
+    name: "sqltext"
+    caps: []
+}
