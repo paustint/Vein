@@ -1,0 +1,137 @@
+/// Waiting for a lock (DATA-17): who holds it, and how to stop waiting.
+///
+/// A table that someone holds exclusively is found out on the metadata connection, which
+/// gives up after half a second, before the session is asked for a row: so the session, and
+/// every other tab with it, stays free. A statement that is already on the session can only
+/// be explained: the server is asked who it waits for.
+namespace app
+
+/// What the session's statement waits for.
+pub struct Blocked {
+    pub job: u64
+    pub text: str
+}
+
+/// How often a wait is looked at, in milliseconds: at first soon, then less and less.
+priv const LOOK_MS: u64 = 1000
+priv const TAB_LOOK_MAX: u64 = 5000
+priv const JOB_LOOK_MAX: u64 = 30000
+
+/// Who it is, from a row of pid, user, application and state.
+priv fn holder_of(w: app.Win, row: Vec<Option<str>>) -> str {
+    let pid = model.cell(row, 0)
+    if pid.is_empty() { return "a prepared transaction" }
+    if pid == w.session_pid { return "this window's own open transaction: commit it or roll it back" }
+    let who = if model.cell(row, 1).is_empty() { "another session" } else { model.cell(row, 1) }
+    let from = if model.cell(row, 2).is_empty() { "" } else { " in ${model.cell(row, 2)}" }
+    let idle = if model.cell(row, 3).starts_with("idle in transaction") { ", which is doing nothing in an open transaction" } else { "" }
+    "$who$from (pid $pid)$idle"
+}
+
+/// The table is held: says so, and looks again until it is free or the wait is stopped.
+pub fn wait_for_table(mut x: app.Ctx, mut w: app.Win, i: u64, row: Vec<Option<str>>) {
+    let who = holder_of(w, row)
+    w.tabs[i].table.lock_wait = .Some(who)
+    w.tabs[i].table.loading = true
+    w.tabs[i].table.lock_job = 0
+    w.tabs[i].table.lock_next = 0
+    x.outbox.push(app.Effect.ReadClock { win: w.id })
+}
+
+/// The answer to who holds the table now.
+pub fn holder_arrived(mut x: app.Ctx, mut w: app.Win, tab: u64, job: u64, results: Vec<dbcore.ResultSet>, message: str) {
+    let .Some(i) = w.find_tab(tab) else { return }
+    if w.tabs[i].table.lock_job != job || w.tabs[i].table.lock_wait is .None { return }
+    w.tabs[i].table.lock_job = 0
+    if message.is_empty() && !results.is_empty() && !results[0].rows.is_empty() {
+        w.tabs[i].table.lock_wait = .Some(holder_of(w, results[0].rows[0]))
+        return
+    }
+    // Free: whoever held it may have changed it, so its columns are read again too.
+    w.tabs[i].table.lock_next = 0
+    app.load_table(mut x, mut w, i)
+}
+
+/// Stops waiting for the table in front; false when it does not wait.
+pub fn stop_waiting(mut x: app.Ctx, mut w: app.Win) -> bool {
+    if w.active >= w.tabs.len() || !(w.tabs[w.active].kind is .Table) { return false }
+    let i = w.active
+    let .Some(who) = std.mem.replace(mut w.tabs[i].table.lock_wait, .None) else { return false }
+    let id = w.tabs[i].id
+    let k: u64 = 0
+    while k < x.pending.len() {
+        let mine = x.pending[k].win == w.id && match x.pending[k].purpose {
+            .Columns { tab } => tab == id
+            .Keys { tab } => tab == id
+            .ForeignKeys { tab } => tab == id
+            .Holder { tab } => tab == id
+            _ => false
+        }
+        if mine { let _ = try x.pending.remove(k) } else { k += 1 }
+    }
+    w.tabs[i].table.lock_job = 0
+    w.tabs[i].table.lock_next = 0
+    w.tabs[i].table.lock_tries = 0
+    w.tabs[i].table.rereading = false
+    w.tabs[i].table.fall_back()
+    w.tabs[i].table.error = "Stopped waiting for the lock on ${w.tabs[i].table.rel.name}. It was held by $who"
+    if w.tabs[i].table.columns_result is .None { w.tabs[i].table.refresh() }
+    true
+}
+
+/// Starts over when another statement's turn has come on a window's session.
+pub fn settle_locks(mut s: app.App) {
+    for i in 0..s.windows.len() {
+        let front: u64 = 0
+        for p in s.ctx.pending { if front == 0 && p.win == s.windows[i].id && !p.meta { front = p.job } }
+        if front == s.windows[i].front_job { continue }
+        s.windows[i].front_job = front
+        s.windows[i].front_next = 0
+        s.windows[i].front_step = 0
+        s.windows[i].blocked = .None
+        s.windows[i].blocked_job = 0
+    }
+}
+
+/// Once a second, while anything waits.
+pub fn look_at_locks(mut x: app.Ctx, mut w: app.Win, now: u64) {
+    if !(w.conn is .Connected) || w.meta_down { return }
+    for i in 0..w.tabs.len() {
+        if w.tabs[i].table.lock_wait is .None || w.tabs[i].table.lock_job != 0 { continue }
+        // Being read again just now.
+        let id = w.tabs[i].id
+        if x.pending.any({ p => p.win == w.id && p.purpose is .Keys { tab } && tab == id }) { continue }
+        if w.tabs[i].table.lock_next == 0 {
+            w.tabs[i].table.lock_step = LOOK_MS
+            w.tabs[i].table.lock_next = now + LOOK_MS
+        }
+        if now < w.tabs[i].table.lock_next { continue }
+        w.tabs[i].table.lock_step = std.num.min(w.tabs[i].table.lock_step * 2, TAB_LOOK_MAX)
+        w.tabs[i].table.lock_next = now + w.tabs[i].table.lock_step
+        let oid = w.tabs[i].table.rel.oid.clone()
+        let job = app.catalog(mut x, w, model.HOLDER_SQL, [.Some(oid)], .Holder { tab: id })
+        w.tabs[i].table.lock_job = job
+    }
+    if w.front_job == 0 || w.blocked_job != 0 || w.session_pid.is_empty() { return }
+    if w.front_next == 0 {
+        w.front_step = LOOK_MS
+        w.front_next = now + LOOK_MS
+    }
+    if now < w.front_next { return }
+    w.front_step = std.num.min(w.front_step * 2, JOB_LOOK_MAX)
+    w.front_next = now + w.front_step
+    let pid = w.session_pid.clone()
+    let of = w.front_job
+    let job = app.catalog(mut x, w, model.BLOCKERS_SQL, [.Some(pid)], .Blockers { of })
+    w.blocked_job = job
+}
+
+/// Who the session's statement waits for, if for anyone.
+pub fn blockers_arrived(mut w: app.Win, of: u64, job: u64, results: Vec<dbcore.ResultSet>, message: str) {
+    if w.blocked_job != job { return }
+    w.blocked_job = 0
+    if of != w.front_job { return }
+    w.blocked = if message.is_empty() && !results.is_empty() && !results[0].rows.is_empty() {
+        .Some(app.Blocked { job: of, text: "Waiting for a lock held by ${holder_of(w, results[0].rows[0])}" })
+    } else { .None }
+}

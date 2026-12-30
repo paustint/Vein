@@ -10,6 +10,8 @@ pub extern service Libpq {
     fn bad(h: u64) -> i32 = "dbx_bad"
     fn copy_skip(h: u64) -> i32 = "dbx_copy_skip"
     fn copy_refuse(h: u64) -> i32 = "dbx_copy_refuse"
+    fn copy_put(h: u64, bytes: [u8]) -> i32 = "dbx_copy_put"
+    fn copy_end(h: u64, why: [u8]) -> i32 = "dbx_copy_end"
     fn cancel_wait(ms: i32) = "dbx_cancel_wait"
     fn connect_poll(h: u64) -> i32 = "dbx_connect_poll"
     fn status_ok(h: u64) -> i32 = "dbx_status_ok"
@@ -65,9 +67,11 @@ pub struct Conn {
     pub in_flight: bool = false
     /// Part of the statement is still waiting to be written to the socket.
     pub flushing: bool = false
-    /// 1 while discarding COPY output, 2 while refusing COPY input.
+    /// 1 while discarding COPY output, 2 while refusing COPY input, 3 while it is being fed.
     pub copy_mode: u64 = 0
     pub copied_out: bool = false
+    /// The statement is a COPY FROM STDIN whose rows the caller has.
+    pub feeds: bool = false
 }
 
 priv fn bytes_to_str(bytes: Vec<u8>) -> str {
@@ -226,6 +230,7 @@ priv fn start(mut c: pq.Conn, row_cap: u64) needs { pq.Libpq } {
     c.flushing = false
     c.copy_mode = 0
     c.copied_out = false
+    c.feeds = false
 }
 
 /// Sends SQL with the simple protocol: several statements allowed, no parameters.
@@ -386,6 +391,11 @@ priv fn broken(mut c: pq.Conn) -> pq.Progress needs { pq.Libpq } {
 /// Takes whatever the server has sent, without blocking.
 pub fn Conn.ready(mut c: pq.Conn) -> pq.Progress needs { pq.Libpq } {
     if !c.in_flight { return .Done { results: [] } }
+    // What comes while it is being fed is looked at by `put_copy`.
+    if c.copy_mode == 3 {
+        if !flush(mut c) { return broken(mut c) }
+        return .Pending
+    }
     if !flush(mut c) || Libpq.consume(c.handle) != 1 { return broken(mut c) }
     loop {
         // While copying, libpq hands out the same result forever until the copy ends.
@@ -414,13 +424,43 @@ pub fn Conn.ready(mut c: pq.Conn) -> pq.Progress needs { pq.Libpq } {
             c.copied_out = true
             Libpq.res_clear(r)
         } else if status == COPY_IN || status == COPY_BOTH {
-            c.copy_mode = 2
+            c.copy_mode = if c.feeds && status == COPY_IN { 3 } else { 2 }
             Libpq.res_clear(r)
+            if c.copy_mode == 3 { break }
         } else {
             absorb(mut c, r)
         }
     }
     .Pending
+}
+
+@derive(Copy, Eq)
+pub enum CopyStep {
+    Taken
+    /// Nothing more fits now.
+    Full
+    /// The server has answered before the end, which can only be an error.
+    Answered
+    Broken
+}
+
+/// The server waits for the rows of the COPY.
+pub fn Conn.is_feeding(c: pq.Conn) -> bool { c.copy_mode == 3 }
+
+/// Hands over some of them.
+pub fn Conn.put_copy(mut c: pq.Conn, bytes: [u8]) -> pq.CopyStep needs { pq.Libpq } {
+    let r = Libpq.copy_put(c.handle, bytes)
+    if r == 1 { .Taken } else if r == 0 { .Full } else if r == 2 { .Answered } else { .Broken }
+}
+
+/// There are no more, or with `why`, none of them are to be kept. False when it has to be
+/// said again.
+pub fn Conn.end_copy(mut c: pq.Conn, why: str = "") -> bool needs { pq.Libpq } {
+    let r = Libpq.copy_end(c.handle, std.bytes.of_str(why).view_of())
+    if r == 0 { return false }
+    c.copy_mode = 0
+    let _ = flush(mut c)
+    true
 }
 
 /// Blocks until the query in flight finishes. For tests and command-line tools.

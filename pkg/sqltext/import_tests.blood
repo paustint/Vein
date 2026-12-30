@@ -28,6 +28,7 @@ fn csv(input: str) -> str {
                 .TextAfterQuote => "after-quote",
                 .BareQuote => "bare-quote",
                 .FieldCount { expected, got } => "count",
+                .NotUtf8 => "utf8",
             }
             "error $line $what"
         },

@@ -76,12 +76,18 @@ priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
         let schema = side.schemas[rows[k].at]
         let node: Option<u64> = .None
         for n in 0..side.open.len() { if side.open[n].oid == schema.oid { node = .Some(n) } }
-        let selected = side.cursor == .Some(k)
+        let here = side.cursor == .Some(k)
+        let on: Option<model.Relation> = if here { app.cursor_relation(s, i) } else { .None }
+        let selected = here && on.is_none()
         if selected { at = .Some(out.len()) }
         out.push(.Schema { oid: schema.oid.clone(), name: schema.name.clone(), open: node.is_some(), pinned: rows[k].pinned, hidden: rows[k].hidden, selected })
         if node is .Some(n) {
             if side.open[n].loading && side.open[n].relations.is_empty() { out.push(.Note { text: "loading…", depth: 1 }) }
-            for r in side.open[n].relations { out.push(.Table { rel: app.copy_relation(r), label: r.name.clone(), depth: 1, selected: false }) }
+            for r in side.open[n].relations {
+                let lit = on is .Some(o) && o.oid == r.oid
+                if lit { at = .Some(out.len()) }
+                out.push(.Table { rel: app.copy_relation(r), label: r.name.clone(), depth: 1, selected: lit })
+            }
             for kind in model.OBJECT_KINDS { object_group(side, schema.oid, kind, 1, mut out) }
         }
     }

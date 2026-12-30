@@ -1,0 +1,244 @@
+/// Importing a CSV file straight into a table (IO-07).
+namespace testkit
+
+priv const CI_SQL: str = "create table item(id int primary key, name text, price numeric check (price < 1000), born timestamptz default now(), twice int generated always as (id * 2) stored)"
+
+priv fn ci_one(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { "" } else { model.cell(r.rows[0], 0) }
+}
+
+priv fn ci_id(name: str) -> ui.Id { testkit.sheet().child(name) }
+priv fn ci_option(name: str) -> ui.Id { ci_id("options").child(name) }
+
+/// Opens the dialog and previews the file.
+priv fn ci_preview(mut t: testkit.Harness, path: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.run_command("import")
+    t.fill(ci_id("path"), path)
+    t.key(.Enter)
+}
+
+/// `n` rows after a header, `bad` being the row whose price is none.
+priv fn ci_rows(n: u64, bad: u64 = 0) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("name,extra,id,price\n")
+    for i in 1..n + 1 { out.push_str(if i == bad { "item-$i,x,$i,dear\n" } else { "item-$i,x,$i,1.5\n" }) }
+    out.to_str() ?? ""
+}
+
+test "[IO-07] a large CSV file is copied straight into the table, mapped as shown, without being staged" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ci_big", CI_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/big.csv", ci_rows(60000))?
+        let t = testkit.start(root)
+        defer t.close()
+        t.host.large_import = 100000
+        hh_open(mut t, "dbx_ci_big", "item")
+        ci_preview(mut t, "$root/big.csv")
+        assert t.shows("the file is too large to review") && t.shows("The first 8 rows") && t.shows("name=item-1") && t.shows("extra  →  (leave out)")
+        // It cannot be staged after all.
+        t.click(ci_id("direct"))
+        assert t.shows("go straight into the table")
+        t.click(ra_button("import"))
+        assert t.shows("60,000 rows imported into item") && hh_win(t).dialog is .Closed
+        assert hh_tab(t).table.staged.is_empty() && t.shows("item-1") && hh_tab(t).table.base.len() > 100
+        assert ci_one("dbx_ci_big", "select count(*) || ' ' || sum(price) || ' ' || count(born) || ' ' || max(twice) || ' ' || count(*) filter (where name = 'item-' || id) from item") == "60000 90000.0 60000 120000 60000"
+        // One statement, in the log as any other.
+        let copies: u64 = 0
+        for e in t.s.app.log { if e.sql.starts_with("copy ") {
+            copies += 1
+            assert e.sql == "copy \"public\".\"item\" (\"name\", \"id\", \"price\") from stdin" && e.rows == 60000
+        } }
+        assert copies == 1
+        dl_drop("dbx_ci_big")
+    }
+}
+
+test "[IO-07] one bad row and nothing is imported; the message names its line in the file" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ci_bad", CI_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        // Two lines more than rows before the bad one: the header, and a value of two lines.
+        std.sys.write_text("$root/typed.csv", "name,id,price\n\"two\nlines\",1,1\nb,2,2\nc,3,dear\nd,4,4\n")?
+        std.sys.write_text("$root/twice.csv", "name,id\na,1\n\nb,2\nc,1\n")?
+        std.sys.write_text("$root/check.csv", "id,price\n1,5\n2,5000\n")?
+        std.sys.write_text("$root/quote.csv", "name,id\na,1\nb,2\n\"c,3\n")?
+        std.sys.write_text("$root/late.csv", ci_rows(30000, 29990))?
+        std.sys.write_text("$root/early.csv", ci_rows(200000, 3))?
+        std.sys.write_text("$root/width.csv", "${ci_rows(20000)}one,2\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.host.large_import = 300000
+        hh_open(mut t, "dbx_ci_bad", "item")
+        for pair in [("typed.csv", "Line 5 of typed.csv, column price: invalid input syntax for type numeric: \"dear\""), ("twice.csv", "Line 5 of twice.csv: duplicate key value violates unique constraint \"item_pkey\" (Key (id)=(1) already exists.)"), ("check.csv", "Line 3 of check.csv: new row for relation \"item\" violates check constraint")] {
+            ci_preview(mut t, "$root/${pair.0}")
+            t.click(ci_id("direct"))
+            t.click(ra_button("import"))
+            assert t.shows("Nothing was imported. ${pair.1}")
+            assert ci_one("dbx_ci_bad", "select count(*) from item") == "0"
+            t.key(.Escape)
+        }
+        // What is wrong with the file itself is seen before anything is sent, or on the way.
+        ci_preview(mut t, "$root/quote.csv")
+        assert t.shows("Invalid CSV at line 4: a quote opened here is never closed")
+        t.key(.Escape)
+        for pair in [("late.csv", "Line 29991 of late.csv, column price: invalid input"), ("early.csv", "Line 4 of early.csv, column price: invalid input"), ("width.csv", "Invalid CSV at line 20002: 2 fields where 4 are expected")] {
+            ci_preview(mut t, "$root/${pair.0}")
+            t.click(ra_button("import"))
+            assert t.shows("Nothing was imported. ${pair.1}")
+            assert ci_one("dbx_ci_bad", "select count(*) from item") == "0"
+            t.key(.Escape)
+        }
+        // The file mended, the same dialog imports it.
+        ci_preview(mut t, "$root/typed.csv")
+        t.click(ci_id("direct"))
+        t.click(ra_button("import"))
+        std.sys.write_text("$root/typed.csv", "name,id,price\n\"two\nlines\",1,1\nb,2,2\nc,3,3333\nd,4,4\n")?
+        t.click(ra_button("import"))
+        // It is not the one that was previewed any more.
+            assert t.shows("changed since it was previewed")
+        std.sys.write_text("$root/typed.csv", "name,id,price\n\"two\nlines\",1,\n\\N,2,2\n")?
+        t.click(ra_button("import"))
+        assert t.shows("name=\\N")
+        t.click(ci_id("direct"))
+        t.click(ra_button("import"))
+        assert t.shows("2 rows imported") && ci_one("dbx_ci_bad", "select string_agg(name || '/' || coalesce(price::text, 'null'), ' ' order by id) from item") == "two\nlines/null \\N/2"
+        dl_drop("dbx_ci_bad")
+    }
+}
+
+test "[IO-07] inside an open transaction only the import is lost, and what succeeds waits for the commit" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ci_tx", CI_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/bad.csv", "id,price\n1,dear\n")?
+        std.sys.write_text("$root/good.csv", "id,price\n1,1\n2,2\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_ci_tx", "item")
+        r4_sql(mut t, "begin; insert into item(id) values (100)")
+        for name in ["bad", "good"] {
+            ci_preview(mut t, "$root/$name.csv")
+            t.click(ci_id("direct"))
+            t.click(ra_button("import"))
+            assert hh_win(t).tx is .InTransaction
+            if name == "bad" {
+                assert t.shows("Nothing was imported")
+                t.key(.Escape)
+            }
+        }
+        assert t.shows("2 rows imported into item. Commit to keep them") && hh_tab(t).table.base.len() == 3
+        assert ci_one("dbx_ci_tx", "select count(*) from item") == "0"
+        t.run_command("commit")
+        assert ci_one("dbx_ci_tx", "select count(*) from item") == "3"
+        dl_drop("dbx_ci_tx")
+    }
+}
+
+test "[IO-07] an import is stopped from its dialog, also while it waits for a lock, and leaves nothing" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ci_stop", "$CI_SQL; create function slow() returns trigger language plpgsql as $$$$ begin perform pg_sleep(0.01); return new; end $$$$; create trigger slow before insert on item for each row execute function slow()")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/big.csv", ci_rows(400000))?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_ci_stop", "item")
+        t.hold = true
+        for by in ["button", "escape", "key", "lock"] {
+            let other = pq.connect_blocking(testkit.conninfo("dbx_ci_stop"))
+            defer other.close()
+            ci_preview(mut t, "$root/big.csv")
+            if by == "lock" { let _ = other.run("begin; lock table item in access exclusive mode") }
+            t.click(ra_button("import"))
+            if by == "lock" {
+                r9_until(mut t, { h => testkit.query("postgres", "select 1 from pg_stat_activity where datname = 'dbx_ci_stop' and wait_event_type = 'Lock'").rows.len() == 1 })
+            } else {
+                r9_until(mut t, { h => h.s.app.windows[0].import_plan is .Some(p) && p.run is .Some(r) && r.done > 0 })
+                assert t.shows("Importing… ")
+                // Nothing can be changed under it.
+                t.click(ci_option("header"))
+                assert t.s.app.windows[0].import_plan is .Some(p) && p.header
+            }
+            if by == "escape" { t.key(.Escape) } else if by == "key" { t.cmd('.') } else { t.click(ra_button("stop")) }
+            r9_until(mut t, { h => h.shows("Stopped: nothing was imported") })
+            let _ = other.run("rollback")
+            assert ci_one("dbx_ci_stop", "select count(*) from item") == "0"
+            t.key(.Escape)
+            assert hh_win(t).dialog is .Closed && hh_win(t).conn is .Connected
+        }
+        t.hold = false
+        // The connection is as good as before.
+        r4_sql(mut t, "alter table item disable trigger slow; insert into item(id) values (7)")
+        assert ci_one("dbx_ci_stop", "select count(*) from item") == "1"
+        dl_drop("dbx_ci_stop")
+    }
+}
+
+test "[IO-07] production is asked about first and starts a transaction; read-only and staged changes refuse it" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ci_prod", CI_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,price\n1,1\n2,2\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.s.app.windows[0].form.env = "prod"
+        hh_open(mut t, "dbx_ci_prod", "item")
+        ci_preview(mut t, "$root/in.csv")
+        t.click(ci_id("direct"))
+        t.click(ra_button("import"))
+        assert t.shows("PRODUCTION database dbx_ci_prod. Press Import again") && !t.s.app.log.any({ e => e.sql.starts_with("copy") })
+        // Another setting is another question.
+        t.click(ci_option("header"))
+        assert !t.shows("Press Import again")
+        t.click(ci_option("header"))
+        t.click(ra_button("import"))
+        assert t.shows("Press Import again")
+        t.click(ra_button("import"))
+        assert t.shows("2 rows imported into item. Commit to keep them") && hh_win(t).tx is .InTransaction && ci_one("dbx_ci_prod", "select count(*) from item") == "0"
+        t.run_command("roll back")
+        assert ci_one("dbx_ci_prod", "select count(*) from item") == "0"
+        t.click(testkit.in_body("actions").child("insert"))
+        t.key(.Escape)
+        t.edit_cell(0, 0, "9")
+        ci_preview(mut t, "$root/in.csv")
+        t.click(ci_id("direct"))
+        t.click(ra_button("import"))
+        assert t.shows("Apply or discard the staged changes of the table first")
+        dl_drop("dbx_ci_prod")
+    }
+}
+
+test "[IO-07] a connection lost before all of the file was sent is said to have imported nothing" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_ci_lost", CI_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/big.csv", ci_rows(200000))?
+        let t = testkit.start(root)
+        defer t.close()
+        hh_open(mut t, "dbx_ci_lost", "item")
+        ci_preview(mut t, "$root/big.csv")
+        t.click(ci_id("direct"))
+        t.hold = true
+        t.click(ra_button("import"))
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_ci_lost'")
+        r9_until(mut t, { h => !(h.s.app.windows[0].conn is .Connected) })
+        assert t.shows("Nothing was imported. The connection was lost before all of the file was sent")
+        assert ci_one("dbx_ci_lost", "select count(*) from item") == "0"
+        t.hold = false
+        dl_drop("dbx_ci_lost")
+    }
+}

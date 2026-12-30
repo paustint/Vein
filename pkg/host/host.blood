@@ -25,6 +25,8 @@ pub struct Host {
     priv tunnels: Vec<host.Tunnel> = []
     /// Set for a run that must leave the last session as it is.
     pub keep_session: bool = false
+    /// A CSV file larger than this is not staged but copied into the table (IO-07).
+    pub large_import: u64 = 4_000_000
     /// The words that start ssh; tests put a stand-in here.
     pub ssh: Vec<str> = []
 }
@@ -124,6 +126,31 @@ priv fn read(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// Its length, and when it was last changed.
+priv fn size_of(path: str) -> (u64, i64) needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    match found { .Some(st) => if st.kind is .File { (st.len, st.modified.ns) } else { (0, 0) }, .None => (0, 0) }
+}
+
+priv const HEAD: u64 = 262144
+
+/// The first records of a file; empty when they are not text, or none ends in the part read.
+priv fn read_head(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.new()
+    let got: Option<u64> = try head_into(path, mut bytes)
+    if got is .None { return "" }
+    // The cut may go through a character: whatever follows the last line end is left out.
+    let end = bytes.len()
+    while end > 0 && bytes.view_of()[end - 1] != '\n' { end -= 1 }
+    match try std.text.from_utf8(bytes.view_of()[0..end].to_vec()) { .Ok(s) => sqltext.whole_records(s), .Err(_) => "" }
+}
+
+priv fn head_into(path: str, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_at(fd, 0, HEAD, mut into)?
+}
+
 /// A file that is there keeps its permissions; a new one gets `fresh`.
 priv fn write(path: str, text: str, fresh: u32 = 420u32) -> bool needs { std.sys.Fs } {
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
@@ -179,6 +206,19 @@ priv fn follow(path: str) -> str needs { std.sys.Fs } {
 priv fn not_a_file(path: str) -> bool needs { std.sys.Fs } {
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
     match found { .Some(st) => !(st.kind is .File), .None => false }
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    match found { .Some(st) => st.kind is .File, .None => false }
+}
+
+/// The folder a file panel starts in for `path`, or empty when it is not there.
+pub fn Host.start_folder(h: host.Host, path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "" }
+    let dir = expand(h, path)
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(dir)
+    if found is .Some(st) && st.kind is .Dir { dir } else { "" }
 }
 
 priv fn exists(path: str) -> bool needs { std.sys.Fs } {
@@ -495,8 +535,8 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
         }
         .DeleteScratch { win, file, stamp } => delete_scratch(h, win, file, stamp, mut out)
         .ListScratch => list_scratch(h, mut out)
-        .OpenTunnel { win, tunnel, ssh, host: target, port } => {
-            let problem = open_tunnel(mut h, win, tunnel, ssh, target, port)
+        .OpenTunnel { win, tunnel, ssh, ssh_port, key, host: target, port } => {
+            let problem = open_tunnel(mut h, win, tunnel, ssh, ssh_port, expand(h, key), target, port)
             if !problem.is_empty() { out.push(app.Msg { win, act: .TunnelFailed { tunnel, message: move problem } }) }
         }
         .CloseTunnel { tunnel } => close_tunnel(mut h, tunnel)
@@ -557,8 +597,16 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
             for j in h.jobs { if j.run == run { let _ = write("${j.prefix}.stop", "") } }
         }
         .ReadImport { win, tab, path, run } => {
-            match read(expand(h, path)) {
-                .Some(text) => out.push(app.Msg { win, act: .ImportLoaded { tab, run, text: text.clone() } })
+            let at = expand(h, path)
+            let (size, modified) = size_of(at)
+            // JSON has no beginning that could be read by itself.
+            if size > h.large_import && !std.text.ascii_lower_str(path.clone()).ends_with(".json") {
+                let head = read_head(at)
+                out.push(app.Msg { win, act: if head.is_empty() { .ImportFailed { run, reason: "Could not read the start of $path as lines of UTF-8 text" } } else { .ImportLoaded { tab, run, text: move head, size, modified, partial: true } } })
+                return
+            }
+            match read(at) {
+                .Some(text) => out.push(app.Msg { win, act: .ImportLoaded { tab, run, text: text.clone(), size, modified } })
                 .None => out.push(app.Msg { win, act: .ImportFailed { run, reason: "Could not read $path as UTF-8 text" } })
             }
         }
@@ -584,7 +632,7 @@ priv fn deliver(move events: Vec<dbcore.Event>, mut out: Vec<app.Msg>) {
     for e in move events {
         // To the window that asked, whose keyboard focus may follow; a log line to any.
         let win = match e {
-            .Connected { key, .. } | .ConnectFailed { key, .. } | .Lost { key, .. } | .Unstopped { key, .. } | .Finished { key, .. } => app.key_window(key)
+            .Connected { key, .. } | .ConnectFailed { key, .. } | .Lost { key, .. } | .Unstopped { key, .. } | .Progress { key, .. } | .Finished { key, .. } => app.key_window(key)
             .Logged { .. } => 0
         }
         out.push(app.Msg { win, act: .Db { event: move e } })
@@ -630,6 +678,10 @@ priv fn expand_export(h: host.Host, move command: dbcore.Command) -> dbcore.Comm
             if s.export is .Some(to) {
                 let next = dbcore.ExportTo { path: follow(expand(h, to.path)), format: to.format, replace: to.replace, schema: to.schema.clone(), table: to.table.clone(), skip: [c.clone() for c in to.skip], always: [c.clone() for c in to.always] }
                 s.export = .Some(move next)
+            }
+            if s.import is .Some(from) {
+                let next = dbcore.ImportFrom { path: follow(expand(h, from.path)), name: from.name.clone(), size: from.size, modified: from.modified, delimiter: from.delimiter, header: from.header, null_text: from.null_text.clone(), quoted_null: from.quoted_null, width: from.width, picks: from.picks.clone() }
+                s.import = .Some(move next)
             }
             .Run { key, job, origin, statement: move s }
         }
@@ -840,13 +892,15 @@ pub fn Host.busy(h: host.Host) -> bool {
 /// True while a tunnel is up: it can end at any time, which only `tick` finds out.
 pub fn Host.tunnelled(h: host.Host) -> bool { !h.tunnels.is_empty() }
 
-priv fn open_tunnel(mut h: host.Host, win: u64, id: u64, dest: str, target: str, port: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
-    let refusal = host.tunnel_refusal(dest, target)
+priv fn open_tunnel(mut h: host.Host, win: u64, id: u64, dest: str, ssh_port: u64, key: str, target: str, port: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let refusal = host.tunnel_refusal(dest, target, key)
     if !refusal.is_empty() { return move refusal }
+    // ssh only warns of this, and goes on to fail for want of a key.
+    if !key.is_empty() && !is_file(key) { return "The SSH key file $key does not exist" }
     let prefix = "${h.config_dir}/ssh-$id-${std.sys.Process.pid()}-${std.perf.now_ns()}"
     let local = pick_port(0)
-    if !spawn_tunnel(h, prefix, dest, target, port, local) { return "Could not start ssh" }
-    h.tunnels.push(host.Tunnel { id, win, prefix: move prefix, port: local, since_ns: std.perf.now_ns(), dest: dest.clone(), target: target.clone(), remote: port })
+    if !spawn_tunnel(h, prefix, host.tunnel_args(dest, local, target, port, ssh_port, key)) { return "Could not start ssh" }
+    h.tunnels.push(host.Tunnel { id, win, prefix: move prefix, port: local, since_ns: std.perf.now_ns(), dest: dest.clone(), ssh_port, key: key.clone(), target: target.clone(), remote: port })
     ""
 }
 
@@ -857,13 +911,13 @@ pub fn pick_port(tries: u64) -> u64 needs { std.sys.Clock } {
     20000 + (std.perf.now_ns() / 1000 + tries * 7919) % 12000
 }
 
-priv fn spawn_tunnel(h: host.Host, prefix: str, dest: str, target: str, port: u64, local: u64) -> bool needs { std.sys.Env, std.sys.Process } {
+priv fn spawn_tunnel(h: host.Host, prefix: str, args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } {
     let cmd = std.sys.command("/bin/sh")
     let wrapped = "(umask 077; ${host.TUNNEL_SCRIPT}) </dev/null >/dev/null 2>&1 &"
     let words: Vec<str> = ["-c", move wrapped, prefix.clone(), "${std.sys.Process.pid()}"]
     if h.ssh.is_empty() { words.push("ssh") }
     for w in h.ssh { words.push(w.clone()) }
-    for a in host.tunnel_args(dest, local, target, port) { words.push(a.clone()) }
+    for a in args { words.push(a.clone()) }
     cmd.args = move words
     let env = base_env()
     if std.sys.Env.var_non_empty("SSH_AUTH_SOCK") is .Some(sock) { env.push("SSH_AUTH_SOCK=$sock") }
@@ -916,7 +970,8 @@ priv fn watch_tunnels(mut h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.F
             let _ = try std.sys.Fs.remove("$prefix.out")
             let dest = h.tunnels[i].dest.clone()
             let target = h.tunnels[i].target.clone()
-            let started = spawn_tunnel(h, prefix, dest, target, h.tunnels[i].remote, local)
+            let key = h.tunnels[i].key.clone()
+            let started = spawn_tunnel(h, prefix, host.tunnel_args(dest, local, target, h.tunnels[i].remote, h.tunnels[i].ssh_port, key))
             h.tunnels[i].tries = if started { tries } else { host.TUNNEL_TRIES }
             h.tunnels[i].port = local
             h.tunnels[i].since_ns = std.perf.now_ns()

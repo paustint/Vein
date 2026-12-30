@@ -44,6 +44,7 @@ pub fn set_filter(mut w: app.Win, text: str) {
     w.sidebar.revealed = ""
     w.sidebar.filter = text.clone()
     w.sidebar.offset = 0.0
+    w.sidebar.cursor_rel = ""
     w.sidebar.cursor = if text.trim().is_empty() { .None } else { .Some(0) }
 }
 
@@ -54,14 +55,47 @@ priv fn cursor_schema(s: app.App, i: u64) -> Option<str> {
     .Some(s.windows[i].sidebar.schemas[rows[c].at].name.clone())
 }
 
-pub fn move_cursor(mut s: app.App, i: u64, delta: i64) {
-    let n = app.listed_schemas(s, i).len()
-    if n == 0 { return }
-    let next: u64 = match s.windows[i].sidebar.cursor {
-        .None => 0
-        .Some(c) => if delta < 0 { c - std.num.min(c, (0 - delta).to_u64()) } else { std.num.min(c + delta.to_u64(), n - 1) }
+/// The tables listed under a schema: none while it is closed.
+priv fn tables_under(s: app.App, i: u64, r: app.SchemaRow) -> Vec<str> {
+    let side = s.windows[i].sidebar
+    for n in side.open { if n.oid == side.schemas[r.at].oid { return [t.oid.clone() for t in n.relations] } }
+    []
+}
+
+/// The table the keyboard cursor is on, or none when it is on a schema.
+pub fn cursor_relation(s: app.App, i: u64) -> Option<model.Relation> {
+    let side = s.windows[i].sidebar
+    let rows = app.listed_schemas(s, i)
+    let .Some(c) = side.cursor else { return .None }
+    if c >= rows.len() || side.cursor_rel.is_empty() { return .None }
+    for n in side.open {
+        if n.oid != side.schemas[rows[c].at].oid { continue }
+        for r in n.relations { if r.oid == side.cursor_rel { return .Some(app.copy_relation(r)) } }
     }
-    s.windows[i].sidebar.cursor = .Some(next)
+    .None
+}
+
+/// One row up or down: a schema, or a table of one that is open.
+pub fn move_cursor(mut s: app.App, i: u64, delta: i64) {
+    let rows = app.listed_schemas(s, i)
+    if rows.is_empty() { return }
+    let stops: Vec<(u64, str)> = []
+    let at: Option<u64> = .None
+    let on = match app.cursor_relation(s, i) { .Some(r) => r.oid.clone(), .None => "" }
+    for k in 0..rows.len() {
+        if s.windows[i].sidebar.cursor == .Some(k) && on.is_empty() { at = .Some(stops.len()) }
+        stops.push((k, ""))
+        for oid in tables_under(s, i, rows[k]) {
+            if s.windows[i].sidebar.cursor == .Some(k) && oid == on { at = .Some(stops.len()) }
+            stops.push((k, oid.clone()))
+        }
+    }
+    let next: u64 = match at {
+        .None => 0
+        .Some(c) => if delta < 0 { c - std.num.min(c, (0 - delta).to_u64()) } else { std.num.min(c + delta.to_u64(), stops.len() - 1) }
+    }
+    s.windows[i].sidebar.cursor = .Some(stops[next].0)
+    s.windows[i].sidebar.cursor_rel = stops[next].1.clone()
     s.windows[i].sidebar.match_at = .None
 }
 
@@ -136,6 +170,7 @@ pub fn reveal(mut s: app.App, i: u64, name: str) {
     for n in 0..rows.len() {
         if s.windows[i].sidebar.schemas[rows[n].at].name == name {
             s.windows[i].sidebar.cursor = .Some(n)
+            s.windows[i].sidebar.cursor_rel = ""
         }
     }
     for schema in s.windows[i].sidebar.schemas {

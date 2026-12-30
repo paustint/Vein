@@ -1,0 +1,155 @@
+/// A table that somebody else holds (DATA-17).
+namespace testkit
+
+priv const LK_SQL: str = "create table item(id int primary key, name text default 'x'); insert into item select g, 'item-' || g from generate_series(1, 3) g; create table plain(id int primary key, name text); insert into plain values (1, 'plain-1'); create table free(id serial primary key, name text); insert into free(name) values ('free-1')"
+
+priv fn lk_tab(t: testkit.Harness, name: str) -> u64 {
+    let w = t.s.app.windows[0]
+    for n in 0..w.tabs.len() { if w.tabs[n].table.rel.name == name { return n } }
+    999
+}
+
+priv fn lk_banner() -> ui.Id { ui.key("win").child("all").child("page").child("banner") }
+
+test "[DATA-17] opening a locked table says who holds it, keeps the other tabs usable, and goes on once it is free" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_lk_open", LK_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_lk_open")
+        t.click_schema("public")
+        let other = pq.connect_blocking("${testkit.conninfo("dbx_lk_open")} application_name=migration")
+        defer other.close()
+        let _ = other.run("begin; lock table item, plain in access exclusive mode; alter table item add column extra int default 7")
+        // With a default to be written out, and without: neither hangs.
+        for name in ["item", "plain"] {
+            t.click_table(name)
+            assert t.shows("Waiting for a lock on $name held by postgres in migration (pid ") && t.shows("doing nothing in an open transaction")
+            assert t.shows("Waiting…") && !t.s.app.ctx.session_busy(1)
+        }
+        // Everything else works meanwhile, at once.
+        t.click_table("free")
+        assert t.shows("free-1") && !t.shows("Waiting for a lock")
+        r4_sql(mut t, "select 'still ' || 'here'")
+        assert t.s.app.windows[0].tabs.any({ q => q.kind is .Query && q.query.data.value(0, 0) == .Some("still here") })
+        // Looked at again now and then, it is still held.
+        t.wait(1000)
+        t.wait(2000)
+        t.wait(4000)
+        assert t.s.app.windows[0].tabs[lk_tab(t, "item")].table.lock_wait is .Some(_)
+        let _ = other.run("commit")
+        t.wait(10000)
+        // Its columns are read after that, not before.
+        t.click_table("item")
+        assert t.shows("item-1") && t.shows("extra") && !t.shows("Waiting") && t.s.app.windows[0].tabs[lk_tab(t, "plain")].table.base.len() == 1
+        dl_drop("dbx_lk_open")
+    }
+}
+
+test "[DATA-17] waiting for a table is stopped by its button and by Cmd-., and tried again" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_lk_stop", LK_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_lk_stop")
+        t.click_schema("public")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_lk_stop"))
+        defer other.close()
+        let _ = other.run("begin; lock table item in access exclusive mode")
+        t.click_table("item")
+        let note = app.body_id().child("note")
+        t.click(note.child("stop"))
+        assert t.shows("Stopped waiting for the lock on item") && !t.shows("Waiting")
+        let asked = t.s.app.log.len()
+        t.wait(20000)
+        assert t.s.app.log.len() == asked
+        t.click(note.child("retry"))
+        assert t.shows("Waiting for a lock on item")
+        t.cmd('.')
+        assert t.shows("Stopped waiting for the lock on item")
+        let _ = other.run("rollback")
+        t.click(note.child("retry"))
+        assert t.shows("item-1") && !t.shows("Stopped")
+        // A refresh of rows that are here keeps them while it waits.
+        let _ = other.run("begin; lock table item in access exclusive mode")
+        t.cmd('r')
+        assert t.shows("Waiting for a lock on item") && t.shows("item-1")
+        t.cmd('.')
+        assert t.shows("Stopped waiting") && t.shows("item-1")
+        let _ = other.run("rollback")
+        t.cmd('r')
+        assert t.shows("item-1") && !t.shows("Stopped")
+        dl_drop("dbx_lk_stop")
+    }
+}
+
+test "[DATA-17] a table held by the window's own transaction is opened, or says that it is the one to end" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_lk_own", LK_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_lk_own")
+        t.click_schema("public")
+        r4_sql(mut t, "begin; lock table item, plain in access exclusive mode")
+        t.click_table("plain")
+        assert t.shows("plain-1")
+        t.click_table("item")
+        assert t.shows("held by this window's own open transaction: commit it or roll it back")
+        t.run_command("roll back")
+        t.wait(1000)
+        t.wait(10000)
+        assert t.shows("item-1") && !t.shows("Waiting")
+        dl_drop("dbx_lk_own")
+    }
+}
+
+test "[DATA-17] a statement of the session that waits for a lock says for whom, on every tab, and can be stopped from there" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_lk_run", LK_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_lk_run", "free")
+        let other = pq.connect_blocking("${testkit.conninfo("dbx_lk_run")} application_name=migration")
+        defer other.close()
+        let _ = other.run("begin; lock table item in access exclusive mode")
+        t.cmd('t')
+        t.type_text("select count(*) from item")
+        t.hold = true
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.w.rect_of(lk_banner()).is_none()
+        for _ in 0..200 {
+            if t.s.app.windows[0].blocked.is_some() { break }
+            std.time.sleep(std.time.millis(10))
+            t.wait(1000)
+        }
+        assert t.shows("Waiting for a lock held by postgres in migration (pid ")
+        // From another tab, whose own statements are behind it.
+        t.run_command("previous tab")
+        assert t.shows("free-1") && t.shows("Waiting for a lock held by")
+        t.click(lk_banner().child("stop"))
+        r9_until(mut t, { h => !h.s.app.ctx.session_busy(1) })
+        assert t.w.rect_of(lk_banner()).is_none()
+        // One that only takes long is not said to wait.
+        t.run_command("next tab")
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("select pg_sleep(1.5)")
+        t.key(.Enter, ui.Mods { cmd: true })
+        for _ in 0..20 {
+            std.time.sleep(std.time.millis(10))
+            t.wait(1000)
+        }
+        assert t.s.app.log.any({ e => e.sql.contains("pg_blocking_pids") }) && t.w.rect_of(lk_banner()).is_none()
+        t.hold = false
+        t.pump()
+        let _ = other.run("rollback")
+        dl_drop("dbx_lk_run")
+    }
+}

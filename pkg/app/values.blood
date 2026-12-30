@@ -1,0 +1,202 @@
+/// Values that are picked rather than typed (EDIT-13): true and false, the labels of an
+/// enum, and the server's own idea of now.
+namespace app
+
+/// What a column can be helped with.
+@derive(Copy, Eq)
+pub enum ValueKind { Plain, Bool, Enum, Day, Moment, Hour }
+
+/// The labels of one enum type, in its own order, or why they were not read.
+pub struct EnumLabels {
+    pub type_oid: u32
+    pub labels: Vec<str> = []
+    pub error: str = ""
+}
+
+/// Labels a list shows before it is split into parts, which a menu needs to stay on the screen.
+priv const LISTED: u64 = 24
+
+/// The column's kind. A domain counts as what it is made of, as the server says with the rows.
+pub fn TableTab.value_kind(t: app.TableTab, col: u64) -> app.ValueKind {
+    let .Some(r) = t.columns_result else { return .Plain }
+    if col >= r.columns.len() || col >= t.data.columns.len() { return .Plain }
+    let oid = r.columns[col].type_oid
+    if oid == 16 { return .Bool }
+    if oid == 1082 { return .Day }
+    if oid == 1114 || oid == 1184 { return .Moment }
+    if oid == 1083 || oid == 1266 { return .Hour }
+    if t.meta is .Some(m) { for c in m.columns { if c.labelled && c.name == t.data.columns[col] { return .Enum } } }
+    .Plain
+}
+
+/// What can be picked, as shown and as stored; nothing yet for an enum still being read.
+/// `now` and `today` are words the server knows: its clock and time zone count, not this one's.
+pub fn TableTab.choices(t: app.TableTab, col: u64) -> Vec<(str, str)> {
+    match t.value_kind(col) {
+        // As the server writes them, so that picking what is there is no change.
+        .Bool => [("true", "t"), ("false", "f")]
+        .Enum => [(name.clone(), name.clone()) for name in t.labels_of(col).labels]
+        .Day => [("today", "today")]
+        .Moment => [("now", "now"), ("today, 00:00", "today")]
+        .Hour => [("now", "now")]
+        .Plain => []
+    }
+}
+
+/// Empty until the server has answered.
+pub fn TableTab.labels_of(t: app.TableTab, col: u64) -> app.EnumLabels {
+    if t.columns_result is .Some(r) && col < r.columns.len() && t.labels is .Some(known) && known.type_oid == r.columns[col].type_oid {
+        return app.EnumLabels { type_oid: known.type_oid, labels: known.labels.clone(), error: known.error.clone() }
+    }
+    app.EnumLabels { type_oid: 0 }
+}
+
+/// The column whose labels something on screen is about to list.
+priv fn labels_wanted(w: app.Win, i: u64) -> Option<u64> {
+    let t = w.tabs[i]
+    if !(t.kind is .Table) { return .None }
+    if w.context is .Some(c) {
+        match c.target {
+            .Values { tab, col, .. } => if tab == t.id { return .Some(col) }
+            .Row { tab, col, .. } => if tab == t.id && c.sub == .Some("set") { return col }
+            _ => {}
+        }
+    }
+    if i == w.active && w.show_record && !t.table.picking.is_empty() { return column_index(t.table.data.columns, t.table.picking) }
+    .None
+}
+
+/// Reads the labels that are about to be listed, and forgets them once they are not: an enum
+/// may get another one at any time, and asking again costs one small question.
+pub fn settle_labels(mut s: app.App) {
+    for i in 0..s.windows.len() {
+        for n in 0..s.windows[i].tabs.len() {
+            let wanted = labels_wanted(s.windows[i], n)
+            if wanted is .None {
+                if s.windows[i].tabs[n].table.labels is .Some(_) { s.windows[i].tabs[n].table.labels = .None }
+                s.windows[i].tabs[n].table.labels_job = 0
+                continue
+            }
+            let .Some(col) = wanted else { continue }
+            let t = s.windows[i].tabs[n].table
+            if t.value_kind(col) != .Enum || !(s.windows[i].conn is .Connected) || s.windows[i].meta_down { continue }
+            let .Some(r) = t.columns_result else { continue }
+            let oid = r.columns[col].type_oid
+            if t.labels_of(col).type_oid == oid || (t.labels_job != 0 && t.labels_for == oid) { continue }
+            let tab = s.windows[i].tabs[n].id
+            let job = app.catalog(mut s.ctx, s.windows[i], model.ENUM_LABELS_SQL, [.Some("$oid")], .Labels { tab, type_oid: oid })
+            s.windows[i].tabs[n].table.labels_job = job
+            s.windows[i].tabs[n].table.labels_for = oid
+        }
+    }
+}
+
+/// The labels came, or why they did not.
+pub fn labels_read(mut w: app.Win, tab: u64, job: u64, type_oid: u32, results: Vec<dbcore.ResultSet>, message: str) {
+    let .Some(i) = w.find_tab(tab) else { return }
+    if w.tabs[i].table.labels_job != job { return }
+    w.tabs[i].table.labels_job = 0
+    let labels: Vec<str> = if results.is_empty() { [] } else { [model.cell(row, 0) for row in results[0].rows] }
+    let error = if message.is_empty() && labels.is_empty() { "the type has no labels" } else { message.clone() }
+    w.tabs[i].table.labels = .Some(app.EnumLabels { type_oid, labels: move labels, error: move error })
+    app.light_value(mut w)
+}
+
+/// Whether the cell can be given a value now.
+priv fn may_set(w: app.Win, i: u64, row: u64, col: u64) -> bool {
+    w.tabs[i].kind is .Table && w.apply.is_none() && w.tabs[i].table.editable() && row < w.tabs[i].table.data.rows.len() && cell_refusal(w.tabs[i].table, row, col).is_none()
+}
+
+/// The entries that set a cell. `one` is for that cell alone, else for the cells of its
+/// column that are selected.
+pub fn value_entries(t: app.TableTab, tab: u64, row: u64, col: u64, page: u64, one: bool) -> Vec<app.Entry> {
+    let known = t.labels_of(col)
+    if t.value_kind(col) is .Enum && known.labels.is_empty() {
+        let why = if known.error.is_empty() { "Reading…" } else { "Not read: ${known.error}" }
+        return [app.Entry { key: "wait", label: move why, icon: if known.error.is_empty() { .RefreshCw } else { .CircleAlert }, off: true }]
+    }
+    let now = t.data.value(row, col)
+    let flat: Vec<app.Entry> = []
+    let all = t.choices(col)
+    for n in 0..all.len() {
+        let on = now == .Some(all[n].1.clone())
+        flat.push(app.Entry { key: "v$n", label: grid.display_text(all[n].0, 60), icon: if on { .Check } else { .Minus }, act: .CellSet { tab, row, col, page, value: all[n].1.clone(), one } })
+    }
+    if flat.len() <= LISTED { return flat }
+    let parts: Vec<app.Entry> = []
+    let total = flat.len()
+    let kids: Vec<app.Entry> = []
+    for e in move flat {
+        kids.push(move e)
+        let full = kids.len() == LISTED
+        let last = parts.len() * LISTED + kids.len() == total
+        if full || last {
+            let label = "${kids[0].label} … ${kids[kids.len() - 1].label}"
+            let on = kids.any({ k => k.icon is .Check })
+            parts.push(app.Entry { key: "part${parts.len()}", label: move label, icon: if on { .Check } else { .Minus }, kids: std.mem.replace(mut kids, []) })
+        }
+    }
+    parts
+}
+
+/// The menu that Return opens on a cell whose values are picked.
+pub fn values_menu(w: app.Win, i: u64, row: u64, col: u64, page: u64) -> Vec<app.Entry> {
+    let t = w.tabs[i].table
+    if !may_set(w, i, row, col) || page != t.loaded { return [] }
+    let tab = w.tabs[i].id
+    let out = app.value_entries(t, tab, row, col, page, true)
+    out.push(app.Entry { key: "line", line: true })
+    if !t.data.is_required(col) {
+        let on = t.data.value(row, col) is .None && !t.data.by_default(row, col)
+        out.push(app.Entry { key: "null", label: "NULL", icon: if on { .Check } else { .Ban }, act: .RowDo { tab, row, col: .Some(col), page, what: .Null } })
+    }
+    out.push(app.Entry { key: "type", label: "Type a value", icon: .Pencil, act: .CellType { tab, row, col, page } })
+    out
+}
+
+/// Lights what the cell holds now, in a menu of values that has just got them.
+pub fn light_value(mut w: app.Win) {
+    let at: Option<(str, Option<str>)> = .None
+    if w.context is .Some(c) && c.target is .Values { tab, row, col, page } && w.find_tab(tab) is .Some(i) {
+        for e in app.values_menu(w, i, row, col, page) {
+            if !(e.icon is .Check) { continue }
+            let inner: Option<str> = .None
+            for k in e.kids { if k.icon is .Check { inner = .Some(k.key.clone()) } }
+            at = .Some((e.key.clone(), move inner))
+        }
+    }
+    let .Some(found) = move at else { return }
+    if std.mem.replace(mut w.context, .None) is .Some(c) {
+        let m = move c
+        m.at = .Some(found.0.clone())
+        m.sub = if found.1.is_some() { .Some(found.0.clone()) } else { .None }
+        m.sub_at = found.1.clone()
+        w.context = .Some(move m)
+    }
+}
+
+/// Stages a picked value.
+pub fn set_cell(mut w: app.Win, tab: u64, row: u64, col: u64, page: u64, value: str, one: bool) {
+    let .Some(i) = w.find_tab(tab) else { return }
+    if page != w.tabs[i].table.loaded || !may_set(w, i, row, col) { return }
+    let rows: Vec<u64> = [row]
+    // Whole rows are selected to be copied or deleted, not to have one of their columns set.
+    if !one && app.context_selection(w.tabs[i], false) is .Some(sel) && !sel.whole_rows { rows = sel.rows() }
+    app.stage_values(mut w.tabs[i].table, rows, [col], value)
+}
+
+/// The labels under a field of the record sidebar, each a press away.
+pub fn record_choices(t: app.TableTab, row: u64, id: str, col: u64, l: app.Look, mut v: ui.View<app.Act>) {
+    let known = t.labels_of(col)
+    v.col("choices$col", ui.Box { h: .Hug, gap: 1.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+        if known.labels.is_empty() {
+            app.text_line(mut v, "wait", if known.error.is_empty() { "Reading…" } else { "Not read: ${known.error}" }, if known.error.is_empty() { l.note } else { l.caution })
+            return
+        }
+        let now = t.data.value(row, col)
+        for n in 0..known.labels.len() {
+            let on = now == .Some(known.labels[n].clone())
+            app.list_row(mut v, "opt$n", if on { .Check } else { .Minus }, known.labels[n], "", on, l, .RecordSet { row, id: id.clone(), col, page: t.loaded, text: known.labels[n].clone() })
+        }
+    }
+}

@@ -1,0 +1,201 @@
+/// Values picked rather than typed (EDIT-13).
+namespace testkit
+
+priv const VL_SQL: str = "create type mood as enum ('sad', 'so so', 'happy'); create domain temper as mood; create type many as enum (); create table item(id int primary key, ok boolean, must boolean not null default true, feel mood, own temper, at timestamptz, day date, hour time, note text, lots many); insert into item(id, ok, feel) select g, g % 2 = 0, 'sad' from generate_series(1, 4) g; do $$$$ begin for n in 1..60 loop execute format('alter type many add value %L', 'v' || n); end loop; end $$$$"
+
+priv fn vl_value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "NULL" }
+}
+
+priv fn vl_table(t: testkit.Harness) -> view app.TableTab from t {
+    let w = t.s.app.windows[0]
+    w.tabs[w.active].table
+}
+
+/// Return on a cell.
+priv fn vl_enter(mut t: testkit.Harness, row: u64, col: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(row, col)
+    // Elsewhere first: a second press at one place is a double click, which opens it too.
+    t.click_at(x, y + 27.0)
+    t.click_at(x, y)
+    t.key(.Enter)
+}
+
+priv fn vl_asked(t: testkit.Harness) -> u64 {
+    let n: u64 = 0
+    for e in t.s.app.log { if e.sql.contains("pg_enum") { n += 1 } }
+    n
+}
+
+priv fn vl_record(name: str) -> ui.Id { ui.key("win").child("all").child("page").child("cols").child("record").child("fields").child(name) }
+
+test "[EDIT-13] Return on a boolean or an enum offers its values, NULL and typing; the labels are read only then" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_vl_grid", VL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_vl_grid", "item")
+        assert vl_asked(t) == 0
+        // What the cell holds is lit: true is picked over false with one key.
+        vl_enter(mut t, 0, 1)
+        assert t.s.app.windows[0].context is .Some(c) && c.at == .Some("v1")
+        // The menu stands under its cell.
+        let (x, y) = t.cell(0, 1)
+        let menu = t.w.rect_of(app.context_id())
+        assert menu is .Some(r) && r.y > y && r.y < y + 30.0 && r.x < x
+        t.key(.Up)
+        t.key(.Enter)
+        assert vl_table(t).data.value(0, 1) == .Some("t") && vl_table(t).staged.count() == 1
+        // Picking what the server has is no change.
+        vl_enter(mut t, 0, 1)
+        t.click(testkit.context("v1"))
+        assert vl_table(t).staged.is_empty() && vl_asked(t) == 0
+        // A NOT NULL column is offered no NULL.
+        vl_enter(mut t, 0, 2)
+        assert t.w.rect_of(testkit.context("v0")).is_some() && t.w.rect_of(testkit.context("null")).is_none()
+        t.key(.Escape)
+        // An enum in its own order, a domain over it too.
+        vl_enter(mut t, 1, 3)
+        assert vl_asked(t) == 1 && t.shows("so so") && t.s.app.windows[0].context is .Some(c) && c.at == .Some("v0")
+        t.key(.Down)
+        t.key(.Enter)
+        assert vl_table(t).data.value(1, 3) == .Some("so so")
+        vl_enter(mut t, 1, 4)
+        t.click(testkit.context("v2"))
+        assert vl_table(t).data.value(1, 4) == .Some("happy")
+        // A label added meanwhile is there the next time.
+        testkit.exec("dbx_vl_grid", "alter type mood add value 'elated'")
+        vl_enter(mut t, 2, 3)
+        t.click(testkit.context("v3"))
+        assert vl_table(t).data.value(2, 3) == .Some("elated")
+        vl_enter(mut t, 3, 3)
+        t.click(testkit.context("null"))
+        assert vl_table(t).data.value(3, 3) is .None && vl_table(t).staged.count() == 3
+        // And a value can still be typed.
+        vl_enter(mut t, 3, 1)
+        t.click(testkit.context("type"))
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("no")
+        t.key(.Enter)
+        assert vl_table(t).data.value(3, 1) == .Some("no")
+        r4_apply(mut t)
+        assert vl_value("dbx_vl_grid", "select string_agg(concat_ws(':', id, ok, feel, own), ' ' order by id) from item") == "1:f:sad 2:t:so so:happy 3:f:elated 4:f"
+        dl_drop("dbx_vl_grid")
+    }
+}
+
+test "[EDIT-13] a long enum is split into parts, and one that cannot be read says so" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_vl_long", VL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_vl_long", "item")
+        t.run_command("focus results grid")
+        t.s.app.windows[0].tabs[0].grid.cursor = grid.CellRef { row: 0, col: 9 }
+        t.run_command("set cell to: true")
+        assert t.shows("v1 … v24") && t.shows("v49 … v60")
+        t.key(.Down)
+        t.key(.Down)
+        t.key(.Up)
+        t.key(.Up)
+        t.key(.Up)
+        t.key(.Escape)
+        t.run_command("set cell to: true")
+        t.click(testkit.context("part2"))
+        t.click(testkit.submenu("v59"))
+        assert vl_table(t).data.value(0, 9) == .Some("v60")
+        testkit.exec("dbx_vl_long", "alter table item drop column lots; drop type many")
+        t.run_command("set cell to: true")
+        assert t.shows("Not read: the type has no labels") && t.w.rect_of(testkit.context("type")).is_some()
+        dl_drop("dbx_vl_long")
+    }
+}
+
+test "[EDIT-13] now and today are the server's own, from the row menu and for all selected cells" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        dl_seed("dbx_vl_now", VL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_vl_now", "item")
+        // A date is still typed on Return.
+        vl_enter(mut t, 0, 5)
+        assert t.s.app.windows[0].tabs[0].grid.editing.is_some() && t.s.app.windows[0].context.is_none()
+        t.key(.Escape)
+        t.key(.Down, ui.Mods { shift: true })
+        let (x, y) = t.cell(1, 5)
+        t.press_with(x, y, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("set"))
+        t.click(testkit.submenu("v0"))
+        assert vl_table(t).data.value(0, 5) == .Some("now") && vl_table(t).data.value(1, 5) == .Some("now") && vl_table(t).staged.count() == 2
+        let (dx, dy) = t.cell(0, 6)
+        t.press_with(dx, dy, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("set"))
+        t.click(testkit.submenu("v0"))
+        let (hx, hy) = t.cell(0, 7)
+        t.press_with(hx, hy, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("set"))
+        t.click(testkit.submenu("v0"))
+        // Text has nothing to pick from.
+        let (nx, ny) = t.cell(0, 8)
+        t.press_with(nx, ny, testkit.RIGHT_BUTTON)
+        assert t.w.rect_of(testkit.context("set")).is_none()
+        t.key(.Escape)
+        r4_apply(mut t)
+        assert vl_table(t).staged.is_empty()
+        assert vl_value("dbx_vl_now", "select count(*) filter (where now() - at < interval '1 minute') || ' ' || count(*) filter (where day = current_date) || ' ' || count(hour) from item") == "2 1 1"
+        // An enum's labels are asked for by the submenu, not by the menu.
+        let (ex, ey) = t.cell(0, 3)
+        t.press_with(ex, ey, testkit.RIGHT_BUTTON)
+        assert vl_asked(t) == 0
+        t.click(testkit.context("set"))
+        assert vl_asked(t) == 1
+        t.click(testkit.submenu("v2"))
+        assert vl_table(t).data.value(0, 3) == .Some("happy")
+        dl_drop("dbx_vl_now")
+    }
+}
+
+test "[EDIT-13] the record sidebar sets booleans and times with one press, and lists an enum's labels" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_vl_side", VL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_vl_side", "item")
+        t.run_command("record sidebar")
+        let (x, y) = t.cell(1, 0)
+        t.click_at(x, y)
+        t.click(vl_record("n1").child("set1"))
+        assert vl_table(t).data.value(1, 1) == .Some("f")
+        t.click(vl_record("n1").child("set0"))
+        assert vl_table(t).staged.is_empty() && vl_asked(t) == 0
+        t.click(vl_record("n3").child("pick"))
+        assert vl_asked(t) == 1
+        t.click(vl_record("choices3").child("opt2"))
+        // Picked, the list goes.
+        assert vl_table(t).data.value(1, 3) == .Some("happy") && t.w.rect_of(vl_record("choices3")).is_none()
+        t.click(vl_record("n5").child("set0"))
+        t.click(vl_record("n6").child("set0"))
+        assert vl_table(t).data.value(1, 5) == .Some("now") && vl_table(t).data.value(1, 6) == .Some("today")
+        r4_apply(mut t)
+        assert vl_value("dbx_vl_side", "select feel::text || ' ' || (now() - at < interval '1 minute') || ' ' || (day = current_date) from item where id = 2") == "happy true true"
+        // On a read-only connection there is nothing to press.
+        t.s.app.windows[0].tabs[0].table.locked = true
+        t.s.app.windows[0].tabs[0].table.refresh()
+        t.paint()
+        assert t.w.rect_of(vl_record("n1").child("set1")).is_none() && t.w.rect_of(vl_record("n3").child("pick")).is_none()
+        vl_enter(mut t, 0, 1)
+        assert t.s.app.windows[0].context.is_none()
+        dl_drop("dbx_vl_side")
+    }
+}

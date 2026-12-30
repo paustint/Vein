@@ -28,6 +28,8 @@ pub struct ColumnInfo {
     pub identity: bool = false
     /// GENERATED ALWAYS: takes a value only with OVERRIDING SYSTEM VALUE.
     pub always: bool = false
+    /// Its type is an enum, or a domain over one.
+    pub labelled: bool = false
 }
 
 pub struct TableColumns {
@@ -57,7 +59,32 @@ pub const SEARCH_MAX: u64 = 100
 
 pub const SEARCH_SQL: str = "select c.oid::text, n.nspname, c.relname, c.relkind::text from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r','p','v','m','f') and not c.relispartition and c.relname ilike $1 and n.nspname ilike $2 and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_(toast|temp)' order by pg_catalog.length(c.relname::text), c.relname, n.nspname limit 100"
 
-pub const COLUMNS_SQL: str = "select a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef or a.attidentity <> '', a.attgenerated <> '', a.attnum::text, pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity::text from pg_catalog.pg_attribute a left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped order by a.attnum"
+pub const COLUMNS_SQL: str = "select a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef or a.attidentity <> '', a.attgenerated <> '', a.attnum::text, pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, t.typtype = 'e' or (t.typtype = 'd' and exists (select 1 from pg_catalog.pg_type b where b.oid = t.typbasetype and b.typtype = 'e')) from pg_catalog.pg_attribute a join pg_catalog.pg_type t on t.oid = a.atttypid left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped order by a.attnum"
+
+/// Who holds, or is about to hold, the table in a way that keeps everyone else out: pid, user,
+/// application and state. A prepared transaction has no pid. Asked without waiting for it.
+pub const HOLDER_SQL: str = "select l.pid::text, a.usename::text, a.application_name, a.state from pg_catalog.pg_locks l left join pg_catalog.pg_stat_activity a on a.pid = l.pid where l.locktype = 'relation' and l.relation = $1::oid and l.database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database()) and l.mode = 'AccessExclusiveLock' and l.pid is distinct from pg_catalog.pg_backend_pid() order by l.granted desc limit 1"
+
+/// Whom the session with this pid waits for, in the same columns.
+pub const BLOCKERS_SQL: str = "select a.pid::text, a.usename::text, a.application_name, a.state from pg_catalog.pg_stat_activity a where a.pid = any(pg_catalog.pg_blocking_pids($1::int)) order by a.xact_start limit 1"
+
+/// COLUMNS_SQL as it is sent. A default is written out by a function that waits for whoever
+/// holds the table, and everything else that is asked of the catalog's connection with it:
+/// it gives up soon, and says first who that is. The columns are the last result.
+pub fn columns_sql(oid: str) -> str {
+    let quick = "select pg_catalog.set_config('lock_timeout', '500', true)"
+    "$quick; ${model.with_oid(HOLDER_SQL, oid)}; ${model.with_oid(COLUMNS_SQL, oid)}"
+}
+
+/// The statement with the oid written into it.
+pub fn with_oid(sql: str, oid: str) -> str {
+    let digits = !oid.is_empty()
+    for n in 0..oid.len() { if oid.byte(n) < '0' || oid.byte(n) > '9' { digits = false } }
+    sql.replace("$$1::oid", "'${if digits { oid.clone() } else { "0" }}'::oid")
+}
+
+/// The labels of an enum, asked for when a list of them is to be shown.
+pub const ENUM_LABELS_SQL: str = "select enumlabel::text from pg_catalog.pg_enum where enumtypid = $1::oid order by enumsortorder"
 
 /// One row per key column of every usable unique index, primary key first.
 pub const KEYS_SQL: str = "select i.indexrelid::text, a.attname, a.attnotnull, c.relkind = 'r' and c.relhassubclass from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indrelid cross join lateral pg_catalog.unnest(i.indkey::int2[]) with ordinality as k(attnum, ord) join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum where i.indrelid = $1::oid and i.indisunique and i.indisvalid and i.indpred is null and i.indexprs is null and k.ord <= i.indnkeyatts order by i.indisprimary desc, i.indexrelid, k.ord"
@@ -138,6 +165,7 @@ pub fn parse_meta(columns: dbcore.ResultSet, keys: dbcore.ResultSet) -> model.Ta
         default: cell(row, 6)
         identity: !cell(row, 7).is_empty()
         always: cell(row, 7) == "a"
+        labelled: cell(row, 8) == "t"
     } for row in columns.rows]
     // The first index whose columns are all NOT NULL wins.
     let i: u64 = 0
@@ -300,11 +328,8 @@ pub fn TableMeta.always(m: model.TableMeta) -> Vec<str> { [c.name.clone() for c 
 /// and the text is to be run on another connection, with another path. One message without
 /// BEGIN is one transaction, which the setting does not outlive. The first result is its own.
 pub fn spelled_out(parts: Vec<str>, oid: str) -> str {
-    let digits = !oid.is_empty()
-    for n in 0..oid.len() { if oid.byte(n) < '0' || oid.byte(n) > '9' { digits = false } }
-    let id = if digits { oid.clone() } else { "0" }
-    let out = "select pg_catalog.set_config('search_path', '', true)"
-    for p in parts { out.push("; ${p.replace("$$1::oid", "'$id'::oid")}") }
+    let out = "select pg_catalog.set_config('search_path', '', true), pg_catalog.set_config('lock_timeout', '1000', true)"
+    for p in parts { out.push("; ${model.with_oid(p, oid)}") }
     out
 }
 

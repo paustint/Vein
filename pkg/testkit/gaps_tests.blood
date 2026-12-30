@@ -314,7 +314,7 @@ SearchText=field;SearchMove=key;SearchOpen=key;FilterSchemas=field;SchemaCursor=
 FocusSearch=Search tables;FocusSchemaFilter=Filter schemas;ToggleSchema=key;OpenRelation=key;PinSchema=key;HideSchema=key
 HideMatching=Schemas: hide all;ToggleShowHidden=Schemas: show or conceal;TogglePinnedOnly=Schemas: only pinned
 PageSidebar=Scroll the sidebar;ScrollSidebar=Scroll the sidebar;SidebarBar=Scroll the sidebar
-SidebarMode=Sidebar: show;FilterMenu=Add a column filter;FilterFind=field;FilterPickFirst=key;PickFilterOp=Change filter operator;Undo=Undo the last;Redo=Redo the change;ShowContext=Referenced by;OpenSettings=Settings;CellWindow=tab;RecordEmpty=tab;RecordDrag=Record sidebar: wider;RecordBy=Record sidebar: wider;TextSize=Text: larger;PageRows=tab;SettingsFolder=field;UseFolder=tab;UsualFolder=tab;Revert=Revert the selected;Pointer=key
+SidebarMode=Sidebar: show;FilterMenu=Add a column filter;FilterFind=field;FilterPickFirst=key;PickFilterOp=Change filter operator;Undo=Undo the last;Redo=Redo the change;ShowContext=Referenced by;OpenSettings=Settings;CellWindow=tab;RecordEmpty=tab;RecordSet=tab;RecordPick=tab;CellSet=Set cell to: true;ImportDirect=tab;CellType=key;BrowseForm=tab;StopAgain=tab;FormSshPort=field;FormSshKey=field;RecordDrag=Record sidebar: wider;RecordBy=Record sidebar: wider;TextSize=Text: larger;PageRows=tab;SettingsFolder=field;UseFolder=tab;UsualFolder=tab;Revert=Revert the selected;Pointer=key
 ToggleObjects=Objects: list;ShowObject=Objects: show;ToggleFolder=Open or close folder;OpenScratch=key
 NewFolderDialog=New scratch folder;NewQueryIn=New query in folder;RenameFolderDialog=Rename folder;DeleteFolder=Delete empty folder
 RenameScratch=Rename scratch file;DeleteScratch=Delete scratch file;OpenFileDialog=Open SQL file
@@ -403,7 +403,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         let from = std.text.split(state, "pub enum Act {")[1].clone()
         let body = std.text.split(from, "\n}")[0].clone()
         let drawn = ""
-        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "structure", "settings", "draw_dialog", "viewer", "import", "ddl", "history", "complete", "cell_editor", "find", "conflict", "browse", "context"] {
+        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "structure", "settings", "draw_dialog", "viewer", "import", "ddl", "history", "complete", "cell_editor", "find", "conflict", "browse", "context", "values"] {
             let source = gp_read("$root/pkg/app/$file.blood")
             assert source != "<missing>"
             drawn.push(source)
@@ -479,7 +479,7 @@ test "[WIN-04] Tab reaches the form, the record sidebar and the buttons of every
         std.sys.write_text("$here/in.csv", "name,price\nfig,1\n")?
         let t = testkit.start(here)
         defer t.close()
-        let form: Vec<ui.Id> = [t.form("url"), t.form("apply_url"), t.form("name"), t.form("folder"), t.form("host"), t.form("port"), t.form("user"), t.form("password"), t.form("dbname"), t.form("sslmode"), t.form("rootcert"), t.form("ssh"), t.form("startup"), t.form("env"), t.form("colour").child("red"), t.form("readonly"), t.form("actions").child("connect"), t.form("actions").child("save"), testkit.root().child("connect").child("saved").child("head").child("new")]
+        let form: Vec<ui.Id> = [t.form("url"), t.form("apply_url"), t.form("name"), t.form("folder"), t.form("host"), t.form("port"), t.form("user"), t.form("password"), t.form("dbname"), t.form("sslmode"), t.form("ssh"), t.form("ssh_port"), t.form("ssh_key"), t.form("pick_key"), t.form("rootcert"), t.form("pick_cert"), t.form("startup"), t.form("env"), t.form("colour").child("red"), t.form("readonly"), t.form("actions").child("connect"), t.form("actions").child("save"), testkit.root().child("connect").child("saved").child("head").child("new")]
         t.show_advanced()
         gp_reaches(mut t, form)
         t.connect("dbx_gp_tab")

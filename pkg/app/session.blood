@@ -148,7 +148,7 @@ pub fn App.restore(mut s: app.App, json: str) {
         let changed = false
         if !saved.password_of.is_empty() && !s.profiles.any({ p => p.account() == account }) {
             for p in s.profiles {
-                if p.account() == saved.password_of && p.host == saved.profile.host && p.port == saved.profile.port && p.user == saved.profile.user && p.ssh == saved.profile.ssh { form.password_from = p.account() }
+                if p.account() == saved.password_of && p.host == saved.profile.host && p.port == saved.profile.port && p.user == saved.profile.user && p.ssh == saved.profile.ssh && p.ssh_port == saved.profile.ssh_port { form.password_from = p.account() }
             }
             changed = form.password_from.is_empty() && !form.editing.is_empty()
             form.password_of = saved.password_of.clone()

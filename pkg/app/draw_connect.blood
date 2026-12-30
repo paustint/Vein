@@ -36,7 +36,10 @@ pub fn form_id(name: str, no: u64) -> ui.Id {
         else { "" }
     if name == "apply_url" { return body.child(row).child(name) }
     if !row.is_empty() { return body.child(row).child("c_$name").child(name) }
-    if name == "rootcert" || name == "ssh" || name == "startup" { return body.child("more").child("c_$name").child(name) }
+    let more = if name == "ssh" || name == "ssh_port" { "r_ssh" } else if name == "ssh_key" || name == "rootcert" { "r_files" } else { "" }
+    if !more.is_empty() { return body.child("more").child(more).child("c_$name").child(name) }
+    if name == "pick_key" || name == "pick_cert" { return body.child("more").child("r_files").child(name) }
+    if name == "startup" { return body.child("more").child("c_$name").child(name) }
     body.child(name)
 }
 
@@ -206,8 +209,19 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                 app.labelled(mut v, "advanced", if f.advanced { .ChevronDown } else { .ChevronRight }, "Advanced: SSH tunnel, certificate, startup SQL", theme.SECONDARY, l.flush, .ToggleAdvanced)
                 if f.advanced {
                     v.col("more", ui.Box { h: .Hug, gap: 14.0 }) { mut v =>
-                        app.labelled_field(mut v, "ssh", "SSH tunnel", "host or user@host, as in ~/.ssh/config", f.ssh, l, .Connect, .Fill, { move t => app.Act.FormSsh { text: t } })
-                        app.labelled_field(mut v, "rootcert", "SSL root certificate", "Path to a .crt or .pem file", f.sslrootcert, l, .Connect, .Fill, { move t => app.Act.FormRootCert { text: t } })
+                        v.row("r_ssh", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                            app.labelled_field(mut v, "ssh", "SSH tunnel", "host or user@host, as in ~/.ssh/config", f.ssh, l, .Connect, .Fill, { move t => app.Act.FormSsh { text: t } })
+                            app.labelled_field(mut v, "ssh_port", "SSH port", "22, or as in ~/.ssh/config", f.ssh_port, l, .Connect, .Fixed(190.0), { move t => app.Act.FormSshPort { text: t } })
+                        }
+                        // Side by side: Tab does not reach what the window is too low to show.
+                        v.row("r_files", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
+                            app.labelled_field(mut v, "ssh_key", "SSH key file", "As in ~/.ssh/config", f.ssh_key, l, .Connect, .Fill, { move t => app.Act.FormSshKey { text: t } })
+                            v.button_box("pick_key", "Browse…", .Fixed(76.0), .Fixed(theme.FIELD_H), l.outline, .BrowseForm { to: .SshKey { form: w.form_no } })
+                            v.describe_label("Browse for the SSH key file")
+                            app.labelled_field(mut v, "rootcert", "SSL root certificate", "A .crt or .pem file", f.sslrootcert, l, .Connect, .Fill, { move t => app.Act.FormRootCert { text: t } })
+                            v.button_box("pick_cert", "Browse…", .Fixed(76.0), .Fixed(theme.FIELD_H), l.outline, .BrowseForm { to: .RootCert { form: w.form_no } })
+                            v.describe_label("Browse for the SSL root certificate")
+                        }
                         app.labelled_field(mut v, "startup", "Startup SQL", "Runs each time this connection opens", f.startup_sql, l, .Connect, .Fill, { move t => app.Act.FormStartup { text: t } })
                     }
                 }

@@ -70,7 +70,8 @@ priv fn same_cells(a: Vec<model.CellEdit>, b: Vec<model.CellEdit>) -> bool {
 priv fn Staged.matches(s: model.Staged, past: model.Snapshot) -> bool {
     if s.rows.len() != past.rows.len() || s.inserts.len() != past.inserts.len() { return false }
     for i in 0..s.rows.len() {
-        if s.rows[i].delete != past.rows[i].delete || !same(s.rows[i].row.key, past.rows[i].row.key) || !same_cells(s.rows[i].cells, past.rows[i].cells) { return false }
+        // Which version of the row it is meant for is part of the change: Keep mine is one.
+        if s.rows[i].delete != past.rows[i].delete || s.rows[i].row.xmin != past.rows[i].row.xmin || !same(s.rows[i].row.key, past.rows[i].row.key) || !same_cells(s.rows[i].cells, past.rows[i].cells) { return false }
     }
     for i in 0..s.inserts.len() { if !same_cells(s.inserts[i], past.inserts[i]) { return false } }
     // Two new rows that hold the same are still two rows.
@@ -114,9 +115,7 @@ pub fn Staged.remember_typing(mut s: model.Staged, field: str) {
 /// Whether nothing was changed since the last undo or redo.
 priv fn Staged.untouched(s: model.Staged) -> bool {
     let .Some(at) = s.left else { return false }
-    if !s.matches(at) { return false }
-    for i in 0..s.rows.len() { if s.rows[i].row.xmin != at.rows[i].row.xmin { return false } }
-    true
+    s.matches(at)
 }
 
 /// Goes back to the last state that differs; false when there is none.

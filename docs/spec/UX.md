@@ -45,12 +45,20 @@ joined with `or` stand in brackets, as they do in the SQL.
 A text of several lines opens in the record sidebar where its field was. Going elsewhere stages it, Escape asks once. When its row
 is no longer the one shown, the same editor stands in a dialog: text being typed is never out of sight.
 
+A cell with a few possible values (boolean, enum, date or time) opens a menu under it on Return or a double-click, the present value ticked,
+with "Type a value…" last. Typing a letter still types. In the record sidebar a boolean and a time have pills, an enum a button with the same menu.
+
+Whoever waits for a lock is told: over the table's grid, or in a band under the tabs for a statement, with who holds it and
+"Stop waiting" beside it. The band is on every tab, since the session is one.
+
+An import that goes straight into the table keeps its dialog: how far it is, and Stop. Escape stops too. An error stays in the dialog.
+
 Right-click menus open at the pointer, one pixel off it, and move in from the window's edges; a
 submenu opens beside its entry, or on the other side when there is no room. Order: open, copy, add,
 look after, then rename and what destroys, last and in red. An entry that asks something first ends
 in "…". Return on a drop or truncate question does nothing by itself: the button must be reached.
 
-In the schema filter: up/down choose, Enter expands, cmd-Enter pins, cmd-Backspace
+In the schema filter: up/down choose, through the tables of open schemas too; Enter expands a schema and opens a table, cmd-Enter pins, cmd-Backspace
 hides. The filter takes words (any may match), `*` globs and `-word` exclusions.
 
 Platform limits that shape the design (see ../BLOOD-NOTES.md): the native menu bar

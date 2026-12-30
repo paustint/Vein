@@ -71,6 +71,8 @@ typedef struct {
     int delay_ms;
     char notices[8192];
     size_t n_notices;
+    unsigned heard, asked;  // notices so far, and when input came during a COPY
+    int64_t input_ms;
     int broken;  // a write failed: the connection is no use any more
     Cancels *cancel;
 } Conn;
@@ -95,6 +97,7 @@ static void on_notice(void *arg, const char *msg) {
     if (n > room) n = room;
     memcpy(h->notices + h->n_notices, msg, n);
     h->n_notices += n;
+    h->heard++;
 }
 
 static int resolving(Conn *h) { return atomic_load(&h->state) == RESOLVING; }
@@ -316,6 +319,34 @@ int32_t dbx_copy_skip(uint64_t p) {
         if (n > 0) { PQfreemem(buf); continue; }
         return n != 0;
     }
+}
+// Sends a piece of a COPY FROM STDIN: 1 taken, 0 not now, -1 the connection failed, 2 the
+// server has given its answer already. libpq does not tell of an error before the end, so
+// input that turns out not to be a notice is taken for one.
+#define COPY_ANSWER_MS 200
+int32_t dbx_copy_put(uint64_t p, const uint8_t *b, size_t n) {
+    CONN;
+    if (h->broken) return -1;
+    if (wait_fd(PQsocket(h->c), POLLIN, 0)) {
+        if (!h->input_ms) { h->input_ms = now_ms(); h->asked = h->heard; }
+        if (!PQconsumeInput(h->c)) return -1;
+    }
+    int r = PQputCopyData(h->c, (const char *)b, (int)n);
+    if (h->input_ms) {
+        if (h->heard != h->asked) h->input_ms = 0;
+        else if (r >= 0 && now_ms() - h->input_ms > COPY_ANSWER_MS) return 2;
+    }
+    return r;
+}
+// Ends it, as failed when there is a reason; 0 when it must be tried again.
+int32_t dbx_copy_end(uint64_t p, const uint8_t *why, size_t n) {
+    CONN;
+    h->input_ms = 0;
+    if (!n) return PQputCopyEnd(h->c, NULL);
+    char *s = dupz(why, n);
+    int r = PQputCopyEnd(h->c, s);
+    free(s);
+    return r;
 }
 // Ends a COPY FROM STDIN as failed; 0 when it must be tried again.
 int32_t dbx_copy_refuse(uint64_t p) { CONN; return PQputCopyEnd(h->c, "COPY FROM STDIN is not supported here; use Import"); }

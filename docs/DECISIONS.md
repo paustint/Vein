@@ -106,3 +106,9 @@
 | 102 | 2026-12-30 | A filter has a number of its own for as long as it is there | Two may ask for the same in different groups |  |
 | 103 | 2026-12-30 | Some of a hidden password deleted: all of it is dropped, as before, but said, and the Keychain is not touched. Only a field emptied in one go means to remove it | `ui` does not say where the caret was, and a wrong guess would be invisible |  |
 | 104 | 2026-12-30 | Letters typed in one field of the record sidebar are one step to undo, until something else is changed | A hundred letters pushed out every earlier step |  |
+| 105 | 2026-12-30 | An SSH key file named in the form is the only one tried (`IdentitiesOnly`); empty fields leave everything to `~/.ssh/config` | Servers that count attempts refuse a long line of agent keys |  |
+| 106 | 2026-12-30 | `now` and `today` are staged as words and worked out by the server when applied | The Mac's clock and zone are not the server's | Several cells applied together get the same moment |
+| 107 | 2026-12-30 | Whether a table is locked is asked on the metadata connection before the session is used for it, and asked again at growing intervals | A SELECT that waits blocks the session and with it every tab | A lock taken in between still blocks; then the band says so |
+| 108 | 2026-12-30 | CSV files over 4 MB are not staged but copied; smaller ones may be | Staged rows are held in memory and are for looking at |  |
+| 109 | 2026-12-30 | Vein parses the CSV itself and sends COPY's text format, not the file | Mapping, NULL rules and error lines are the same whether rows are staged or copied |  |
+| 110 | 2026-12-30 | A COPY import is one statement. In an open transaction it runs under a savepoint; it is refused while the table has staged changes | All rows or none, without costing the work before it |  |

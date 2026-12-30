@@ -122,7 +122,7 @@ pub fn load_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
         let _ = app.catalog(mut x, w, model.RESOLVE_SQL, move params, .Resolve { tab: id })
         return
     }
-    let _ = app.catalog(mut x, w, model.COLUMNS_SQL, [.Some(oid.clone())], .Columns { tab: id })
+    let _ = app.send(mut x, w, w.meta_key(), .Catalog, dbcore.Statement { sql: model.columns_sql(oid) }, .Columns { tab: id })
     let _ = app.catalog(mut x, w, model.KEYS_SQL, [.Some(oid.clone())], .Keys { tab: id })
     let _ = app.catalog(mut x, w, model.FOREIGN_KEYS_SQL, [.Some(oid.clone())], .ForeignKeys { tab: id })
 }
@@ -387,6 +387,7 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
         return
     }
     let refusal = app.sslmode_refusal(w.form.sslmode.trim())
+    if refusal.is_empty() { refusal = app.ssh_refusal(w.form) }
     if !refusal.is_empty() {
         w.form.error = move refusal
         return
@@ -445,7 +446,7 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
         x.outbox.push(app.Effect.Db { command: dbcore.Command.Disconnect { key: w.session_key() } })
         x.outbox.push(app.Effect.Db { command: dbcore.Command.Disconnect { key: w.meta_key() } })
         w.tunnel = x.new_job()
-        x.outbox.push(app.Effect.OpenTunnel { win: w.id, tunnel: w.tunnel, ssh: w.profile.ssh.clone(), host: w.profile.host.clone(), port: w.profile.port })
+        app.ask_tunnel(mut x, w.id, w.tunnel, w.profile)
     }
 }
 
@@ -531,6 +532,9 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
         if w.tabs[t].table.loading && w.tabs[t].table.shown.is_some() { w.tabs[t].table.fall_back() }
         w.tabs[t].table.loading = false
         w.tabs[t].table.rereading = false
+        w.tabs[t].table.lock_wait = .None
+        w.tabs[t].table.lock_job = 0
+        w.tabs[t].table.lock_tries = 0
         // A tab that never loaded must not go on saying it is loading.
         if w.tabs[t].table.meta is .None { w.tabs[t].table.data.read_only = .Some("Not connected") }
         w.tabs[t].table.count_job = 0
@@ -584,6 +588,7 @@ priv fn apply_url(mut w: app.Win) {
         form.password = w.form.password.clone()
         form.password_typed = w.form.password_typed
         form.password_lost = w.form.password_lost
+        form.password_unsure = w.form.password_unsure
         form.kept_for = w.form.kept_for.clone()
     }
     let notes: Vec<str> = []
@@ -659,7 +664,9 @@ priv fn cancel(mut x: app.Ctx, mut w: app.Win) {
     // A statement of an apply can be stopped (it may be waiting on a lock), which
     // rolls the whole apply back. The commit and the rollback are left to finish.
     if w.apply is .Some(a) && a.stage is .Rollback { return }
+    if w.apply.is_none() && w.dialog is .Closed && app.stop_waiting(mut x, mut w) { return }
     let jobs = app.jobs_in_front(x, w)
+    if w.copying() != 0 { app.copy_stops(mut w) }
     for p in x.pending {
         if p.win != w.id || p.meta { continue }
         // The first is the one that is running.
@@ -751,12 +758,30 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         }
         .Columns { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
-            if !results.is_empty() { w.tabs[i].table.catalog_columns = .Some(results.remove(0) ?? dbcore.ResultSet {}) }
+            if results.is_empty() { return }
+            w.tabs[i].table.holder = if results.len() > 1 && !results[1].rows.is_empty() { .Some(results[1].rows[0].clone()) } else { .None }
+            w.tabs[i].table.catalog_columns = .Some(results.remove(results.len() - 1) ?? dbcore.ResultSet {})
         }
         .Keys { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
             let columns = std.mem.replace(mut w.tabs[i].table.catalog_columns, .None)
             let .Some(c) = columns else { return }
+            let holder = std.mem.replace(mut w.tabs[i].table.holder, .None)
+            let timed_out = match c.error { .Some(e) => e.sqlstate == "55P03", .None => false }
+            if holder is .Some(h) {
+                // The session sees what its own transaction holds.
+                if timed_out || (c.error is .None && model.cell(h, 0) != w.session_pid) {
+                    app.wait_for_table(mut x, mut w, i, h)
+                    return
+                }
+            } else if timed_out && w.tabs[i].table.lock_tries == 0 {
+                // It was let go in between, or something else is held.
+                w.tabs[i].table.lock_tries = 1
+                load_table(mut x, mut w, i)
+                return
+            }
+            w.tabs[i].table.lock_wait = .None
+            w.tabs[i].table.lock_tries = 0
             if c.error is .Some(e) {
                 w.tabs[i].table.error = e.message.clone()
                 w.tabs[i].table.fall_back()
@@ -869,7 +894,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         .DdlTree => app.tree_arrived(mut w, job, results, message)
         .WriteState => { if message.is_empty() && !results.is_empty() && !results[0].rows.is_empty() { session_lock(mut w, model.cell(results[0].rows[0], 0) == "on") } }
         .Definition { rel } => {
-            if !message.is_empty() || results.len() != 5 { w.status = "Its definition could not be read: $message" }
+            if !message.is_empty() || results.len() != 5 { w.status = "Its definition could not be read: ${match failure { .Some(e) => app.unread(e), .None => "" }}" }
             else { definition_arrived(mut w, rel, results) }
         }
         .FunctionSource { name, edit } => {
@@ -885,6 +910,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             let done = app.Ddl { op, schema: schema.clone(), table: table.clone(), name: name.clone(), kind: kind.clone(), oid: oid.clone() }
             app.ddl_done(mut x, mut w, done, job, message, unknown, notices)
         }
+        .CopyIn { tab } => app.copy_done(mut x, mut w, tab, job, results, unknown)
         .Tx => w.status = move message
         .Commit => {
             if !unknown.is_empty() {
@@ -898,7 +924,11 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         .Identity => {
             let said = if message.is_empty() && results.len() == 2 && !results[1].rows.is_empty() { model.cell(results[1].rows[0], 0) } else { "" }
             let enforced = !results.is_empty() && !results[0].rows.is_empty() && model.cell(results[0].rows[0], 0) == "on"
-            if !results.is_empty() && !results[0].rows.is_empty() { session_lock(mut w, model.cell(results[0].rows[0], 1) == "on") }
+            w.session_pid = ""
+            if !results.is_empty() && !results[0].rows.is_empty() {
+                session_lock(mut w, model.cell(results[0].rows[0], 1) == "on")
+                w.session_pid = model.cell(results[0].rows[0], 2)
+            }
             if w.profile.read_only && !enforced { w.status = app.NOT_ENFORCED }
             w.server = if said.is_empty() { "?$job" } else { move said }
         }
@@ -948,6 +978,9 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             w.tabs[i].table.backs_job = 0
             if message.is_empty() && !results.is_empty() { w.tabs[i].table.backs = .Some(model.parse_referencing(results[0])) } else { w.tabs[i].table.backs_error = move message }
         }
+        .Holder { tab } => app.holder_arrived(mut x, mut w, tab, job, results, message)
+        .Blockers { of } => app.blockers_arrived(mut w, of, job, results, message)
+        .Labels { tab, type_oid } => app.labels_read(mut w, tab, job, type_oid, results, message)
         .Storage { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
             if w.tabs[i].table.storage_job != job { return }
@@ -1150,6 +1183,16 @@ priv fn show_context(mut s: app.App, i: u64, of: app.MenuOf, mut cmds: ui.Cmds<a
         .Keys => {
             if at is .Some(t) && w.tabs[t].kind is .Table { target = .Some(.Keys { tab: w.tabs[t].id, row: w.tabs[t].grid.cursor.row, col: w.tabs[t].grid.cursor.col, page: w.tabs[t].table.loaded }) }
         }
+        .Values => {
+            if at is .Some(t) && w.tabs[t].kind is .Table && !w.tabs[t].grid.cleared {
+                let c = w.tabs[t].grid.cursor
+                if w.tabs[t].table.value_kind(c.col) is .Plain || !w.tabs[t].table.editable() {
+                    s.windows[i].status = "This column has no values to pick from: press Return to type one"
+                    return
+                }
+                target = .Some(.Values { tab: w.tabs[t].id, row: c.row, col: c.col, page: w.tabs[t].table.loaded })
+            }
+        }
         .Back => {
             if at is .Some(t) && w.tabs[t].kind is .Table && !w.tabs[t].grid.cleared && w.tabs[t].grid.cursor.row < w.tabs[t].table.data.rows.len() && (w.tabs[t].table.rel.kind == "r" || w.tabs[t].table.rel.kind == "p") { target = .Some(.Back { tab: w.tabs[t].id, row: w.tabs[t].grid.cursor.row, page: w.tabs[t].table.loaded }) }
         }
@@ -1169,6 +1212,7 @@ priv fn show_context(mut s: app.App, i: u64, of: app.MenuOf, mut cmds: ui.Cmds<a
     let x = app.side_width(s.windows[i]) + 40.0
     app.open_context(mut s.windows[i], move found, x, theme.TITLE_H + theme.TABS_H + theme.TOOLBAR_H + 40.0)
     let _ = app.context_key(mut s, i, .Down)
+    app.light_value(mut s.windows[i])
     cmds.focus(app.context_id())
 }
 
@@ -1196,10 +1240,11 @@ priv fn open_arrived(mut x: app.Ctx, mut w: app.Win, mut cmds: ui.Cmds<app.Msg>)
 /// Tells servers apart, and databases on one.
 /// Whether the server took the read-only setting: a pooler may drop it. Asked
 /// first, since the other question may be refused.
-priv const READ_ONLY_SQL: str = "select pg_catalog.current_setting('default_transaction_read_only'), pg_catalog.current_setting('transaction_read_only')"
+priv const READ_ONLY_SQL: str = "select pg_catalog.current_setting('default_transaction_read_only'), pg_catalog.current_setting('transaction_read_only'), pg_catalog.pg_backend_pid()::text"
 
 /// The same outside a transaction, and of the open one inside. A standby says `on` too.
-priv const WRITE_STATE_SQL: str = "select pg_catalog.current_setting('transaction_read_only')"
+/// SHOW and not a query: a query fixes the isolation level of a transaction just begun.
+priv const WRITE_STATE_SQL: str = "show transaction_read_only"
 
 pub const NOT_ENFORCED: str = "The server does not enforce read-only here (a pooler may drop the setting): only what plainly writes is refused, not what a function does"
 
@@ -1227,6 +1272,7 @@ priv fn drop_meta_work(mut x: app.Ctx, mut w: app.Win) -> Vec<u64> {
             .Columns { tab } => tab
             .Keys { tab } => tab
             .Resolve { tab } => tab
+            .Holder { tab } => tab
             _ => 0
         }
         if tab != 0 && !waiting.contains(tab) { waiting.push(tab) }
@@ -1237,6 +1283,9 @@ priv fn drop_meta_work(mut x: app.Ctx, mut w: app.Win) -> Vec<u64> {
     for n in 0..w.sidebar.objects.len() { w.sidebar.objects[n].loading = false }
     for t in 0..w.tabs.len() {
         w.tabs[t].table.structure_lost()
+        // Between two looks nothing is on its way for one that waits for a lock.
+        if std.mem.replace(mut w.tabs[t].table.lock_wait, .None) is .Some(_) && !waiting.contains(w.tabs[t].id) { waiting.push(w.tabs[t].id) }
+        w.tabs[t].table.lock_job = 0
         if waiting.contains(w.tabs[t].id) { w.tabs[t].table.loading = false }
     }
     waiting
@@ -1274,6 +1323,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
         .ConnectFailed { key, .. } => key
         .Lost { key, .. } => key
         .Unstopped { key, .. } => key
+        .Progress { key, .. } => key
         .Finished { key, .. } => key
         .Logged { entry } => {
             s.log.push(dbcore.LogEntry { at_ms: entry.at_ms, connection: entry.connection.clone(), origin: entry.origin.clone(), sql: entry.sql.clone(), ms: entry.ms, rows: entry.rows, sqlstate: entry.sqlstate.clone(), error: entry.error.clone(), redacted: entry.redacted })
@@ -1329,7 +1379,8 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
                 reconnect_meta(mut s.ctx, mut s.windows[i], message)
                 // What took this one may have taken the session too, which would show only when
                 // it is next used: it is asked something that changes nothing.
-                if !s.ctx.session_busy(key.window) { let _ = app.command(mut s.ctx, s.windows[i], .Catalog, WRITE_STATE_SQL, .WriteState) }
+                // Not inside a transaction, which is the user's: there the socket has to tell.
+                if s.windows[i].tx is .Idle && !s.ctx.session_busy(key.window) { let _ = app.command(mut s.ctx, s.windows[i], .Catalog, WRITE_STATE_SQL, .WriteState) }
                 return
             }
             let gone = lost_tx(s.ctx, s.windows[i])
@@ -1338,11 +1389,11 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             s.windows[i].conn_error = "Connection lost$gone: ${message.trim().replace("\n", " ")}"
             if !s.windows[i].profile.ssh.is_empty() { s.windows[i].conn_error.push(" (it went through SSH to ${s.windows[i].profile.ssh})") }
         }
-        .Unstopped { why, .. } => {
-            if key.meta || !(s.windows[i].conn is .Connected) || !s.ctx.session_busy(key.window) { return }
+        .Unstopped { job, why, .. } => {
+            if key.meta || !(s.windows[i].conn is .Connected) || !s.ctx.pending.any({ p => p.job == job }) { return }
             let said = why.trim().replace("\n", " ")
             let text = if said.is_empty() { "Stop was sent several times and the statement goes on. It may still be running on the server." } else { "Stop failed ($said). The statement may still be running on the server." }
-            s.windows[i].unstopped = .Some(app.Unstopped { text: move text })
+            s.windows[i].unstopped = .Some(app.Unstopped { text: move text, job })
         }
         .Finished { job, results, tx, notices, ms, .. } => {
             let was_open = s.windows[i].in_transaction()
@@ -1381,6 +1432,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             // The lists are read on another connection, which sees what is saved.
             if !key.meta && s.windows[i].catalog_changed && tx is .Idle { refresh_catalog(mut s.ctx, mut s.windows[i]) }
         }
+        .Progress { job, done, total, .. } => app.copy_went_on(mut s.windows[i], job, done, total)
         .Logged { .. } => {}
     }
 }
@@ -1424,6 +1476,12 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
             }
             .ViewRequested { row, col } => {
                 app.open_cell(mut w, i, row, col, false, mut cmds)
+            }
+            .PickRequested { row, col, x: px, y: py } => {
+                if !is_table || w.apply.is_some() { continue }
+                app.open_context(mut w, .Values { tab, row, col, page: w.tabs[i].table.loaded }, px, py)
+                app.light_value(mut w)
+                cmds.focus(app.context_id())
             }
             .EditRefused { reason } => {
                 if is_table { w.tabs[i].table.notice = move reason } else { w.tabs[i].query.message = move reason }
@@ -1757,6 +1815,15 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
             if applying || page != t.loaded || t.data.id_of(row) != id || t.data.value(row, col).is_some() { return }
             app.stage_values(mut w.tabs[i].table, [row], [col], "")
         }
+        .RecordSet { row, id, col, page, text } => {
+            if applying || page != w.tabs[i].table.loaded || w.tabs[i].table.data.id_of(row) != id { return }
+            w.tabs[i].table.picking = ""
+            app.stage_values(mut w.tabs[i].table, [row], [col], text)
+        }
+        .RecordPick { column } => {
+            let same = w.tabs[i].table.picking == column
+            w.tabs[i].table.picking = if same { "" } else { move column }
+        }
         .RecordNull { row, id, col, page } => { if !applying && page == w.tabs[i].table.loaded && w.tabs[i].table.data.id_of(row) == id { app.stage_nulls(mut w.tabs[i].table, [row], [col]) } }
         .InsertRow => {
             if applying { return }
@@ -1997,7 +2064,9 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                     _ => {}
                 }
                 app.settle_queues(mut s)
+                app.settle_locks(mut s)
                 app.settle_structures(mut s)
+                app.settle_labels(mut s)
                 app.settle_text(mut s)
                 settle_grids(mut s)
                 app.settle_palettes(mut s)
@@ -2020,7 +2089,9 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                 open_arrived(mut s.ctx, mut s.windows[w], mut cmds)
             }
             app.settle_queues(mut s)
+            app.settle_locks(mut s)
             app.settle_structures(mut s)
+            app.settle_labels(mut s)
             app.settle_text(mut s)
             settle_grids(mut s)
             app.settle_palettes(mut s)
@@ -2332,7 +2403,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .FormUser { text } => s.windows[i].form.user = move text
         .FormPassword { text } => {
             let next = model.unmask(s.windows[i].form.password, text)
-            s.windows[i].form.password_lost = next.is_empty() && !text.is_empty()
+            let lost = next.is_empty() && (!text.is_empty() || s.windows[i].form.password_unsure)
+            s.windows[i].form.password_lost = lost
+            if lost { s.windows[i].form.password_unsure = true }
+            s.windows[i].form.leaving = ""
             s.windows[i].form.password = move next
             s.windows[i].form.password_typed = true
         }
@@ -2342,6 +2416,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .FormFolder { text } => s.windows[i].form.folder = move text
         .FormStartup { text } => s.windows[i].form.startup_sql = move text
         .FormSsh { text } => s.windows[i].form.ssh = move text
+        .FormSshPort { text } => s.windows[i].form.ssh_port = move text
+        .FormSshKey { text } => s.windows[i].form.ssh_key = move text
         .TunnelReady { tunnel, port } => {
             // An answer for a connection since given up closes what it opened.
             if s.windows[i].trial.running && tunnel == s.windows[i].trial.tunnel {
@@ -2436,6 +2512,13 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .ContextClose => {
             s.windows[i].context = .None
             focus_active(s.windows[i], mut cmds)
+        }
+        .CellSet { tab, row, col, page, value, one } => app.set_cell(mut s.windows[i], tab, row, col, page, value, one)
+        .CellType { tab, row, col, page } => {
+            let .Some(t) = s.windows[i].find_tab(tab) else { return }
+            if page != s.windows[i].tabs[t].table.loaded { return }
+            s.windows[i].tabs[t].grid.cursor = grid.CellRef { row, col }
+            grid_message(mut s.ctx, mut s.windows[i], tab, .EditCell, mut cmds)
         }
         .RowDo { tab, row, col, page, what } => row_do(mut s, i, tab, row, col, page, what, mut cmds)
         .OpenTable { rel, to } => {
@@ -2653,7 +2736,12 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             cmds.focus(app.schema_field_id())
         }
         .SchemaCursor { delta } => app.move_cursor(mut s, i, delta)
-        .ToggleCursorSchema => app.toggle_cursor(mut s, i)
+        .ToggleCursorSchema => {
+            if app.cursor_relation(s, i) is .Some(rel) {
+                open_relation(mut s.ctx, mut s.windows[i], move rel)
+                focus_active(s.windows[i], mut cmds)
+            } else { app.toggle_cursor(mut s, i) }
+        }
         .PinCursor => app.pin_cursor(mut s, i)
         .HideCursor => app.hide_cursor(mut s, i)
         .RevealSchema { name } => app.reveal(mut s, i, name)
@@ -2859,9 +2947,18 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             app.keep_log(mut s.ctx, s.windows[i])
         }
         .Browse => {
-            if app.file_question(s.windows[i]) is .Some(ask) { s.ctx.outbox.push(app.Effect.Pick { ask: app.PickFile { win: ask.win, save: ask.save, title: ask.title.clone(), name: ask.name.clone(), kinds: ask.kinds.clone() } }) }
+            let question = app.file_question(s.windows[i])
+            if move question is .Some(ask) { s.ctx.outbox.push(app.Effect.Pick { ask: move ask }) }
         }
-        .FilePicked { path } => {
+        .BrowseForm { to } => {
+            let question = app.form_question(s.windows[i], to)
+            if move question is .Some(ask) { s.ctx.outbox.push(app.Effect.Pick { ask: move ask }) }
+        }
+        .FilePicked { path, to } => {
+            if to != .Dialog {
+                app.form_picked(mut s.windows[i], to, path)
+                return
+            }
             // Only what the open dialog asks for; it may be another one by now.
             if s.windows[i].dialog is .Import { .. } {
                 // The same file may have been changed: it is read again, and shown before
@@ -2878,11 +2975,16 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             } else if s.windows[i].dialog is .Dump { .. } {
                 act_on(mut s, i, .DumpPath { text: path.clone() }, mut cmds)
                 cmds.focus(app.path_field_id())
+            } else if s.windows[i].dialog is .Settings { .. } {
+                // The panel's own button was the answer: nothing is moved by it.
+                act_on(mut s, i, .SettingsFolder { text: path.clone() }, mut cmds)
+                act_on(mut s, i, .UseFolder, mut cmds)
             }
         }
         .ImportDelimiter => app.edit_import(mut s.windows[i], { mut p => app.next_separator(mut p) })
         .ImportTarget { col, name } => app.edit_import(mut s.windows[i], { mut p => app.set_target(mut p, col, name) })
         .DialogPath { text } => {
+            if s.windows[i].copying() != 0 { return }
             if dialog_path(s.windows[i]) is .Some(pair) {
                 let importing = s.windows[i].dialog is .Import { .. }
                 let asked: Option<dbcore.ExportFormat> = if s.windows[i].dialog is .Export { format, .. } { format } else { .None }
@@ -2892,12 +2994,16 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
         }
         .Import => {
-            if s.windows[i].current_plan() {
+            if s.windows[i].copying() != 0 { return }
+            if s.windows[i].current_plan() && s.windows[i].import_plan is .Some(p) && p.direct {
+                app.start_copy(mut s.ctx, mut s.windows[i])
+            } else if s.windows[i].current_plan() {
                 stage_plan(mut s.windows[i])
             } else if dialog_path(s.windows[i]) is .Some(pair) && !pair.1.trim().is_empty() {
                 s.ctx.outbox.push(app.Effect.ReadImport { win: s.windows[i].id, tab: pair.0, path: pair.1.trim().clone(), run: s.windows[i].import_run })
             }
         }
+        .ImportDirect => app.edit_import(mut s.windows[i], { mut p => p.direct = p.partial || !p.direct })
         .ImportHeader => app.edit_import(mut s.windows[i], { mut p => p.header = !p.header })
         .ImportNullRule => app.edit_import(mut s.windows[i], { mut p => p.null_rule = match p.null_rule { .Unquoted => .Quoted, .Quoted => .Never, .Never => .Unquoted } })
         .ImportNullText { text } => app.edit_import(mut s.windows[i], { mut p => p.null_text = text.clone() })
@@ -2910,12 +3016,12 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             s.windows[i].import_plan = .Some(move p)
         }
         .Export { format } => export(mut s.ctx, mut s.windows[i], format)
-        .ImportLoaded { tab, run, text } => {
+        .ImportLoaded { tab, run, text, size, modified, partial } => {
             if run != s.windows[i].import_run || !(s.windows[i].dialog is .Import { .. }) { return }
             let .Some(pair) = dialog_path(s.windows[i]) else { return }
             let .Some(t) = s.windows[i].find_tab(tab) else { return }
             if pair.0 != tab { return }
-            let plan = app.new_plan(tab, pair.1.trim().clone(), text, s.windows[i].tabs[t].table.data.columns, s.windows[i].tabs[t].table.json_columns())
+            let plan = app.new_plan(tab, pair.1.trim().clone(), text, s.windows[i].tabs[t].table.data.columns, s.windows[i].tabs[t].table.json_columns(), size, modified, partial)
             s.windows[i].dialog = .Import { tab, path: pair.1.clone(), error: plan.error.clone() }
             s.windows[i].import_plan = .Some(move plan)
         }
@@ -3060,6 +3166,14 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .Cancel => {
             // The program in front is what is meant, not a statement behind it.
             if s.windows[i].dialog is .Dump { dump } && dump.running { app.stop_dump(mut s.ctx, mut s.windows[i]) } else if !app.call_off(mut s.windows[i]) { cancel(mut s.ctx, mut s.windows[i]) }
+        }
+        .StopAgain { job } => {
+            // An apply is stopped as a whole; it is nobody's but the one that is running.
+            if s.windows[i].apply.is_some() { cancel(mut s.ctx, mut s.windows[i]) }
+            else if s.ctx.pending.any({ p => p.job == job && p.win == s.windows[i].id && !p.meta }) {
+                s.windows[i].unstopped = .None
+                s.ctx.outbox.push(app.Effect.Db { command: dbcore.Command.Stop { key: s.windows[i].session_key(), jobs: [job] } })
+            }
         }
         .ShowResult { index } => {
             let t = s.windows[i].active
@@ -3259,6 +3373,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .ToggleManual => s.windows[i].manual = !s.windows[i].manual
         .Clock { ms } => {
             s.windows[i].now = ms
+            app.look_at_locks(mut s.ctx, mut s.windows[i], ms)
             if s.windows[i].in_transaction() && s.windows[i].tx_since == 0 { s.windows[i].tx_since = ms }
             for n in 0..s.windows[i].tabs.len() {
                 if s.windows[i].tabs[n].query.running && !s.windows[i].tabs[n].query.waiting && s.windows[i].tabs[n].query.since == 0 { s.windows[i].tabs[n].query.since = ms }
@@ -3564,6 +3679,11 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .ScrollDialog { scroll } => app.scroll_dialog(mut s.windows[i].dialog, scroll)
         .CopyDialog => app.copy_dialog(mut s.ctx, s.windows[i].dialog)
         .CloseDialog => {
+            // It is stopped first; the answer says whether anything came of it.
+            if s.windows[i].copying() != 0 {
+                cancel(mut s.ctx, mut s.windows[i])
+                return
+            }
             let closed = std.mem.replace(mut s.windows[i].dialog, .Closed)
             if move closed is .Dump { dump } && dump.running {
                 s.windows[i].status = "${dump.program()} goes on: open Dump or Restore again to see it or stop it"

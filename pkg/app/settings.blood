@@ -156,7 +156,7 @@ pub fn settings_dialog(s: app.App, folder: str, error: str, note: str, l: app.Lo
     else { app.text_line(mut v, "note", if note.is_empty() { "Files are not moved. Tabs that are open keep the files they have." } else { note.clone() }, l.note) }
     app.dialog_actions(mut v) { mut v =>
         if !s.ctx.prefs.scratch_dir.is_empty() { app.button(mut v, "standard", "Usual folder", l.ghost, .UsualFolder) }
-        app.gap(mut v, "fill")
+        app.browse_button(mut v, l)
         if folder.trim() != s.ctx.scratch_dir { app.button(mut v, "use", "Use this folder", l.outline, .UseFolder) }
         app.button(mut v, "close", "Done", l.primary, .CloseDialog)
     }

@@ -15,6 +15,8 @@ pub struct Tunnel {
     pub ready: bool = false
     /// What it was opened with, to open it again on another port.
     pub dest: str = ""
+    pub ssh_port: u64 = 0
+    pub key: str = ""
     pub target: str = ""
     pub remote: u64 = 0
     pub tries: u64 = 0
@@ -40,7 +42,9 @@ priv fn only(text: str, more: str) -> bool {
 
 /// Why these cannot be given to ssh, or empty. A destination that begins with `-`
 /// would be read as an option, and ssh expands a few characters itself.
-pub fn tunnel_refusal(dest: str, target: str) -> str {
+pub fn tunnel_refusal(dest: str, target: str, key: str = "") -> str {
+    // The one thing ssh would replace in a file's name that cannot be written another way.
+    if key.contains("$${") { return "The path of the SSH key may not hold $${: ssh would read a variable there" }
     if dest.starts_with("-") || !only(dest, "@") { return "The SSH destination may hold only letters, digits and . - _ @ (use a Host entry in ~/.ssh/config for more)" }
     if target.starts_with("-") || !only(target, ":") { return "A host reached over SSH must be a host name or an address" }
     ""
@@ -49,9 +53,23 @@ pub fn tunnel_refusal(dest: str, target: str) -> str {
 /// What ssh is run with. It asks the other end every 15 seconds whether it is there and
 /// ends after three without an answer: after sleep, or on another network, it would
 /// otherwise hold a dead tunnel open for as long as TCP goes on trying.
-pub fn tunnel_args(dest: str, local: u64, target: str, port: u64) -> Vec<str> {
+///
+/// A port or a key given here goes before what ~/.ssh/config says, for `dest` only and not
+/// for a jump host on the way. With a key the agent's others are not offered: a server
+/// lets go after a few wrong ones.
+pub fn tunnel_args(dest: str, local: u64, target: str, port: u64, ssh_port: u64 = 0, key: str = "") -> Vec<str> {
     let to = if target.contains(":") { "[$target]" } else { target.clone() }
-    ["-v", "-N", "-L", "127.0.0.1:$local:$to:$port", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes", "-o", "ControlPath=none", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", dest.clone()]
+    let out: Vec<str> = ["-v", "-N", "-L", "127.0.0.1:$local:$to:$port", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes", "-o", "ControlPath=none", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+    if ssh_port > 0 { for a in ["-p", "$ssh_port"] { out.push(a.clone()) } }
+    // `%` begins something for ssh to fill in; two of them are one. `-i` would look for a
+    // file of the doubled name and drop the key, so it is written as in a config file.
+    if !key.is_empty() {
+        let path = key.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%")
+        for a in ["-o", "IdentitiesOnly=yes", "-o", "IdentityFile=\"$path\""] { out.push(a.clone()) }
+    }
+    out.push("--")
+    out.push(dest.clone())
+    out
 }
 
 /// Runs `words` until `$$0.stop` appears or the app is gone, then ends it.

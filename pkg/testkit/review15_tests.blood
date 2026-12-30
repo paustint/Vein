@@ -259,10 +259,11 @@ test "[EDIT-02] A5 nothing can be staged before the first rows are there, and wh
         defer t.close()
         t.connect("dbx_hh_first")
         t.click_schema("public")
-        let other = pq.connect_blocking(testkit.conninfo("dbx_hh_first"))
-        defer other.close()
-        let _ = other.run("begin; lock table item in access exclusive mode")
+        // The session is at something else, so the table's rows are not asked for yet.
+        t.cmd('t')
+        t.type_text("select pg_sleep(30)")
         t.hold = true
+        t.key(.Enter, ui.Mods { cmd: true })
         t.click_table("item")
         while hh_tab(t).table.meta is .None { t.wait(1) }
         assert hh_tab(t).table.loading
@@ -275,8 +276,11 @@ test "[EDIT-02] A5 nothing can be staged before the first rows are there, and wh
         while hh_tab(t).table.loading { t.wait(1) }
         t.run_command("insert row")
         assert hh_tab(t).table.staged.is_empty() && t.shows("Try again")
-        let _ = other.run("rollback")
+        t.run_command("previous tab")
+        t.cmd('.')
         t.hold = false
+        t.pump()
+        t.run_command("next tab")
         t.cmd('r')
         t.click(testkit.in_body("actions").child("insert"))
         t.key(.Escape)
@@ -708,7 +712,7 @@ priv fn hh_asked(t: testkit.Harness) -> u64 {
     n
 }
 
-test "[CONN-07] A2 when only the catalog's connection went, the session is asked whether it is there, and keeps its transaction" {
+test "[CONN-07] A2 when only the catalog's connection went, a session at rest is asked whether it is there, and one in a transaction is left alone" {
     provide { pq.Libpq, std.sys.Host } {
         dl_seed("dbx_hh_meta", HH_ITEMS)
         let dir = std.r#test.TempDir.with_prefix("dbx")?
@@ -727,10 +731,20 @@ test "[CONN-07] A2 when only the catalog's connection went, the session is asked
             if hh_asked(t) > before { break }
             t.wait(10)
         }
-        assert hh_asked(t) == before + 1
-        assert hh_win(t).conn is .Connected && hh_win(t).tx is .InTransaction
+        // A question would be the transaction's first query: its socket tells if it went.
+        assert hh_asked(t) == before && hh_win(t).conn is .Connected && hh_win(t).tx is .InTransaction
         hh_run(mut t, "select count(*)::text from item")
         assert hh_tab(t).query.data.value(0, 0) == .Some("699")
+        t.run_command("roll back")
+        let rested = hh_asked(t)
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_hh_meta' and pid <> $own")
+        t.click_schema("public")
+        t.cmd('r')
+        for _ in 0..100 {
+            if hh_asked(t) > rested { break }
+            t.wait(10)
+        }
+        assert hh_asked(t) == rested + 1 && hh_win(t).conn is .Connected
         dl_drop("dbx_hh_meta")
     }
 }

@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 601 tests, trace ok)
+## Works (`scripts/check.sh`: 631 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -21,12 +21,16 @@ and so are the ten of the review of those fixes (`reviews/2026-12-30-codex-fix-r
 The six of the guard review are fixed as well (`reviews/2026-12-30-codex-guard-review.md`, tests in `testkit/review13_tests.blood`).
 The eight of the review of the Postico batch are fixed too (`reviews/2026-12-30-codex-features-review.md`, tests in `testkit/review14_tests.blood`).
 Both reviews of the batch after that, 18 findings, are fixed (`reviews/2026-12-30-codex-batch-two-review.md`, `reviews/2026-12-30-antigravity-daily-hunt.md`, tests in `testkit/review15_tests.blood`).
+The six of the review of those fixes are fixed too (`reviews/2026-12-30-codex-fixes-review.md`, tests in `testkit/review16_tests.blood`).
+Newest: SSH port and key file in the form, value lists for boolean, enum and date cells (`pkg/app/values.blood`), waiting for locks out loud (`pkg/app/locks.blood`)
+and CSV files of any size straight into a table with COPY (`pkg/app/copy_in.blood`, `pkg/runtime/import.blood`, `pkg/sqltext/csv_copy.blood`).
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 
 ## Not proven
 - On macOS (window buttons, sidebar scrolling, repaint on resize, Browse… and saved passwords are confirmed): the renamed Find… menu item, IME, clipboard, native quit/close,
   finding Homebrew `pg_dump`, `cmd-/`, `cmd-,`, `cmd-+` and `cmd-1`…`cmd-9` past the native menu, sideways trackpad scrolling in the editor. `shim.c` uses pthreads and `poll`. See `MAC.md`.
+- The Browse… panels for the SSH key, the certificate and the saved-query folder; a key with a passphrase through the macOS agent.
 - After sleep, or on another network: that a dead session is noticed (within about 70 seconds), and that `ssh` ends a dead tunnel (within about 45).
 - Trackpad scrolling in the lists of columns, history and names.
 - The right-click menus on a real Mac: two-finger and ctrl-click are tested as the events macOS is documented to send.
@@ -46,12 +50,14 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - Restore does not bring back window position (size, filters, sort and WHERE do come back).
 - A connection's startup SQL is saved as typed, including any password in it.
 - Sorting and filtering a result cover the rows held (1,000 at most); Export ignores both.
-- Opening a table that someone holds an ACCESS EXCLUSIVE lock on waits for that lock (Structure gives up after a second and says so).
+- A statement already sent that waits for a lock keeps the session busy: other tables cannot load until it ends or is stopped. The band over the tab says so. Only opening a table looks for the lock first.
+- Structure gives up on a locked table after a second and says so.
+- The SSH port and key of the form are for the last host, not for the jump hosts on the way. A key with a passphrase must be in the agent.
+- A COPY import does not say which row broke a constraint that is checked at the end. JSON files are always staged, up to 64 MB.
 - Text size covers the grid and the editor, not the sidebar, menus or the value viewer.
 - `cmd-P` does not find tables in system schemas.
 - `cmd-S` in a query tab whose save failed or conflicts says nothing: the bar over the editor has the buttons.
 - In manual commit every query opens a transaction, a plain SELECT too, and it stays open until Commit or Roll back (DECISIONS 42).
-- In **Filter schemas** the arrows go from schema to schema, not into an open one's tables: use the table search or `cmd-P`.
 - A conflict cannot say whether the row at the key is the same one updated or another one (DECISIONS 43).
 - Find marks and steps through the first 10,000 matches; Replace all takes every one.
 - A restore stopped at the very moment it commits may have been saved; the message says so.

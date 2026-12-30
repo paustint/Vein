@@ -163,6 +163,8 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
     t.data.required = move required
     let json = t.json_columns()
     t.data.long = [json.contains(name) for name in t.data.columns]
+    t.data.picks = []
+    for c in 0..t.data.columns.len() { t.data.picks.push(t.value_kind(c) is .Bool | .Enum) }
     t.data.links = if t.fks.is_empty() { [] } else { [t.fks.any({ k => k.columns.contains(name) }) for name in t.data.columns] }
     t.data.keys = []
     if t.meta is .Some(m) { t.data.keys = [m.key.contains(name) for name in t.data.columns] }

@@ -67,6 +67,8 @@ pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.E
         .Pointer { phase, x, y, ox, oy, w, h, clicks, right, shift, cmd } => {
             s.view_w = w
             s.view_h = h
+            s.at_x = ox
+            s.at_y = oy
             match phase {
                 .Down => press(mut s, d, x, y, ox, oy, clicks, right, shift, cmd, mut out)
                 .Move => drag(mut s, d, x, y)
@@ -82,9 +84,11 @@ pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.E
                 scrolled = true
             }
         }
-        .Key { key, shift, cmd, w, h } => {
+        .Key { key, shift, cmd, w, h, ox, oy } => {
             s.view_w = w
             s.view_h = h
+            s.at_x = ox
+            s.at_y = oy
             keyboard(mut s, d, key, shift, cmd, mut out)
             scrolled = true
         }
@@ -96,6 +100,7 @@ pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.E
                 s.editing = .Some(grid.Editing { row, col, draft: move text, original: move original, dirty: true })
             }
         }
+        .EditCell => begin_edit(mut s, d, mut out, true)
         .CommitEdit { advance } => {
             if s.editing is .Some(_) {
                 commit(mut s, d, mut out)
@@ -632,13 +637,22 @@ priv fn refusal(d: grid.Data, row: u64, col: u64) -> Option<str> {
 /// Characters of a value that can still be read in a cell of the usual width.
 priv const READ_IN_CELL: u64 = 60
 
-priv fn begin_edit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
+priv fn begin_edit(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>, typed: bool = false) {
     if s.cleared { return }
     let row = s.cursor.row
     let col = s.cursor.col
     if row >= d.rows.len() || col >= d.columns.len() { return }
     let original = d.value(row, col)
     let refused = refusal(d, row, col)
+    if !typed && d.is_picked(col) && refused is .None {
+        ensure_row(mut s, d)
+        ensure_col(mut s, d)
+        s.anchor = s.cursor
+        s.kind = .Cells
+        let (x, y) = s.under(d, row, col)
+        out.push(.PickRequested { row, col, x: s.at_x + x, y: s.at_y + y })
+        return
+    }
     // The one-line field rewrites tabs and line separators and drops control
     // characters: a value it would change is shown instead, and so is one that
     // cannot be edited but is too long to read in its cell.

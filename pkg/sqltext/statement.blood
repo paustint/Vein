@@ -80,7 +80,7 @@ priv fn may_write(words: Vec<Word>, sql: str) -> bool {
     if words[0].text == "prepare" { return false }
     if words_write(words, sql) { return true }
     // Plain EXPLAIN runs nothing.
-    if words[0].text == "explain" && !has_analyze(words, sql) { return false }
+    if words[0].text == "explain" && !has_analyze(words) { return false }
     for i in 1..words.len() {
         if words[i].text != "(" { continue }
         let name: view str = words[i - 1].text
@@ -165,7 +165,7 @@ pub fn find_hazards(sql: str) -> Vec<HazardFinding> {
     for words in statement_words(sql) {
         let statement = Statement { start: words[0].start, end: words[words.len() - 1].end }
         // Plain EXPLAIN does not execute.
-        if words[0].text == "explain" && !has_analyze(words, sql) { continue }
+        if words[0].text == "explain" && !has_analyze(words) { continue }
         let first: view str = words[0].text
         if first == "drop" { out.push(HazardFinding { hazard: .Drop, statement }) }
         if first == "truncate" { out.push(HazardFinding { hazard: .Truncate, statement }) }
@@ -230,7 +230,7 @@ priv fn words_write(words: Vec<Word>, sql: str) -> bool {
     // Words that are not SQL at all (a lone string or name) change nothing.
     if first.is_empty() || first == ";" { return false }
     if !reads.contains(first) { return true }
-    if first == "explain" && !has_analyze(words, sql) { return false }
+    if first == "explain" && !has_analyze(words) { return false }
     for i in 0..words.len() {
         let text: view str = words[i].text
         if text == "insert" || text == "delete" || text == "merge" || text == "into" { return true }
@@ -245,14 +245,46 @@ priv fn word_is(words: Vec<Word>, i: u64, text: str) -> bool {
     i < words.len() && words[i].text == text
 }
 
-priv fn has_analyze(words: Vec<Word>, sql: str) -> bool {
-    // An option may be written as a quoted name, which is not among the words.
-    let quoted = sql[words[0].start..words[words.len() - 1].end]
-    if quoted.contains("\"analyze\"") || quoted.contains("\"analyse\"") { return true }
-    for w in words {
-        if w.text == "analyze" || w.text == "analyse" { return true }
+/// Whether an EXPLAIN may run its statement: all but those known only to plan it.
+priv fn has_analyze(words: Vec<Word>) -> bool { !plans_only(words) }
+
+/// Options of EXPLAIN that do not make it run anything.
+priv const PLAN_OPTIONS: str = " verbose costs settings generic_plan buffers wal timing summary format memory "
+
+/// What EXPLAIN takes, so that whatever follows it is that statement's own.
+priv const EXPLAINED: str = " select insert update delete merge with values create declare execute refresh table "
+
+/// Whether this is an EXPLAIN that only plans. An option not known here, a quoted one
+/// among them, may be `analyze` written another way: then it is not.
+priv fn plans_only(words: Vec<Word>) -> bool {
+    if !word_is(words, 0, "explain") { return false }
+    let at: u64 = 1
+    let opens = word_is(words, 1, "(") && words.len() > 2
+    // Not options but a query in brackets.
+    if opens && (word_is(words, 2, "(") || word_is(words, 2, "select") || word_is(words, 2, "with") || word_is(words, 2, "values") || word_is(words, 2, "table")) { return true }
+    if opens {
+        at = 2
+        let name = true
+        while at < words.len() && words[at].text != ")" {
+            let text: view str = words[at].text
+            if name && (text.is_empty() || !PLAN_OPTIONS.contains(" $text ")) { return false }
+            name = text == ","
+            at += 1
+        }
+        at += 1
+    } else if word_is(words, 1, "verbose") {
+        at = 2
     }
-    false
+    if at >= words.len() || words[at].text.is_empty() { return false }
+    let text: view str = words[at].text
+    text == "(" || EXPLAINED.contains(" $text ")
+}
+
+/// Whether all of `sql` is EXPLAINs that run nothing.
+pub fn only_plans(sql: str) -> bool {
+    let all = statement_words(sql)
+    for words in all { if !plans_only(words) { return false } }
+    !all.is_empty()
 }
 
 /// `ALTER .. DROP` that removes something holding data or rules; dropping a default,

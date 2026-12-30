@@ -34,6 +34,16 @@ pub struct ImportPlan {
     /// Table columns that hold JSON: a JSON file's strings stay JSON for them.
     priv json: Vec<str> = []
     pub error: str = ""
+    pub modified: i64 = 0
+    /// Bytes of the file. When only its start was read, it is too large to be staged.
+    pub size: u64 = 0
+    pub partial: bool = false
+    /// Goes straight into the table instead of being staged (IO-07).
+    pub direct: bool = false
+    pub confirmed: bool = false
+    pub run: Option<app.CopyRun> = .None
+    /// What became of it, or what has to be answered first.
+    pub note: str = ""
 }
 
 pub fn ImportPlan.is_json(p: app.ImportPlan) -> bool { std.text.ascii_lower_str(p.path.clone()).ends_with(".json") }
@@ -83,7 +93,7 @@ priv fn parsed(p: app.ImportPlan) -> Result<sqltext.ImportTable, str> {
         null_text: if p.null_rule is .Never { .None } else { .Some(p.null_text.clone()) }
         quoted_null: p.null_rule is .Quoted
     }
-    let table = sqltext.parse_csv(p.text, options) catch { sqltext.CsvError { line, .. } => return .Err("Invalid CSV at line $line") }
+    let table = sqltext.parse_csv(p.text, options) catch { sqltext.CsvError { line, fault } => return .Err(sqltext.CsvError { line, fault }.words()) }
     .Ok(move table)
 }
 
@@ -123,8 +133,8 @@ pub fn reparse(mut p: app.ImportPlan, targets: Vec<str>) {
     }
 }
 
-pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>, move json: Vec<str> = []) -> app.ImportPlan {
-    let p = app.ImportPlan { tab, path: path.clone(), text: text.clone(), json: move json }
+pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>, move json: Vec<str> = [], size: u64 = 0, modified: i64 = 0, partial: bool = false) -> app.ImportPlan {
+    let p = app.ImportPlan { tab, path: path.clone(), text: text.clone(), json: move json, size, modified, partial, direct: partial }
     app.reparse(mut p, targets)
     p
 }
@@ -137,13 +147,11 @@ pub fn set_target(mut p: app.ImportPlan, col: u64, name: str) {
 
 priv fn file_name(path: str) -> str { app.file_title(path) }
 
-/// Turns the file into staged inserts, for review before applying.
-/// Answers why not when the file does not fit the table.
-pub fn stage_import(mut t: app.TableTab, p: app.ImportPlan) -> Option<str> {
+/// Why the file, as it is mapped, does not fit the table.
+pub fn import_refusal(t: app.TableTab, p: app.ImportPlan) -> Option<str> {
     if t.applying { return .Some("Wait for the changes being applied") }
     if !t.editable() { return .Some("This table is read-only") }
-    let table = match parsed(p) { .Ok(table) => table, .Err(reason) => return .Some(reason.clone()) }
-    if table.columns.len() != p.mapping.len() { return .Some("Preview the file again") }
+    if !p.error.is_empty() { return .Some(p.error.clone()) }
     let used: Vec<str> = []
     for c in 0..p.mapping.len() {
         let name = p.mapping[c].clone()
@@ -158,7 +166,16 @@ pub fn stage_import(mut t: app.TableTab, p: app.ImportPlan) -> Option<str> {
         used.push(move name)
     }
     if used.is_empty() { return .Some("Map at least one column: none of the file's names match the table") }
-    if table.rows.is_empty() { return .Some("The file has no rows") }
+    if p.total == 0 { return .Some("The file has no rows") }
+    .None
+}
+
+/// Turns the file into staged inserts, for review before applying.
+/// Answers why not when the file does not fit the table.
+pub fn stage_import(mut t: app.TableTab, p: app.ImportPlan) -> Option<str> {
+    if app.import_refusal(t, p) is .Some(why) { return .Some(why.clone()) }
+    let table = match parsed(p) { .Ok(table) => table, .Err(reason) => return .Some(reason.clone()) }
+    if table.columns.len() != p.mapping.len() { return .Some("Preview the file again") }
     let source = file_name(p.path)
     t.staged.remember()
     for r in 0..table.rows.len() {
@@ -179,7 +196,14 @@ pub fn stage_import(mut t: app.TableTab, p: app.ImportPlan) -> Option<str> {
 pub fn edit_import(mut w: app.Win, body: |mut app.ImportPlan| -> ()) {
     let .Some(plan) = std.mem.replace(mut w.import_plan, .None) else { return }
     let p = move plan
+    // What is being sent stays as it was looked at.
+    if p.run.is_some() {
+        w.import_plan = .Some(move p)
+        return
+    }
     if w.find_tab(p.tab) is .Some(t) {
+        p.note = ""
+        p.confirmed = false
         body(mut p)
         app.reparse(mut p, w.tabs[t].table.data.columns)
         w.import_plan = .Some(move p)
@@ -203,7 +227,7 @@ priv fn shown(value: Option<str>) -> str {
 }
 
 pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.View<app.Act>) {
-    app.dialog_head(mut v, "Import rows", "From a .csv, .tsv or .json file. Rows are staged for review, not written.", l)
+    app.dialog_head(mut v, "Import rows", if w.import_plan is .Some(p) && p.direct { "The rows of this file go straight into the table: all of them, or none." } else { "From a .csv, .tsv or .json file. Rows are staged for review, not written." }, l)
     v.field("path", "File path", path, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.DialogPath { text: x } })
     v.on_key(.Enter, ui.Mods {}, app.Act.Import)
     let ready = w.current_plan()
@@ -231,8 +255,11 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
                     }
                 }
             }
+            if !p.is_json() {
+                app.check(mut v, "direct", if p.partial { "Straight into the table, without staging: at ${app.file_size(p.size)} the file is too large to review" } else { "Straight into the table, without staging (faster for many rows)" }, p.direct, l, .ImportDirect)
+            }
             if !p.error.is_empty() { app.text_line(mut v, "parse", p.error, l.bad) }
-            v.scroll("plan", ui.Box { h: .Fixed(std.f32.max(v.vp().h - 380.0, 160.0)) }) { mut v =>
+            v.scroll("plan", ui.Box { h: .Fixed(std.f32.max(v.vp().h - 430.0, 160.0)) }) { mut v =>
                 app.text_line(mut v, "mapping", "File column → table column (click to change)", l.note)
                 for c in 0..p.columns.len() {
                     let target = if p.mapping[c].is_empty() { "(leave out)" } else { p.mapping[c].clone() }
@@ -252,7 +279,7 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
                     }
                 }
                 let count = std.num.min(p.total, app.PREVIEW_ROWS)
-                app.text_line(mut v, "preview", "First $count of ${p.total} rows", l.note)
+                app.text_line(mut v, "preview", if p.partial { "The first $count rows" } else { "First $count of ${p.total} rows" }, l.note)
                 for r in 0..p.sample.len() {
                     let cells: Vec<str> = []
                     for c in 0..p.sample[r].len() {
@@ -263,9 +290,26 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
             }
         }
     }
-    app.text_line(mut v, "error", error, l.bad)
+    let run: Option<app.CopyRun> = .None
+    let direct = false
+    let note = ""
+    if ready { if w.import_plan is .Some(p) {
+        direct = p.direct
+        note = p.note.clone()
+        if p.run is .Some(r) { run = .Some(app.CopyRun { job: r.job, done: r.done, total: r.total, stopping: r.stopping }) }
+    } }
+    if run is .Some(r) {
+        let waits = w.blocked is .Some(b) && b.job == r.job
+        let far = if r.total == 0 { 0 } else { r.done * 100 / r.total }
+        app.text_line(mut v, "progress", if r.stopping { "Stopping…" } else if waits { "Waiting for a lock on the table" } else if r.done >= r.total && r.total > 0 { "All of the file was sent: the server is finishing" } else { "Importing… $far% of ${app.file_size(r.total)}" }, l.note)
+        app.dialog_actions(mut v) { mut v =>
+            app.button(mut v, "stop", "Stop", l.outline, .Cancel)
+        }
+        return
+    }
+    app.text_line(mut v, "error", if note.is_empty() { error } else { note }, l.bad)
     app.dialog_actions(mut v) { mut v =>
-        let label = if ready { "Stage rows" } else { "Preview" }
+        let label = if ready && direct { "Import" } else if ready { "Stage rows" } else { "Preview" }
         app.browse_button(mut v, l)
         app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
         app.button(mut v, "import", label, l.primary, .Import)

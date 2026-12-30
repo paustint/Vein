@@ -62,3 +62,7 @@ a patch over the toolkit, see `vendor/README.md`.
 - [ ] Traffic lights sit centred in the title row, stay there after resizing, connecting
       (the title changes) and full screen; controls beside them are clickable.
 - [ ] `scripts/mac-app.sh` builds, the app starts from Finder and connects (also over TLS).
+- [ ] Browse… for the SSH key opens in `~/.ssh` (hidden folders show with cmd-shift-.), for the certificate and the saved-query folder too.
+- [ ] A tunnel with a port and a key file from the form; one whose key has a passphrase works once it is in the agent (`ssh-add --apple-use-keychain`).
+- [ ] The lists for booleans, enums and dates open at their cell, by Return and by double-click.
+- [ ] A CSV of some hundred MB imports with the window responsive, and Stop ends it at once.

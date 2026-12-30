@@ -143,6 +143,7 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
                 }
                 if !(w.conn is .Connected) { lost_banner(w, l, mut v) }
                 else if w.unstopped is .Some(u) { unstopped_banner(u, l, mut v) }
+                else if w.blocked is .Some(b) { blocked_banner(b, l, mut v) }
                 workspace(s, i, l, mut v)
             } else {
                 app.connect_screen(s, i, l, mut v)
@@ -237,15 +238,24 @@ priv fn unstopped_banner(u: app.Unstopped, l: app.Look, mut v: ui.View<app.Act>)
     v.row("banner", ui.Box { h: .Fixed(BANNER_H), gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         theme.icon(mut v, "icon", .CircleAlert, theme.ACCENT_TEXT, 15.0)
         v.row("text", ui.Box { h: .Hug }) { mut v => v.text("t", u.text, l.text) }
-        if !u.commit { app.button(mut v, "again", "Stop again", l.outline, .Cancel) }
+        if !u.commit { app.button(mut v, "again", "Stop again", l.outline, .StopAgain { job: u.job }) }
         app.button(mut v, "leave", "Disconnect", l.danger, .Disconnect)
+    }
+}
+
+/// Over a workspace whose statement waits for somebody else, and all behind it.
+priv fn blocked_banner(b: app.Blocked, l: app.Look, mut v: ui.View<app.Act>) {
+    v.row("banner", ui.Box { h: .Fixed(BANNER_H), gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        theme.icon(mut v, "icon", .Lock, theme.ACCENT_TEXT, 15.0)
+        v.row("text", ui.Box { h: .Hug }) { mut v => v.text("t", b.text, l.text) }
+        app.button(mut v, "stop", "Stop waiting", l.outline, .StopAgain { job: b.job })
     }
 }
 
 /// How far down the bars over the page reach: the title, and the line or banner under it.
 priv fn bars_end(w: app.Win) -> f32 {
     let line: f32 = if w.conn is .Connected && app.env_mark(w.profile.env).is_some() { 2.0 } else { 0.0 }
-    theme.TITLE_H + 1.0 + if !(w.conn is .Connected) { BANNER_H } else if w.unstopped.is_some() { line + BANNER_H } else { line }
+    theme.TITLE_H + 1.0 + if !(w.conn is .Connected) { BANNER_H } else if w.unstopped.is_some() || w.blocked.is_some() { line + BANNER_H } else { line }
 }
 
 /// Between a bar and what hangs from it.

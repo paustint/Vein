@@ -78,6 +78,51 @@ test "[CAT-05] filter the schema list, pin and hide schemas, and keep that per c
     }
 }
 
+test "[CAT-05] from the schema filter the arrows go on into an open schema's tables, and Return opens one" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_br_steps", "create schema shop; create schema stock; create table shop.a_first(id int primary key); create table shop.b_second(id int primary key); create table stock.crate(id int primary key); do $$$$ begin for n in 1..80 loop execute format('create table stock.more_%s(id int)', lpad(n::text, 2, '0')); end loop; end $$$$")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_br_steps")
+        t.cmd('l')
+        t.type_text("s*o*")
+        // Closed schemas are stepped over whole.
+        assert br_listed(t).len() == 2
+        t.key(.Enter)
+        assert t.expanded("shop") && t.shows("a_first")
+        t.key(.Down)
+        t.key(.Down)
+        assert app.cursor_relation(t.s.app, 0) is .Some(r) && r.name == "b_second"
+        // On to the next schema and back up again.
+        t.key(.Down)
+        assert app.cursor_relation(t.s.app, 0) is .None && t.s.app.windows[0].sidebar.cursor == .Some(1)
+        t.key(.Up)
+        t.key(.Enter)
+        let w = t.s.app.windows[0]
+        assert w.tabs.len() == 1 && w.tabs[0].title == "shop.b_second" && w.sidebar.open.len() == 1
+        // The list follows the cursor down a long schema, and stops at its end.
+        t.cmd('l')
+        t.key(.Down)
+        t.key(.Enter)
+        assert t.expanded("stock") && !t.shows("more_80")
+        for _ in 0..90 { t.key(.Down) }
+        assert t.shows("more_80") && app.cursor_relation(t.s.app, 0) is .Some(r) && r.name == "more_80"
+        t.key(.Enter)
+        assert t.s.app.windows[0].tabs[1].title == "stock.more_80"
+        // A schema that is closed takes the cursor with it.
+        t.fill(testkit.filter_field(), "shop")
+        t.key(.Down)
+        assert app.cursor_relation(t.s.app, 0) is .Some(_)
+        t.key(.Up)
+        t.key(.Enter)
+        t.key(.Down)
+        assert !t.expanded("shop") && app.cursor_relation(t.s.app, 0) is .None
+        dl_drop("dbx_br_steps")
+    }
+}
+
 test "[WIN-03] cmd-P finds tables on the server, schemas, scratch files and commands by keyboard" {
     provide { pq.Libpq, std.sys.Host } {
         br_seed("dbx_br_palette")

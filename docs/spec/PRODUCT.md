@@ -25,6 +25,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CONN-07 | P0 | Connect and disconnect never freeze the UI; lost connection is shown, while idle too and with the transaction it took, and can be reconnected; nothing is run again by itself |
 | CONN-08 | P1 | Test connection: tries the form's settings on a connection of its own, says what came of it, and can be stopped |
 | CONN-09 | P1 | The connection menu lists the server's databases, asked for when it opens; one is switched to under the same guards as disconnecting, or opened in a new window. A saved connection opens in a new window while connected |
+| CONN-10 | P1 | SSH port and identity file in the form, over what `~/.ssh/config` says; empty means what it says |
 
 ## Windows and navigation (WIN)
 | ID | P | Requirement |
@@ -45,7 +46,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CAT-02 | P0 | Load a schema's relations only when it is expanded |
 | CAT-03 | P0 | Load columns/indexes/constraints only when a table is opened |
 | CAT-04 | P0 | Search tables across all schemas with one bounded server-side query, independent of what is loaded |
-| CAT-05 | P0 | Filter the schema list; pin and hide schemas per connection |
+| CAT-05 | P0 | Filter the schema list; pin and hide schemas per connection. From the filter the arrows go through open schemas' tables too, and Return opens one |
 | CAT-06 | P1 | On-disk catalog cache shown instantly, refreshed in background; manual refresh |
 | CAT-07 | P1 | Structure view: columns, indexes, constraints, foreign keys, triggers, comments, partitions, estimated rows and sizes, DDL; every line can be copied. Read only when it is opened |
 | CAT-08 | P2 | Views, functions, sequences, types, extensions in the tree |
@@ -72,6 +73,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | DATA-14 | P1 | A filter is changed in place; one the server refuses goes on being edited, over the rows of before |
 | DATA-15 | P1 | From a row to the rows of other tables that point at it. The keys are read when first asked for |
 | DATA-16 | P1 | Record sidebar: resizable, texts of several lines edited in place, empty text and NULL told apart |
+| DATA-17 | P1 | What waits for a lock says so, for which table or statement and who holds it, and can be stopped. Opening a locked table leaves the other tabs usable |
 
 ## Editing and transactions (EDIT)
 | ID | P | Requirement |
@@ -88,6 +90,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | EDIT-10 | P1 | A conflict is settled per row (theirs or mine), without discarding the rest or writing over anything unseen; the whole row now at the key is shown, and changing it takes an action that says it may be another record |
 | EDIT-11 | P1 | cmd-V stages a single value in the selected cell or block; rows still paste as new rows |
 | EDIT-12 | P1 | Redo for staged changes, and revert of single cells and rows, itself undoable |
+| EDIT-13 | P1 | Cells that hold a boolean, an enum or a date offer their values: true and false, the labels, now and today as the server has them; NULL where it is allowed. An enum's labels are read when first asked for |
 
 ## SQL and scratch files (SQL)
 | ID | P | Requirement |
@@ -123,7 +126,8 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | IO-03 | P1 | Export table/query (with current filter) to CSV, JSON, SQL, streamed |
 | IO-04 | P1 | Import CSV and JSON: preview, column mapping, NULL vs empty control, one transaction, error with line number |
 | IO-05 | P1 | pg_dump / pg_restore wrapper with version check, showing the exact command |
-| IO-06 | P1 | File paths for import, export, dump, restore and SQL files can be picked in the system's Open and Save panels |
+| IO-06 | P1 | File paths for import, export, dump, restore and SQL files, for the connection's key and certificate and for the folder of saved queries can be picked in the system's Open and Save panels |
+| IO-07 | P1 | A CSV file goes straight into its table with COPY, however large: read piece by piece, all rows or none, an error with the line in the file, progress, stoppable |
 
 ## Safety (SAFE)
 | ID | P | Requirement |

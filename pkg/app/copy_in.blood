@@ -1,0 +1,134 @@
+/// An import that goes straight into the table (IO-07): one `COPY`, fed from the file as the
+/// server takes it. All of the rows or none are written, and nothing is staged.
+namespace app
+
+/// An import under way.
+pub struct CopyRun {
+    pub job: u64
+    pub done: u64 = 0
+    pub total: u64 = 0
+    pub stopping: bool = false
+}
+
+/// `n` bytes, in the largest unit that says it.
+pub fn file_size(n: u64) -> str {
+    if n < 1000 { return "$n bytes" }
+    if n < 1000000 { return "${n / 1000} kB" }
+    if n < 1000000000 { return "${n / 1000000} MB" }
+    "${n / 1000000000}.${n / 100000000 % 10} GB"
+}
+
+/// The statement and what it is fed with.
+priv fn copy_statement(rel: model.Relation, p: app.ImportPlan) -> dbcore.Statement {
+    let names: Vec<str> = []
+    let picks: Vec<u64> = []
+    for c in 0..p.mapping.len() {
+        if p.mapping[c].is_empty() { continue }
+        names.push(sqltext.quote_ident(p.mapping[c]) catch { sqltext.NulByte { .. } => "\"\"" })
+        picks.push(c)
+    }
+    let sql = "copy ${model.relation_name(rel)} (${std.text.join(names, ", ")}) from stdin"
+    let from = dbcore.ImportFrom {
+        path: p.path.clone()
+        name: app.file_title(p.path)
+        size: p.size
+        modified: p.modified
+        delimiter: p.separator()
+        header: p.header
+        null_text: if p.null_rule is .Never { .None } else { .Some(p.null_text.clone()) }
+        quoted_null: p.null_rule is .Quoted
+        width: p.columns.len()
+        picks: move picks
+    }
+    // Inside an open transaction a failure takes back its own rows and nothing else.
+    dbcore.Statement { sql: move sql, import: .Some(move from), keep_tx: true }
+}
+
+/// Sends the file, once whatever has to be asked was answered.
+pub fn start_copy(mut x: app.Ctx, mut w: app.Win) {
+    let .Some(plan) = std.mem.replace(mut w.import_plan, .None) else { return }
+    let p = move plan
+    let .Some(t) = w.find_tab(p.tab) else { return }
+    let refusal = if !(w.conn is .Connected) { "Not connected" }
+        else if w.locked() { "This connection is read-only" }
+        else if w.apply.is_some() { "Wait for the changes being applied" }
+        else if !w.tabs[t].table.staged.is_empty() { "Apply or discard the staged changes of the table first" }
+        else { app.import_refusal(w.tabs[t].table, p) ?? "" }
+    if p.run.is_some() {}
+    else if !refusal.is_empty() { p.note = move refusal }
+    else if w.profile.production() && !p.confirmed {
+        p.confirmed = true
+        p.note = "This writes to ${w.tabs[t].table.rel.name} on the PRODUCTION database ${w.profile.dbname}. Press Import again to do it."
+    } else {
+        let statement = copy_statement(w.tabs[t].table.rel, p)
+        app.begin_if_manual(mut x, mut w, statement.sql)
+        let job = app.send(mut x, w, w.session_key(), .Edit, move statement, .CopyIn { tab: p.tab })
+        p.run = .Some(app.CopyRun { job, total: p.size })
+        p.note = ""
+        p.confirmed = false
+    }
+    w.import_plan = .Some(move p)
+}
+
+/// The job of the import on screen, or 0.
+pub fn Win.copying(w: app.Win) -> u64 {
+    if !(w.dialog is .Import { .. }) { return 0 }
+    if w.import_plan is .Some(p) && p.run is .Some(r) { r.job } else { 0 }
+}
+
+priv fn change_run(mut w: app.Win, body: |mut app.CopyRun| -> ()) {
+    let .Some(plan) = std.mem.replace(mut w.import_plan, .None) else { return }
+    let p = move plan
+    if std.mem.replace(mut p.run, .None) is .Some(r) {
+        let run = move r
+        body(mut run)
+        p.run = .Some(move run)
+    }
+    w.import_plan = .Some(move p)
+}
+
+pub fn copy_went_on(mut w: app.Win, job: u64, done: u64, total: u64) {
+    if w.copying() == job && job != 0 { change_run(mut w, { mut r => {
+        r.done = done
+        r.total = total
+    } }) }
+}
+
+pub fn copy_stops(mut w: app.Win) { change_run(mut w, { mut r => r.stopping = true }) }
+
+/// The server's answer. The dialog stays with the reason when nothing was imported, so that
+/// the file can be mended and tried again.
+pub fn copy_done(mut x: app.Ctx, mut w: app.Win, tab: u64, job: u64, results: Vec<dbcore.ResultSet>, unknown: str) {
+    let mine = w.copying() == job
+    let failure = dbcore.first_error(results)
+    if failure is .Some(e) {
+        let stopped = e.sqlstate == "57014"
+        let more = if e.detail.is_empty() { "" } else { " (${grid.display_text(e.detail, 200)})" }
+        let said = if !unknown.is_empty() { "$unknown (${e.message})" } else if stopped { "Stopped: nothing was imported" } else { "Nothing was imported. ${e.message}$more" }
+        if mine && std.mem.replace(mut w.import_plan, .None) is .Some(plan) {
+            let p = move plan
+            // The dialog goes with the connection.
+            if e.sqlstate.starts_with("08") { w.status = said.clone() }
+            // Another file than was shown has to be looked at again.
+            if e.sqlstate == "58030" { w.dialog = .Import { tab: p.tab, path: p.path.clone(), error: said.clone() } }
+            else {
+                p.run = .None
+                p.note = said.clone()
+                w.import_plan = .Some(move p)
+            }
+        } else { w.status = said.clone() }
+        return
+    }
+    let n: i64 = 0
+    for r in results { n += r.affected }
+    let count = std.num.max(n, 0).to_u64()
+    if mine {
+        w.import_plan = .None
+        w.dialog = .Closed
+    }
+    let .Some(i) = w.find_tab(tab) else { return }
+    let rows = if count == 1 { "1 row" } else { "${app.grouped(count)} rows" }
+    w.status = "$rows imported into ${w.tabs[i].table.rel.name}${if w.tx is .Idle { "" } else { ". Commit to keep them" }}"
+    w.tabs[i].table.forget_count()
+    app.load_page(mut x, mut w, i)
+}

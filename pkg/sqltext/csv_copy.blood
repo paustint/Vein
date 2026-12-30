@@ -1,0 +1,203 @@
+/// A CSV file turned into what `COPY … FROM STDIN` reads, a piece at a time (IO-07). It
+/// reads the file exactly as `parse_csv` does, but holds one record of it and no more.
+namespace sqltext
+
+pub struct CopyOptions {
+    pub csv: CsvOptions
+    /// Fields every record has to have.
+    pub width: u64
+    /// Which of them are sent, in the order of the statement's columns.
+    pub picks: Vec<u64>
+}
+
+@derive(Copy, Eq)
+priv enum CsvAt {
+    /// Before the first byte of a field.
+    Start
+    Bare
+    Quoted
+    /// After a quote inside a quoted field: it ended, or the quote stands for itself.
+    Quote
+}
+
+pub struct CopyStream {
+    priv options: CopyOptions
+    priv at: CsvAt = .Start
+    /// The record's fields, one after another, where each ends, and which were quoted.
+    priv text: std.bytes.Bytes
+    priv ends: Vec<u64> = []
+    priv marks: Vec<bool> = []
+    priv quoted: bool = false
+    priv wide: bool = false
+    priv line: u64 = 1
+    priv record_line: u64 = 1
+    priv open_line: u64 = 1
+    /// The byte before was a carriage return.
+    priv returned: bool = false
+    priv headed: bool = false
+    priv begun: bool = false
+    /// Records sent so far.
+    pub rows: u64 = 0
+    /// Where the distance between a record's number and its line changes.
+    priv shifts: Vec<(u64, u64)> = []
+}
+
+pub fn copy_stream(move options: CopyOptions) -> CopyStream { CopyStream { options, text: std.bytes.Bytes.new() } }
+
+/// The line of the file where the record sent as number `row`, from 1, starts.
+pub fn CopyStream.line_of(s: CopyStream, row: u64) -> u64 {
+    let by: u64 = 0
+    for k in 0..s.shifts.len() {
+        if s.shifts[k].0 > row { break }
+        by = s.shifts[k].1
+    }
+    row + by
+}
+
+/// Reads the next piece of the file; the records it completes are added to `out`. A byte
+/// order mark has to be whole in the first piece.
+pub fn CopyStream.feed(mut s: CopyStream, piece: [u8], mut out: std.bytes.Bytes) fails { CsvError } {
+    let i: u64 = 0
+    if !s.begun && piece.len() > 0 {
+        s.begun = true
+        if piece.len() >= 3 && piece[0] == 0xEFu8 && piece[1] == 0xBBu8 && piece[2] == 0xBFu8 { i = 3 }
+    }
+    let d = s.options.csv.delimiter
+    while i < piece.len() {
+        let c = piece[i]
+        i += 1
+        let after_return = s.returned
+        s.returned = c == '\r'
+        match s.at {
+            .Start | .Bare => {
+                if c == '\n' && after_return && s.at == .Start && s.ends.is_empty() { continue }
+                if c == d { s.end_field() }
+                else if c == '\n' || c == '\r' { s.end_record(mut out)? }
+                else if c == '"' {
+                    if s.at == .Bare { fail CsvError { line: s.line, fault: .BareQuote } }
+                    s.at = .Quoted
+                    s.quoted = true
+                    s.open_line = s.line
+                } else {
+                    s.at = .Bare
+                    s.push(c)
+                }
+            }
+            .Quoted => {
+                if c == '"' { s.at = .Quote }
+                else {
+                    if c == '\r' || (c == '\n' && !after_return) { s.line += 1 }
+                    s.push(c)
+                }
+            }
+            .Quote => {
+                if c == '"' {
+                    s.push(c)
+                    s.at = .Quoted
+                }
+                else if c == d { s.end_field() }
+                else if c == '\n' || c == '\r' { s.end_record(mut out)? }
+                else { fail CsvError { line: s.line, fault: .TextAfterQuote } }
+            }
+        }
+    }
+}
+
+/// The file has ended.
+pub fn CopyStream.finish(mut s: CopyStream, mut out: std.bytes.Bytes) fails { CsvError } {
+    if s.at == .Quoted { fail CsvError { line: s.open_line, fault: .UnterminatedQuote } }
+    if s.at == .Start && s.ends.is_empty() { return }
+    s.end_record(mut out)?
+}
+
+priv fn CopyStream.push(mut s: CopyStream, c: u8) {
+    if c >= 128 { s.wide = true }
+    s.text.push_byte(c)
+}
+
+priv fn CopyStream.end_field(mut s: CopyStream) {
+    s.ends.push(s.text.len())
+    s.marks.push(s.quoted)
+    s.quoted = false
+    s.at = .Start
+}
+
+priv fn CopyStream.end_record(mut s: CopyStream, mut out: std.bytes.Bytes) fails { CsvError } {
+    s.end_field()
+    let line = s.record_line
+    s.line += 1
+    s.record_line = s.line
+    let got = s.ends.len()
+    let blank = got == 1 && !s.marks[0] && s.text.is_empty()
+    let heads = s.options.csv.header && !s.headed
+    if !(blank && (heads || s.options.width > 1)) {
+        if got != s.options.width { fail CsvError { line, fault: .FieldCount { expected: s.options.width, got } } }
+        if s.wide {
+            let _ = std.bytes.to_str(s.text.view_of()) catch { std.Malformed { .. } => fail CsvError { line, fault: .NotUtf8 } }
+        }
+        if heads { s.headed = true } else { s.send(line, mut out) }
+    }
+    s.text.clear()
+    s.ends.clear()
+    s.marks.clear()
+    s.wide = false
+}
+
+priv fn CopyStream.send(mut s: CopyStream, line: u64, mut out: std.bytes.Bytes) {
+    s.rows += 1
+    let by = line - s.rows
+    if s.shifts.is_empty() || s.shifts[s.shifts.len() - 1].1 != by { s.shifts.push((s.rows, by)) }
+    let bytes = s.text.view_of()
+    for k in 0..s.options.picks.len() {
+        if k > 0 { out.push_byte('\t') }
+        let f = s.options.picks[k]
+        let from = if f == 0 { 0 } else { s.ends[f - 1] }
+        let to = s.ends[f]
+        if s.is_null(from, to, s.marks[f]) {
+            out.push_byte('\\')
+            out.push_byte('N')
+            continue
+        }
+        for i in from..to {
+            let c = bytes[i]
+            if c == '\\' || c == '\n' || c == '\r' || c == '\t' {
+                out.push_byte('\\')
+                out.push_byte(if c == '\n' { 'n' } else if c == '\r' { 'r' } else if c == '\t' { 't' } else { c })
+            } else { out.push_byte(c) }
+        }
+    }
+    out.push_byte('\n')
+}
+
+priv fn CopyStream.is_null(s: CopyStream, from: u64, to: u64, quoted: bool) -> bool {
+    let .Some(null) = s.options.csv.null_text else { return false }
+    if (quoted && !s.options.csv.quoted_null) || null.len() != to - from { return false }
+    let bytes = s.text.view_of()
+    for i in 0..null.len() { if bytes[from + i] != null.byte(i) { return false } }
+    true
+}
+
+/// As much of the start of a file as ends with a whole record.
+pub fn whole_records(text: str) -> str {
+    let end: u64 = 0
+    let inside = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '"' { inside = !inside }
+        if c == '\n' && !inside { end = i + 1 }
+    }
+    text[0..end].clone()
+}
+
+/// What is wrong with the file, in words.
+pub fn CsvError.words(e: CsvError) -> str {
+    let what = match e.fault {
+        .BadDelimiter => "this cannot stand between fields"
+        .UnterminatedQuote => "a quote opened here is never closed"
+        .TextAfterQuote => "text follows a closing quote"
+        .BareQuote => "a quote inside a field that is not quoted"
+        .FieldCount { expected, got } => "$got fields where $expected are expected"
+        .NotUtf8 => "the text is not UTF-8"
+    }
+    "Invalid CSV at line ${e.line}: $what"
+}

@@ -82,6 +82,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
             item(mut out, "Duplicate row", "", .DuplicateRow)
             item(mut out, "Delete rows", "cmd-Backspace", .DeleteRows)
             item(mut out, "Set cell to NULL", "", .SetNull)
+            item(mut out, "Set cell to: true, false, an enum's label, now…", "", .ShowContext { of: .Values })
             item(mut out, "Import CSV or JSON…", "", .ImportDialog)
         }
         item(mut out, "Undo the last staged change", "cmd-Z", .Undo)

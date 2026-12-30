@@ -1,14 +1,24 @@
 /// The system's own panels for a file to open or save, beside the typed path (IO-06).
 namespace app
 
+/// What a picked path is for: the dialog on screen, or a field of the connection form of
+/// that number (`Win.form_no`).
+@derive(Copy, Eq)
+pub enum PickFor { Dialog, SshKey { form: u64 }, RootCert { form: u64 } }
+
 /// What to ask the system for.
 pub struct PickFile {
     pub win: u64
+    pub to: app.PickFor = .Dialog
     pub save: bool = false
     pub title: str
     pub name: str = ""
     /// Without their dot; none for any file.
     pub kinds: Vec<str> = []
+    /// A folder is picked, not a file.
+    pub folder: bool = false
+    /// Where the panel starts, when that place is there; empty for wherever it was last.
+    pub start: str = ""
 }
 
 pub fn path_field_id() -> ui.Id { app.dialog_id().child("path") }
@@ -32,7 +42,27 @@ pub fn file_question(w: app.Win) -> Option<app.PickFile> {
             if dump.restore { return .Some(app.PickFile { win: w.id, title: "Restore a dump" }) }
             .Some(app.PickFile { win: w.id, save: true, title: "Dump to a file", name: file_part(dump.path), kinds: [if dump.custom { "dump" } else { "sql" }] })
         }
+        .Settings { folder, .. } => .Some(app.PickFile { win: w.id, title: "Folder for saved queries", folder: true, start: folder.trim().clone() })
         _ => .None
+    }
+}
+
+/// The question for a field of the connection form.
+pub fn form_question(w: app.Win, to: app.PickFor) -> Option<app.PickFile> {
+    match to {
+        .Dialog => .None
+        // Any file: private keys have no extension of their own.
+        .SshKey { .. } => .Some(app.PickFile { win: w.id, to, title: "SSH private key", start: "~/.ssh" })
+        .RootCert { .. } => .Some(app.PickFile { win: w.id, to, title: "SSL root certificate", kinds: ["crt", "pem", "cer"] })
+    }
+}
+
+/// Puts a picked path in the form's field, if that connection is still the one shown.
+pub fn form_picked(mut w: app.Win, to: app.PickFor, path: str) {
+    match to {
+        .Dialog => {}
+        .SshKey { form } => if form == w.form_no { w.form.ssh_key = path.clone() }
+        .RootCert { form } => if form == w.form_no { w.form.sslrootcert = path.clone() }
     }
 }
 

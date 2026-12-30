@@ -72,6 +72,23 @@ pub struct ExportTo {
     pub always: Vec<str> = []
 }
 
+/// The file that a `COPY … FROM STDIN` is fed from.
+pub struct ImportFrom {
+    pub path: str
+    /// What it is called where its lines are named.
+    pub name: str
+    /// Its size and when it was last changed, as it was previewed; 0 when that is not known.
+    pub size: u64 = 0
+    pub modified: i64 = 0
+    pub delimiter: u8
+    pub header: bool
+    pub null_text: Option<str>
+    pub quoted_null: bool
+    /// Fields of a record, and which of them go to the statement's columns.
+    pub width: u64
+    pub picks: Vec<u64>
+}
+
 @derive(Copy, Eq, Show)
 pub enum TxState { Idle, Active, InTransaction, Failed, Unknown }
 
@@ -93,6 +110,7 @@ pub struct Statement {
     pub params: Option<Vec<Option<str>>> = .None
     pub row_cap: u64 = 0
     pub export: Option<dbcore.ExportTo> = .None
+    pub import: Option<dbcore.ImportFrom> = .None
     /// Run so that the server refuses any write.
     pub read_only: bool = false
     /// Meant to run inside a transaction: not sent when none is open, so that it
@@ -126,8 +144,10 @@ pub enum Event {
     Lost { key: dbcore.ConnKey, message: str }
     /// Every cancel was sent and the statement goes on, or, with `why`, the last could
     /// not be delivered. The connection stays as it is until it is disconnected.
-    Unstopped { key: dbcore.ConnKey, why: str }
+    Unstopped { key: dbcore.ConnKey, job: u64, why: str }
     Finished { key: dbcore.ConnKey, job: u64, results: Vec<dbcore.ResultSet>, tx: dbcore.TxState, notices: str, ms: u64 }
+    /// How much of the file it is fed from has been sent.
+    Progress { key: dbcore.ConnKey, job: u64, done: u64, total: u64 }
     Logged { entry: dbcore.LogEntry }
 }
 

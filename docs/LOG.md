@@ -147,3 +147,12 @@ worst: a file's menu could delete a file of the same name in another folder, a r
 statement of another, and a connection that died while idle went on looking alive with its transaction. Tests in `testkit/review15_tests.blood`, `runtime/driver_tests.blood`
 and `perf/budget_tests.blood`; they were run against the code before the fixes and failed there, but for two that the Outcome names. Changed on purpose in older tests: R14 (what Stop means), Return in the
 completion tests, and the sockets watched while idle. Shortcuts for the page no longer work on the connect screen, so tests that pressed cmd-T there use the palette.
+
+## 2026-12-30 keys, values, locks and COPY
+All six findings of `reviews/2026-12-30-codex-fixes-review.md` were real; its Outcome lists each. Then five things from the gaps and limits lists: SSH port and key file
+(CONN-10), lists of values for booleans, enums and dates (EDIT-13), waiting for a lock said and stoppable (DATA-17), the arrows into open schemas (CAT-05) with
+Browse… for more paths (IO-06), and CSV straight into the table with COPY (IO-07). Found on the way: on a locked table only `pg_get_expr` on its defaults blocks the
+catalog; libpq keeps a COPY error to itself until the end, so the shim watches for the server's answer; a file changed to one of the same length passed for the one
+previewed, so its time counts too; a connection lost before the end of the file was said to be UNKNOWN when nothing can have been saved. The import dialog was
+rendered headless and looked at. Tests in `testkit/route_tests`, `values_tests`, `locks_tests`, `browse_tests`, `copy_tests`, `runtime/driver_tests`,
+`sqltext/csv_copy_tests` and `pq/shim_test.c`. Changed on purpose in older tests: A2 (the session is asked only when idle), CAT-03, and one that used a table lock to keep the session busy.

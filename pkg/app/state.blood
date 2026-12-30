@@ -52,6 +52,8 @@ pub struct Sidebar {
     pub search_job: u64 = 0
     /// The match the arrows went to; none until they are used, and then Enter opens the first.
     pub match_at: Option<u64> = .None
+    /// The table under the keyboard cursor, by oid, when it is on one of an open schema's.
+    pub cursor_rel: str = ""
     pub show_system: bool = false
     /// The Queries library is shown instead of the database.
     pub queries: bool = false
@@ -141,6 +143,23 @@ pub struct TableTab {
     pub backs: Option<Vec<model.ForeignKey>> = .None
     pub backs_job: u64 = 0
     pub backs_error: str = ""
+    /// Who holds the table so that it cannot be read, while that is waited for (DATA-17);
+    /// the question who does now, and when it is asked next.
+    pub lock_wait: Option<str> = .None
+    pub lock_job: u64 = 0
+    pub lock_next: u64 = 0
+    pub lock_step: u64 = 0
+    /// Reads that gave up on a lock nobody seemed to hold.
+    pub lock_tries: u64 = 0
+    /// The answer to who holds it that came with the columns.
+    pub holder: Option<Vec<Option<str>>> = .None
+    /// The labels of the enum that is being picked from (EDIT-13), the read that brings them
+    /// and the type it is of.
+    pub labels: Option<app.EnumLabels> = .None
+    pub labels_job: u64 = 0
+    pub labels_for: u32 = 0
+    /// The column whose labels the record sidebar lists; empty for none.
+    pub picking: str = ""
     /// Indexes, constraints and view text, loaded when the structure is first shown, and
     /// the read that will bring them. One that failed is not repeated by itself.
     pub parts: Option<Vec<model.StructurePart>> = .None
@@ -271,6 +290,8 @@ pub struct ConnForm {
     pub startup_sql: str = ""
     pub colour: str = ""
     pub ssh: str = ""
+    pub ssh_port: str = ""
+    pub ssh_key: str = ""
     /// Settings from a URL that have no field here.
     pub extra: Vec<model.ProfileParam> = []
     pub url: str = ""
@@ -287,6 +308,11 @@ pub struct ConnForm {
     /// Part of it was deleted, and which part cannot be told from the bullets: all of it was
     /// dropped. That is no wish to have none, so the keychain keeps what it holds.
     pub password_lost: bool = false
+    /// It was so since the form was opened: leaving the field empty after that is not to say
+    /// that the saved password is to go.
+    pub password_unsure: bool = false
+    /// The account that was said to be left behind without its password moving along.
+    pub leaving: str = ""
     /// `Ctx.password_at` when the password shown here was asked for.
     pub password_seen: u64 = 0
     /// Another account of the same role on the same server, whose password this uses.
@@ -415,6 +441,15 @@ pub struct Win {
     pub apply: Option<app.Apply> = .None
     /// Set from the moment Stop is known not to work until the statement ends.
     pub unstopped: Option<app.Unstopped> = .None
+    /// The server's process for the session, to ask whom it waits for.
+    pub session_pid: str = ""
+    /// The session's statement whose turn it is, when it is looked at next, and what it
+    /// waits for (DATA-17).
+    pub front_job: u64 = 0
+    pub front_next: u64 = 0
+    pub front_step: u64 = 0
+    pub blocked: Option<app.Blocked> = .None
+    pub blocked_job: u64 = 0
     /// A dump or restore still running behind its closed dialog; opening one shows it.
     pub tool: Option<app.Dump> = .None
     pub dialog: app.Dialog = .Closed
@@ -497,6 +532,11 @@ pub enum Purpose {
     Structure { tab: u64 }
     Storage { tab: u64 }
     Referencing { tab: u64 }
+    CopyIn { tab: u64 }
+    Labels { tab: u64, type_oid: u32 }
+    /// Who holds a table that is waited for, and whom the session's statement waits for.
+    Holder { tab: u64 }
+    Blockers { of: u64 }
     /// The oid of a table known by name.
     Resolve { tab: u64 }
     Startup
@@ -543,6 +583,8 @@ pub struct Pending {
 /// A statement that goes on in spite of Stop.
 pub struct Unstopped {
     pub text: str
+    /// The job that goes on: what Stop again is about, whatever is in front by then.
+    pub job: u64 = 0
     /// A commit is on its way: asking again does nothing.
     pub commit: bool = false
 }
@@ -594,7 +636,8 @@ pub enum Effect {
     ReadClock { win: u64 }
     SaveSession { json: str }
     /// Answers `TunnelReady` or `TunnelFailed`.
-    OpenTunnel { win: u64, tunnel: u64, ssh: str, host: str, port: u64 }
+    /// `ssh_port` 0 and an empty `key` leave both to ssh.
+    OpenTunnel { win: u64, tunnel: u64, ssh: str, ssh_port: u64, key: str, host: str, port: u64 }
     CloseTunnel { tunnel: u64 }
     /// Show the system's file panel; answers `FilePicked` unless it is cancelled.
     Pick { ask: app.PickFile }
@@ -859,6 +902,14 @@ pub enum Act {
     RecordNull { row: u64, id: str, col: u64, page: u64 }
     /// Makes a field that holds nothing hold empty text.
     RecordEmpty { row: u64, id: str, col: u64, page: u64 }
+    /// A value picked in the record sidebar.
+    RecordSet { row: u64, id: str, col: u64, page: u64, text: str }
+    /// Lists that column's labels under its field, or puts them away.
+    RecordPick { column: str }
+    /// A value picked from a cell's menu; `one` is that cell and not all that are selected.
+    CellSet { tab: u64, row: u64, col: u64, page: u64, value: str, one: bool }
+    /// Types into the cell after all.
+    CellType { tab: u64, row: u64, col: u64, page: u64 }
     /// The bar beside an editor: its first line, and where the thumb is held.
     EditorBar { tab: u64, top: u64, grab: Option<f32> }
     /// The bar under it: the first column shown.
@@ -898,6 +949,8 @@ pub enum Act {
     CopyCells
     CopySpecial
     ImportDialog
+    /// Stages the rows, or sends them straight into the table.
+    ImportDirect
     ImportHeader
     ImportNullRule
     ImportNullText { text: str }
@@ -912,10 +965,13 @@ pub enum Act {
     DialogPath { text: str }
     /// The system's file panel for the dialog on screen, and what was picked there.
     Browse
-    FilePicked { path: str }
+    /// The same for a field of the connection form.
+    BrowseForm { to: app.PickFor }
+    FilePicked { path: str, to: app.PickFor = .Dialog }
     Import
     Export { format: dbcore.ExportFormat }
-    ImportLoaded { tab: u64, run: u64, text: str }
+    /// `size` is the file's; `partial` that `text` is only its start.
+    ImportLoaded { tab: u64, run: u64, text: str, size: u64 = 0, modified: i64 = 0, partial: bool = false }
     ImportFailed { run: u64, reason: str }
     // Query tab
     Editor { tab: u64, msg: editor.Msg }
@@ -923,6 +979,8 @@ pub enum Act {
     RunAll
     ConfirmRun
     Cancel
+    /// Stops that job and nothing else.
+    StopAgain { job: u64 }
     ShowResult { index: u64 }
     OpenScratch { file: str }
     ScratchLoaded { file: str, text: str }
@@ -992,6 +1050,8 @@ pub enum Act {
     DdlTree
     DdlRun
     FormSsh { text: str }
+    FormSshPort { text: str }
+    FormSshKey { text: str }
     TunnelReady { tunnel: u64, port: u64 }
     TunnelFailed { tunnel: u64, message: str }
     /// It was ready, and ssh has ended since.
@@ -1160,7 +1220,8 @@ pub fn form_of(p: model.Profile) -> app.ConnForm {
         read_only: p.read_only
         folder: p.folder.clone()
         startup_sql: p.startup_sql.clone()
-        colour: p.colour.clone(), ssh: p.ssh.clone()
+        colour: p.colour.clone()
+        ssh: p.ssh.clone(), ssh_port: if p.ssh_port == 0 { "" } else { "${p.ssh_port}" }, ssh_key: p.ssh_key.clone()
         extra: model.copy_params(p.extra)
         advanced: !p.ssh.is_empty() || !p.sslrootcert.is_empty() || !p.startup_sql.is_empty()
     }
@@ -1188,7 +1249,8 @@ pub fn Win.tx_age(w: app.Win) -> str {
 
 /// Something is on screen that counts the seconds.
 pub fn Win.timing(w: app.Win) -> bool {
-    if w.in_transaction() { return true }
+    if w.in_transaction() || w.front_job != 0 { return true }
+    for t in w.tabs { if t.table.lock_wait is .Some(_) { return true } }
     for t in w.tabs { if t.kind is .Query && t.query.running && !t.query.waiting { return true } }
     false
 }

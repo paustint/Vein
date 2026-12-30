@@ -646,3 +646,61 @@ test "[CONN-07] A2 a session that ends while nothing runs is noticed from its so
         d.shutdown()
     }
 }
+
+priv fn copy_run(job: u64, sql: str, path: str) -> dbcore.Command {
+    let from = dbcore.ImportFrom { path: path.clone(), name: "in.csv", size: 0, delimiter: ',', header: true, null_text: .Some(""), quoted_null: false, width: 2, picks: [0, 1] }
+    dbcore.Command.Run { key: key(1), job, origin: .User, statement: dbcore.Statement { sql: sql.clone(), import: .Some(move from), keep_tx: true } }
+}
+
+test "[IO-07] a file is fed to COPY; a refused row is named by its line, and other connections go on meanwhile" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("in.csv")?
+        let text = std.bytes.Bytes.new()
+        text.push_str("a,b\n")
+        for i in 1u64..300001 { text.push_str("$i,\"x\ny\"\n") }
+        std.sys.write_text(path, text.to_str() ?? "")?
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(connect(2), mut events)
+        d.execute(run(1, 1, "create temp table \"t, line up\"(a int, b text)"), mut events)
+        d.run_until_idle(mut events)
+        events = []
+        d.execute(copy_run(2, "copy \"t, line up\" from stdin", path), mut events)
+        d.execute(run(2, 3, "select 1"), mut events)
+        d.run_until_idle(mut events)
+        assert finished(events) == [3, 2]
+        let told: u64 = 0
+        let last: u64 = 0
+        for e in events {
+            if e is .Progress { done, total, .. } {
+                assert done >= last && done <= total && total == text.len()
+                last = done
+                told += 1
+            }
+            if e is .Finished { job: 2, results, .. } { assert dbcore.first_error(results) is .None && results[0].affected == 300000 }
+        }
+        assert told > 0
+        // Two lines a row: the third row begins on the sixth line.
+        std.sys.write_text(path, "a,b\n1,\"x\ny\"\n2,\"x\ny\"\nz,1\n")?
+        events = []
+        d.execute(copy_run(4, "copy \"t, line up\" from stdin", path), mut events)
+        d.execute(run(1, 5, "select count(*) from \"t, line up\""), mut events)
+        d.run_until_idle(mut events)
+        let checked: u64 = 0
+        for e in events {
+            if e is .Finished { job: 4, results, .. } && dbcore.first_error(results) is .Some(why) {
+                assert why.message.starts_with("Line 6 of in.csv, column a: invalid input syntax")
+                checked += 1
+            }
+            if e is .Finished { job: 5, results, .. } && results[0].rows[0][0] is .Some(n) {
+                assert n == "300000"
+                checked += 1
+            }
+        }
+        assert checked == 2
+        d.shutdown()
+    }
+}

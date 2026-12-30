@@ -8,5 +8,6 @@ Package {
         Dep { name: "editor", allow_ffi: true }
         Dep { name: "pq", allow_ffi: true }
         Dep { name: "runtime", allow_ffi: true }
+        Dep { name: "sqltext" }
     ]
 }

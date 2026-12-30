@@ -42,6 +42,8 @@ pub struct Data {
     pub keys: Vec<bool> = []
     /// Columns whose values want the caller's big editor, likewise.
     pub long: Vec<bool> = []
+    /// Columns whose values the caller has a list of, to pick from instead of typing.
+    pub picks: Vec<bool> = []
     /// Columns that point at a row elsewhere: their values get an arrow that goes there.
     pub links: Vec<bool> = []
     /// What each row is, whatever its place: selection and the open editor follow it.
@@ -61,6 +63,8 @@ pub fn Data.is_numeric(d: grid.Data, col: u64) -> bool { col < d.numeric.len() &
 pub fn Data.is_key(d: grid.Data, col: u64) -> bool { col < d.keys.len() && d.keys[col] }
 
 pub fn Data.is_long(d: grid.Data, col: u64) -> bool { col < d.long.len() && d.long[col] }
+
+pub fn Data.is_picked(d: grid.Data, col: u64) -> bool { col < d.picks.len() && d.picks[col] }
 
 /// Whether the cell has an arrow to follow.
 pub fn Data.is_link(d: grid.Data, row: u64, col: u64) -> bool { col < d.links.len() && d.links[col] && row < d.rows.len() && col < d.rows[row].len() && d.rows[row][col] is .Some(_) }

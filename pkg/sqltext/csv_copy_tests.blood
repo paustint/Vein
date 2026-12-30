@@ -1,0 +1,99 @@
+namespace sqltext
+
+/// The rows as COPY's text format has them.
+priv fn cc_expected(t: ImportTable, picks: Vec<u64>) -> str {
+    let out = ""
+    for row in t.rows {
+        for k in 0..picks.len() {
+            if k > 0 { out.push("\t") }
+            match row[picks[k]] {
+                .None => out.push("\\N")
+                .Some(v) => out.push(v.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t"))
+            }
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// Fed in pieces of `size` bytes: what comes out with the lines of its rows, or the error.
+priv fn cc_streamed(input: str, options: CopyOptions, size: u64) -> (str, Vec<u64>, Option<CsvError>) {
+    let s = sqltext.copy_stream(CopyOptions { csv: CsvOptions { delimiter: options.csv.delimiter, header: options.csv.header, null_text: options.csv.null_text.clone(), quoted_null: options.csv.quoted_null }, width: options.width, picks: options.picks.clone() })
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(input)
+    let failed: Option<CsvError> = .None
+    let at: u64 = 0
+    // A byte order mark comes whole.
+    let next = std.num.max(size, 3)
+    while at < bytes.len() && failed is .None {
+        let to = std.num.min(at + next, bytes.len())
+        s.feed(bytes.view_of()[at..to], mut out) catch { CsvError { line, fault } => failed = .Some(CsvError { line, fault }) }
+        at = to
+        next = size
+    }
+    if failed is .None { s.finish(mut out) catch { CsvError { line, fault } => failed = .Some(CsvError { line, fault }) } }
+    (out.to_str() ?? "<bytes>", [s.line_of(r + 1) for r in 0..s.rows], failed)
+}
+
+test "[IO-07] a file read in pieces for COPY gives the rows, lines and errors that reading it whole does" {
+    let inputs: Vec<str> = [
+        ""
+        "a,b\n1,2\n"
+        "a,b\r\n1,2\r\n3,4"
+        "a,b\r1,2\r3,4\r"
+        "\u{FEFF}a,b\n1,\n,\"\"\n"
+        "\n\na,b\n\n1,2\n\n\n3,4\n\n"
+        "a,b\n\"x\ny\",\"q\"\"q\"\n3,\"\r\n\"\n5,\"\r\"\n7,8\n"
+        "a,b\nback\\slash,tab\there\n\\N,\\.\n"
+        "a,b\né,日本\n"
+        "a,b\n1,2,3\n"
+        "a,b\n1\n"
+        "a,b\n1,x\"y\n"
+        "a,b\n\"1\"x,2\n"
+        "a,b\n1,\"open\n2,3\n"
+        "a,b\n1,2\n3,"
+        "a,b\n1,2\n\"\",\"\""
+        "a,b"
+        "a,b\n1,\"2\""
+        "NULL,b\nNULL,\"NULL\"\n"
+    ]
+    for header in [true, false] { for quoted_null in [true, false] { for null_text in ["", "NULL"] { for input in inputs {
+        let csv = CsvOptions { header, quoted_null, null_text: .Some(null_text.clone()) }
+        let picks: Vec<u64> = [1, 0]
+        let options = CopyOptions { csv: CsvOptions { header, quoted_null, null_text: .Some(null_text.clone()) }, width: 2, picks: picks.clone() }
+        for size in [1u64, 2, 3, 7, 1000] {
+            let got = cc_streamed(input, options, size)
+            match try sqltext.parse_csv(input, csv) {
+                .Ok(t) => {
+                    assert got.2 is .None
+                    if t.columns.is_empty() { continue }
+                    assert got.0 == cc_expected(t, picks)
+                    assert got.1 == t.lines
+                }
+                .Err(e) => { assert got.2 == .Some(e) }
+            }
+        }
+    } } } }
+}
+
+test "[IO-07] a file of one column keeps its blank lines as rows, and bytes that are no text are named by line" {
+    let options = CopyOptions { csv: CsvOptions { null_text: .None }, width: 1, picks: [0] }
+    let got = cc_streamed("a\nx\n\ny\n", options, 2)
+    assert got.0 == "x\n\ny\n" && got.1 == [2, 3, 4]
+    let s = sqltext.copy_stream(CopyOptions { csv: CsvOptions {}, width: 1, picks: [0] })
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str("a\nfine\n")
+    bytes.push_byte(0xE9u8)
+    bytes.push_byte('\n')
+    let failed = false
+    s.feed(bytes.view_of(), mut out) catch { CsvError { line, fault } => {
+        failed = true
+        assert line == 3 && fault == .NotUtf8 && CsvError { line, fault }.words().contains("line 3")
+    } }
+    assert failed
+}
+
+test "[IO-07] the start of a file is cut after its last whole record" {
+    assert sqltext.whole_records("a,b\n1,\"x\ny\"\n2,\"z\n") == "a,b\n1,\"x\ny\"\n"
+    assert sqltext.whole_records("no end") == ""
+}

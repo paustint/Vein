@@ -10,6 +10,8 @@ pub enum Target {
     Header { tab: u64, col: u64 }
     /// A cell that several foreign keys go out from.
     Keys { tab: u64, row: u64, col: u64, page: u64 }
+    /// A cell whose value is picked from a list.
+    Values { tab: u64, row: u64, col: u64, page: u64 }
     /// A row whose referencing rows are asked for.
     Back { tab: u64, row: u64, page: u64 }
     /// Below the rows.
@@ -73,7 +75,7 @@ pub enum NewKind { Table, View, MatView, Function, Procedure }
 
 /// Which menu is asked for from the keyboard.
 @derive(Copy, Eq)
-pub enum MenuOf { Rows, Table, Schema, Keys, Back }
+pub enum MenuOf { Rows, Table, Schema, Keys, Back, Values }
 
 priv fn entry_of(key: str, icon: theme.Icon, label: str, move act: app.Act, hint: str = "") -> app.Entry {
     app.Entry { key: key.clone(), icon, label: label.clone(), act: move act, hint: hint.clone() }
@@ -372,6 +374,7 @@ priv fn row_entries(w: app.Win, tab: u64, row: u64, col: Option<u64>, page: u64)
         line(mut out)
         out.push(entry_of("insert", .Plus, "New row", .InsertRow))
         out.push(entry_of("duplicate", .Rows3, "Duplicate row", p.does(.Duplicate)))
+        if col is .Some(c) && !(t.table.value_kind(c) is .Plain) && cell_refusal(t.table, row, c).is_none() { out.push(group("set", .Pencil, "Set to", app.value_entries(t.table, tab, row, c, page, false))) }
         if col is .Some(c) { out.push(app.Entry { off: t.table.data.is_required(c), ..entry_of("null", .Ban, "Set to NULL", p.does(.Null)) }) }
         let rows = sel.rows()
         let cells: Vec<u64> = if sel.whole_rows { if col is .Some(c) { [c] } else { [] } } else { sel.cols.clone() }
@@ -446,6 +449,10 @@ pub fn context_entries(s: app.App, i: u64) -> Vec<app.Entry> {
         .Keys { tab, row, col, page } => {
             let .Some(t) = w.find_tab(tab) else { return [] }
             key_entries(w.tabs[t].table, Place { tab, row, col: .Some(col), page }, col, w.apply.is_some() || !(w.conn is .Connected))
+        }
+        .Values { tab, row, col, page } => {
+            let .Some(t) = w.find_tab(tab) else { return [] }
+            app.values_menu(w, t, row, col, page)
         }
         .Back { tab, row, page } => {
             let .Some(t) = w.find_tab(tab) else { return [] }
@@ -524,6 +531,7 @@ priv fn rows_meant(w: app.Win, target: app.Target) -> Vec<str> {
     let at: Option<(u64, u64)> = match target {
         .Row { tab, row, .. } => .Some((tab, row))
         .Keys { tab, row, .. } => .Some((tab, row))
+        .Values { tab, row, .. } => .Some((tab, row))
         .Back { tab, row, .. } => .Some((tab, row))
         _ => .None
     }
@@ -541,6 +549,7 @@ pub fn close_row_menu(mut w: app.Win, tab: u64) {
         .Some(c) => match c.target {
             .Row { tab: t, .. } => t == tab
             .Keys { tab: t, .. } => t == tab
+            .Values { tab: t, .. } => t == tab
             .Back { tab: t, .. } => t == tab
             .Header { tab: t, .. } => t == tab
             _ => false

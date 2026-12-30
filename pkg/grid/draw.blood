@@ -407,7 +407,7 @@ priv fn react(s: grid.State, d: grid.Data, move e: ui.InputEvent) -> ui.Reply<gr
                 _ => false
             }
             if !wanted { return .Pass }
-            .Send(.Key { key, shift: e.mods.shift, cmd, w, h })
+            .Send(.Key { key, shift: e.mods.shift, cmd, w, h, ox: e.rect.x, oy: e.rect.y })
         }
         _ => .Pass
     }

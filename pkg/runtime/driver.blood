@@ -24,6 +24,7 @@ priv struct Job {
     pre: str = ""
     post: str = ""
     writer: runtime.Writer = runtime.Writer {}
+    reader: Option<runtime.Reader> = .None
     /// The driver's own setup: nothing is reported or logged.
     silent: bool = false
     /// Cancelled while its guard was being taken: the statement is not to be sent.
@@ -164,10 +165,12 @@ priv fn has_nul(statement: dbcore.Statement) -> bool {
 }
 
 priv fn send_statement(mut conn: pq.Conn, statement: dbcore.Statement) -> bool needs { pq.Libpq } {
-    match statement.params {
+    let sent = match statement.params {
         .Some(p) => conn.send_params(statement.sql, p.clone(), statement.export.is_some())
         .None => conn.send(statement.sql, statement.row_cap)
     }
+    conn.feeds = sent && statement.import.is_some()
+    sent
 }
 
 /// A report for a job that the server never saw.
@@ -226,6 +229,15 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
                 unsent(l.key, job.job, why.0, why.1, tx, mut events)
                 continue
             }
+        }
+        if job.statement.import is .Some(from) {
+            let r = no_reader()
+            let refused = open_reader(from, mut r)
+            if !refused.is_empty() {
+                unsent(l.key, job.job, refused, "58030", tx, mut events)
+                continue
+            }
+            job.reader = .Some(move r)
         }
         if job.statement.read_only && tx is .Idle {
             job.pre = "begin transaction read only"
@@ -304,6 +316,8 @@ priv fn stop_jobs(mut l: Link, jobs: Vec<u64>, delay_ms: i32, mut events: Vec<db
     if mine { stop_current(mut l, delay_ms) }
 }
 
+priv fn running_job(l: Link) -> u64 { match l.current { .Some(job) => job.job, .None => 0 } }
+
 priv fn stop_current(mut l: Link, delay_ms: i32) needs { pq.Libpq } {
     let .Some(running) = std.mem.replace(mut l.current, .None) else { return }
     let job = move running
@@ -369,7 +383,7 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
                     if elapsed_ms(d.links[i].cancel_ns) >= d.cancel_timeout_ms {
                         // Not with a transaction open, which would be lost: that is for the user to say.
                         if d.links[i].conn.tx_state() is .InTransaction {
-                            if !d.links[i].told { events.push(dbcore.Event.Unstopped { key: d.links[i].key, why: "the request is still on its way, and nothing else can be sent before it arrives" }) }
+                            if !d.links[i].told { events.push(dbcore.Event.Unstopped { key: d.links[i].key, job: running_job(d.links[i]), why: "the request is still on its way, and nothing else can be sent before it arrives" }) }
                             d.links[i].told = true
                             break
                         }
@@ -393,6 +407,10 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
             let progress = d.links[i].conn.ready()
             match move progress {
                 .Pending => {
+                    if d.links[i].conn.is_feeding() {
+                        if !feed_copy(mut d.links[i], mut events) { break }
+                        continue
+                    }
                     if !drain_export(mut d.links[i]) || !d.links[i].conn.wait(false, 0) { break }
                 }
                 .Done { results } => d.links[i].held = .Some(move results)
@@ -444,7 +462,7 @@ priv fn check_cancel(mut l: Link, again_ms: u64, timeout_ms: u64, mut events: Ve
         }
     }
     l.stopping = false
-    events.push(dbcore.Event.Unstopped { key: l.key, why: std.mem.replace(mut l.undelivered, "") })
+    events.push(dbcore.Event.Unstopped { key: l.key, job: running_job(l), why: std.mem.replace(mut l.undelivered, "") })
 }
 
 priv fn connect_progress(mut l: Link, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq } {
@@ -501,6 +519,57 @@ priv fn drain_export(mut l: Link) -> bool needs { pq.Libpq, std.sys.Fs } {
     }
     l.current = .Some(move job)
     exporting
+}
+
+/// Gives the server the next of the file's rows; false when it can take no more for now.
+priv fn feed_copy(mut l: Link, mut events: Vec<dbcore.Event>) -> bool needs { pq.Libpq, std.sys.Fs } {
+    let .Some(running) = std.mem.replace(mut l.current, .None) else { return false }
+    let job = move running
+    let went_on = false
+    if std.mem.replace(mut job.reader, .None) is .Some(was) && job.statement.import is .Some(from) {
+        let r = move was
+        let began = std.perf.now_ns()
+        // The server does not look for a cancel while it waits for rows.
+        if l.stopping { went_on = l.conn.end_copy("stopped") }
+        else if !r.failed.is_empty() { went_on = l.conn.end_copy(r.failed) }
+        else {
+            loop {
+                if r.out.is_empty() {
+                    if r.ended {
+                        r.closed = true
+                        went_on = l.conn.end_copy()
+                        break
+                    }
+                    fill(from, mut r)
+                    if !r.failed.is_empty() {
+                        went_on = l.conn.end_copy(r.failed)
+                        break
+                    }
+                    if r.out.is_empty() { continue }
+                }
+                let step = l.conn.put_copy(r.out.view_of())
+                if step == .Taken { r.out.clear() }
+                else if step == .Answered {
+                    // Its error comes before this one.
+                    went_on = l.conn.end_copy("the server stopped reading")
+                    break
+                } else { break }
+                if elapsed_ms(began) >= SLICE_MS { break }
+            }
+        }
+        // `ready` finds out what became of a connection that failed.
+        if !l.conn.is_ok() {
+            l.conn.copy_mode = 0
+            went_on = true
+        }
+        if elapsed_ms(r.told_ns) >= TOLD_MS {
+            r.told_ns = std.perf.now_ns()
+            events.push(dbcore.Event.Progress { key: l.key, job: job.job, done: r.at, total: r.size })
+        }
+        job.reader = .Some(move r)
+    }
+    l.current = .Some(move job)
+    went_on
 }
 
 /// Takes a guarded read to its next phase; false once `job` is done.
@@ -562,6 +631,20 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
             // A write that failed cancelled the statement; say why, not "cancelled".
             if !job.writer.failed.is_empty() { results = [dbcore.ResultSet { error: .Some(dbcore.PgError { message: job.writer.failed.clone(), sqlstate: "58030" }) }] }
             finish_writer(to, mut job.writer, mut results)
+        }
+    }
+    if job.reader is .Some(r) && job.statement.import is .Some(from) && (job.phase == 0 || job.phase == 2) {
+        for n in 0..results.len() {
+            if std.mem.replace(mut results[n].error, .None) is .Some(was) {
+                let e = move was
+                // The server only repeats why it was given up; and that a statement was
+                // stopped is said the same way however it came about.
+                if !r.failed.is_empty() && e.sqlstate == "57014" { e = dbcore.PgError { message: r.failed.clone(), sqlstate: "22P04" } }
+                // Whatever arrived of it, the server never heard that it was all.
+                else if e.sqlstate.starts_with("08") && !r.closed { e = dbcore.PgError { message: "The connection was lost before all of the file was sent: ${e.message.trim()}", sqlstate: "08003" } }
+                else if e.sqlstate != "57014" { e.message = locate(r, from, e) }
+                results[n].error = .Some(move e)
+            }
         }
     }
     if last {
@@ -631,7 +714,7 @@ pub fn Driver.watched(d: runtime.Driver) -> Vec<i32> needs { pq.Libpq } {
 /// must `tick` on a timer, since a socket watch only reports readability.
 pub fn Driver.needs_timer(d: runtime.Driver) -> bool {
     for l in d.links {
-        if !l.ready || (l.current.is_some() && (l.conn.flushing || l.held.is_some() || l.stopping)) { return true }
+        if !l.ready || (l.current.is_some() && (l.conn.flushing || l.held.is_some() || l.stopping || l.conn.is_feeding())) { return true }
     }
     false
 }

@@ -1,0 +1,127 @@
+/// The way to a server given in the connection form: ssh's port and key file (CONN-10), and
+/// the system's panels for the files the form and the settings name (IO-06).
+namespace testkit
+
+/// An ssh configuration that knows a host, but neither its port nor a key for it.
+priv fn rt_config(root: str, here: str) needs { std.sys.Fs, std.sys.Process } {
+    r4_sh("sed -n 's/^  User /User /p' '$root/.local/ssh/config' | head -1 > '$here/user'")
+    let user = gp_read("$here/user").trim().clone()
+    let text = "Host bare\n  HostName 127.0.0.1\n  $user\n  IdentityFile none\n  IdentityAgent none\n  UserKnownHostsFile $root/.local/ssh/known_hosts\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n  UpdateHostKeys no\n"
+    let wrote: Option<()> = try std.sys.write_text("$here/ssh_config", text)
+    assert wrote.is_some()
+}
+
+test "[CONN-10] the form's SSH port and key file are what ssh is given, and are remembered" {
+    provide { pq.Libpq, std.sys.Host } {
+        gp_seed("dbx_rt_ssh")
+        let root = gp_root()
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let here = dir.join(".")?
+        rt_config(root, here)
+        // A name ssh would fill in and a shell would split, were it not told otherwise.
+        std.sys.Fs.make_dir_all("$here/my %h keys")?
+        let key = "$here/my %h keys/id 'one'"
+        r4_sh("cp -p '$root/.local/ssh/user_key' \"$key\" && cp -p '$root/.local/ssh/host_key' '$here/wrong'")
+        {
+            let t = testkit.start(here)
+            defer t.close()
+            t.host.ssh = ["ssh", "-F", "$here/ssh_config"]
+            t.connect("dbx_rt_ssh")
+            t.connection_menu("disconnect")
+            t.show_advanced()
+            // Settings that could not work are refused before anything is started.
+            t.fill(t.form("ssh_port"), "54331")
+            t.click(t.form("actions").child("connect"))
+            assert t.shows("Enter the SSH host to go through") && !(t.s.app.windows[0].conn is .Connected)
+            t.fill(t.form("ssh"), "bare")
+            t.fill(t.form("ssh_port"), "99999")
+            t.click(t.form("actions").child("test"))
+            assert t.shows("The SSH port must be a number from 1 to 65535")
+            t.click(t.form("actions").child("save"))
+            assert t.shows("Not saved. The SSH port") && t.s.app.profiles.is_empty()
+            t.fill(t.form("ssh_port"), "54331")
+            t.fill(t.form("ssh_key"), "$here/nowhere")
+            t.click(t.form("actions").child("connect"))
+            assert t.shows("The SSH key file $here/nowhere does not exist")
+            // A key the server does not take: ssh says so.
+            t.fill(t.form("ssh_key"), "$here/wrong")
+            t.click(t.form("actions").child("test"))
+            assert t.shows("SSH tunnel:") && t.shows("Permission denied")
+            // Picked in the panel, which starts where keys usually are.
+            t.picks = .Some(key.clone())
+            t.click(t.form("pick_key"))
+            assert t.asked == "open  []" && t.s.app.windows[0].form.ssh_key == key
+            t.click(t.form("actions").child("test"))
+            assert t.shows("Connection works")
+            t.fill(t.form("name"), "through")
+            t.click(t.form("actions").child("save"))
+            t.click(t.form("actions").child("connect"))
+            assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[0].tunnel_port >= 20000
+            t.click_schema("shop")
+            t.click_table("item")
+            assert t.shows("item-7")
+            assert t.s.app.profiles[0].account().ends_with(" via bare:54331")
+            let saved = gp_read("$here/config/connections.json")
+            assert saved.contains("\"ssh_port\":54331") && !saved.contains("PRIVATE KEY") && !saved.contains(testkit.PASSWORD)
+        }
+        // The next run shows them again.
+        let u = testkit.start(here)
+        defer u.close()
+        assert u.s.app.windows[0].form.ssh_port == "54331" && u.s.app.windows[0].form.ssh_key == key && u.s.app.windows[0].form.advanced
+        // Emptied, ssh is left to find the port itself: here that is 22, where nothing listens for us.
+        u.host.ssh = ["ssh", "-F", "$here/ssh_config"]
+        u.fill(u.form("ssh_port"), "")
+        assert app.form_account(u.s.app.windows[0].form).ends_with(" via bare")
+        gp_drop("dbx_rt_ssh")
+    }
+}
+
+test "[CONN-10] an SSH key's path reaches ssh as one word, before the end of its options" {
+    let args = host.tunnel_args("me@bastion", 20001, "db", 5432, 2222, "/k/100% mine")
+    let said = std.text.join(args, "|")
+    assert said.contains("|-p|2222|-o|IdentitiesOnly=yes|-o|IdentityFile=\"/k/100%% mine\"|--|me@bastion")
+    let plain = std.text.join(host.tunnel_args("me@bastion", 20001, "db", 5432), "|")
+    assert !plain.contains("|-p|") && !plain.contains("IdentityFile") && !plain.contains("IdentitiesOnly")
+    assert host.tunnel_refusal("me@bastion", "db", "/k/$${HOME}").contains("SSH key") && host.tunnel_refusal("me@bastion", "db", "/k/$$HOME").is_empty()
+}
+
+test "[IO-06] the form's files are picked in the system's panel, for the connection that asked" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.show_advanced()
+        t.picks = .Some("/etc/ssl/ours.pem")
+        t.click(t.form("pick_cert"))
+        assert t.asked == "open  [crt,pem,cer]" && t.s.app.windows[0].form.sslrootcert == "/etc/ssl/ours.pem"
+        // Another connection has come into the form since: the path is not for it.
+        let no = t.form_no()
+        t.click(testkit.root().child("connect").child("saved").child("head").child("new"))
+        r4_act(mut t, .FilePicked { path: "/k", to: .SshKey { form: no } })
+        assert t.form_no() != no && t.s.app.windows[0].form.ssh_key.is_empty()
+    }
+}
+
+test "[IO-06] the folder of saved queries is picked in the system's panel" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/mine")?
+        std.sys.write_text("$root/mine/theirs.sql", "select 1")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("postgres")
+        t.cmd(',')
+        let browse = app.dialog_id().child("actions").child("browse")
+        // Cancelled, nothing changes.
+        t.click(browse)
+        assert t.asked == "folder  []" && t.s.app.ctx.scratch_dir == "$root/scratch"
+        t.picks = .Some("$root/mine")
+        t.click(browse)
+        assert t.s.app.ctx.scratch_dir == "$root/mine" && t.s.app.ctx.scratch_files.contains("theirs.sql")
+        assert t.shows("Saved queries are kept there now") && t.s.app.windows[0].dialog is .Settings { .. }
+    }
+}

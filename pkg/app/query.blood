@@ -54,17 +54,6 @@ pub fn hazard_reason(sql: str, production: bool) -> str {
     ""
 }
 
-/// Whether the words of an EXPLAIN ask for it to be run, or name the option at all.
-priv fn analyzes(w: Vec<str>) -> bool {
-    for n in 1..w.len() {
-        if w[n] == "analyze" || w[n] == "analyse" { return true }
-        // The statement itself begins here.
-        if w[n] == "select" || w[n] == "insert" || w[n] == "update" || w[n] == "delete" || w[n] == "merge" || w[n] == "with" || w[n] == "values" || w[n] == "create" || w[n] == "declare" || w[n] == "execute" || w[n] == "refresh" || w[n] == "table" { return false }
-    }
-    // Nothing known in it: the safe side.
-    true
-}
-
 /// Statements that manage transactions themselves, or cannot run inside one.
 priv fn outside_transaction(sql: str) -> bool {
     let w = words(sql)
@@ -73,7 +62,7 @@ priv fn outside_transaction(sql: str) -> bool {
     if !controls.is_empty() && (controls[0].kind == .Begin || controls[0].kind == .Commit || controls[0].kind == .Rollback || controls[0].kind == .RollbackTo) { return true }
     if w[0] == "vacuum" { return true }
     // Only planned, not run: there is nothing in it to commit.
-    if w[0] == "explain" && sqltext.split_statements(sql).len() == 1 && !analyzes(w) { return true }
+    if sqltext.only_plans(sql) { return true }
     if w.len() < 2 { return false }
     if w[0] == "create" || w[0] == "drop" {
         if w[1] == "database" || w[1] == "tablespace" { return true }
@@ -182,7 +171,10 @@ priv fn with_begin(x: app.Ctx, job: u64) -> Vec<u64> {
 /// waits. With nothing of its own there, whatever is running. Nothing else is stopped.
 pub fn jobs_in_front(x: app.Ctx, w: app.Win) -> Vec<u64> {
     let tab: u64 = if w.active < w.tabs.len() { w.tabs[w.active].id } else { 0 }
-    let dialog: u64 = match w.dialog { .Ddl { ddl } => if ddl.running { ddl.job } else { 0 }, _ => 0 }
+    let dialog: u64 = match w.dialog { .Ddl { ddl } => if ddl.running { ddl.job } else { 0 }, .Import { .. } => w.copying(), _ => 0 }
+    // A query tab has one Stop for its statement; an export of its rows is another job, which
+    // is meant only when there is no statement.
+    if dialog == 0 && tab != 0 && w.tabs[w.active].query.running { return with_begin(x, w.tabs[w.active].query.job) }
     let out: Vec<u64> = []
     let first: u64 = 0
     for p in x.pending {

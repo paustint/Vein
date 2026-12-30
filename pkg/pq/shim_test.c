@@ -75,11 +75,59 @@ static void undeliverable_cancel(void) {
     dbx_finish(p);
 }
 
+static int put_all(uint64_t p, const char *s, int times) {
+    int r = 1;
+    for (int i = 0; i < times && r == 1; i++) {
+        while ((r = dbx_copy_put(p, (const uint8_t *)s, strlen(s))) == 0) dbx_wait(p, 1, 100);
+    }
+    return r;
+}
+static void result_is(uint64_t p, int want, int64_t rows) {
+    while (dbx_flush(p) == 1) dbx_wait(p, 1, 100);
+    uint64_t r = dbx_next_result(p);
+    CHECK(r && dbx_res_status(r) == want && dbx_res_affected(r) == rows);
+    dbx_res_clear(r);
+    CHECK(!dbx_next_result(p));
+}
+static void begin_copy(uint64_t p) {
+    send(p, "copy shim_copy from stdin");
+    while (dbx_flush(p) == 1) dbx_wait(p, 1, 100);
+    uint64_t r = dbx_next_result(p);
+    CHECK(r && dbx_res_status(r) == PGRES_COPY_IN);
+    dbx_res_clear(r);
+}
+
+static void copy_in(const char *dsn) {
+    uint64_t p = connect_to(dsn);
+    send(p, "create temp table shim_copy(n int)");
+    result_is(p, PGRES_COMMAND_OK, 0);
+    begin_copy(p);
+    CHECK(put_all(p, "7\n", 1000) == 1);
+    CHECK(dbx_copy_end(p, NULL, 0) == 1);
+    result_is(p, PGRES_COMMAND_OK, 1000);
+    // Given up on this side: nothing is kept.
+    begin_copy(p);
+    CHECK(put_all(p, "8\n", 10) == 1);
+    CHECK(dbx_copy_end(p, (const uint8_t *)"no more", 7) == 1);
+    result_is(p, PGRES_FATAL_ERROR, 0);
+    // The server refuses a row early: it is noticed while there is still a lot to send.
+    begin_copy(p);
+    CHECK(put_all(p, "x\n", 100000) >= 1);
+    int r = 1;
+    for (int i = 0; i < 300 && r == 1; i++) { r = put_all(p, "9\n", 10); usleep(10000); }
+    CHECK(r == 2);
+    CHECK(dbx_copy_end(p, (const uint8_t *)"stopped", 7) == 1);
+    result_is(p, PGRES_FATAL_ERROR, 0);
+    CHECK(dbx_status_ok(p));
+    dbx_finish(p);
+}
+
 int main(void) {
     const char *dsn = "host=127.0.0.1 port=54329 user=postgres password=testpw dbname=postgres";
     interrupted_wait(dsn);
     failed_write(dsn);
     undeliverable_cancel();
+    copy_in(dsn);
     puts("shim: ok");
     return 0;
 }

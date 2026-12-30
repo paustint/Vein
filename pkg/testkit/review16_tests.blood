@@ -1,0 +1,219 @@
+/// The findings of docs/reviews/2026-12-30-codex-fixes-review.md (F1..F6).
+namespace testkit
+
+priv fn fx_seed(db: str) needs { pq.Libpq } { dl_seed(db, "create table item(id int primary key, qty int); insert into item select g, g * 10 from generate_series(1, 5) g") }
+
+priv fn fx_value(db: str, sql: str) -> str needs { pq.Libpq } {
+    let r = testkit.query(db, sql)
+    assert r.error.is_none()
+    if r.rows.is_empty() { return "" }
+    match r.rows[0][0] { .Some(s) => s.clone(), .None => "NULL" }
+}
+
+priv fn fx_sql(mut t: testkit.Harness, sql: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    r9_run(mut t, sql)
+    if t.s.app.windows[t.window()].dialog is .Confirm { .. } { t.key(.Enter) }
+}
+
+test "[SAFE-02] F1 with manual commit an EXPLAIN that may run its statement is run in a transaction" {
+    provide { pq.Libpq, std.sys.Host } {
+        fx_seed("dbx_fx_explain")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_fx_explain")
+        t.cmd('t')
+        t.run_command("manual commit")
+        assert t.s.app.windows[0].manual
+        for sql in ["explain (\"analyze\" true) update item set qty = 0 where id = 3", "explain (costs off, \"analyze\") update item set qty = 0 where id = 3", "explain (analyze) update item set qty = 0 where id = 3", "explain verbose select 1; explain (\"analyze\") update item set qty = 0 where id = 3"] {
+            fx_sql(mut t, sql)
+            assert t.s.app.windows[0].in_transaction()
+            assert fx_value("dbx_fx_explain", "select qty::text from item where id = 3") == "30"
+            t.run_command("roll back")
+            assert !t.s.app.windows[0].in_transaction()
+            assert fx_value("dbx_fx_explain", "select qty::text from item where id = 3") == "30"
+        }
+        // One that only plans still opens nothing.
+        for sql in ["explain (costs off, format json) update item set qty = 0 where id = 3", "explain verbose select 1", "explain (select 1)"] {
+            fx_sql(mut t, sql)
+            assert !t.s.app.windows[0].in_transaction() && t.s.app.windows[0].tabs[0].query.results.len() == 1
+        }
+        dl_drop("dbx_fx_explain")
+    }
+}
+
+test "[SAFE-02] F1 only an EXPLAIN whose every option is known not to run anything counts as a plan" {
+    for sql in ["explain select 1", "EXPLAIN VERBOSE update t set a = 1", "explain (costs off, buffers) delete from t", "explain ((select 1))", "explain select analyze from t", "/* x */ explain with a as (select 1) table a;", "explain select 1; explain select 2"] { assert sqltext.only_plans(sql) }
+    for sql in ["", "explain", "select 1", "explain analyze select 1", "explain analyse verbose select 1", "explain (verbose, analyze off) select 1", "explain (\"analyze\") select 1", "explain (U&\"\\0061nalyze\") select 1", "explain (serialize) select 1", "explain (novel) select 1", "explain (costs off)", "explain select 1; delete from t"] { assert !sqltext.only_plans(sql) }
+}
+
+test "[SQL-06] F2 Stop again is about the statement that did not stop, not the one in front" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_fx_again")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.host.driver.cancel_again_ms = 10
+        t.connect("dbx_fx_again")
+        t.cmd('t')
+        t.hold = true
+        fx_sql(mut t, "select stubborn()")
+        assert r9_until(mut t, { _ => r9_asleep("dbx_fx_again") == "1" })
+        t.cmd('.')
+        assert r9_until(mut t, { h => h.w.rect_of(testkit.banner("again")).is_some() })
+        let stuck = t.s.app.windows[0].tabs[0].query.job
+        assert t.s.app.windows[0].unstopped is .Some(u) && u.job == stuck
+        t.cmd('t')
+        fx_sql(mut t, "insert into item values (7)")
+        assert t.s.app.windows[0].tabs[1].query.running
+        t.click(testkit.banner("again"))
+        assert t.w.rect_of(testkit.banner("again")).is_none()
+        // The write is still waiting for its turn, and the first is being asked again.
+        assert t.s.app.windows[0].tabs[1].query.running && !t.shows("Cancelled before it ran")
+        assert r9_until(mut t, { h => h.w.rect_of(testkit.banner("again")).is_some() })
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_fx_again'")
+        t.hold = false
+        t.pump()
+        dl_drop("dbx_fx_again")
+    }
+}
+
+test "[SQL-06] F3 stopping a query that waits leaves the export of the same tab running" {
+    provide { pq.Libpq, std.sys.Host } {
+        fx_seed("dbx_fx_export")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_fx_export")
+        t.cmd('t')
+        // More than is kept, so that the export runs it again; slow at the end.
+        fx_sql(mut t, "select g, case when g = 60000 then pg_sleep(1)::text end from generate_series(1, 60000) g")
+        assert t.s.app.windows[0].tabs[0].query.results[0].truncated
+        t.click(app.body_id().child("head").child("export"))
+        t.fill(app.path_field_id(), "$root/all.csv")
+        t.hold = true
+        t.click(app.dialog_id().child("actions").child("csv"))
+        assert t.s.app.ctx.pending.any({ p => p.purpose is .Export { .. } })
+        fx_sql(mut t, "select 'second'")
+        assert t.s.app.windows[0].tabs[0].query.running && t.shows("Queued")
+        t.click(app.body_id().child("actions").child("cancel"))
+        assert !t.s.app.windows[0].tabs[0].query.running
+        t.hold = false
+        t.pump()
+        let lines = std.text.split(gp_read("$root/all.csv").trim(), "\n")
+        assert lines.len() == 60001
+        dl_drop("dbx_fx_export")
+    }
+}
+
+test "[CONN-07] F4 losing the catalog's connection asks nothing inside the user's transaction" {
+    provide { pq.Libpq, std.sys.Host } {
+        fx_seed("dbx_fx_probe")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_fx_probe")
+        t.cmd('t')
+        fx_sql(mut t, "begin")
+        // The other of the window's two connections: the one that is not in a transaction.
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_fx_probe' and state = 'idle'")
+        t.hold = true
+        let before = t.s.app.log.len()
+        t.run_command("refresh")
+        assert r9_until(mut t, { h => h.s.app.windows[0].status.contains("Catalog connection lost") || h.s.app.windows[0].meta_retried })
+        t.hold = false
+        t.pump()
+        for n in before..t.s.app.log.len() { assert !t.s.app.log[n].sql.contains("transaction_read_only") }
+        fx_sql(mut t, "set transaction isolation level serializable")
+        assert t.s.app.windows[0].in_transaction() && !t.shows("must be called before any query")
+        fx_sql(mut t, "rollback")
+        // Nor does looking whether a transaction can write, which is asked where one may not.
+        fx_sql(mut t, "begin read only")
+        fx_sql(mut t, "set transaction isolation level serializable")
+        assert t.s.app.windows[0].in_transaction() && !t.shows("must be called before any query")
+        dl_drop("dbx_fx_probe")
+    }
+}
+
+/// A saved connection with a password, open in the form; its account.
+priv fn fx_saved(mut t: testkit.Harness) -> str needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.fill(t.form("name"), "only")
+    t.fill(t.form("host"), testkit.HOST)
+    t.fill(t.form("password"), "several letters")
+    t.fill(t.form("dbname"), "one")
+    t.click(t.form("actions").child("save"))
+    t.s.app.profiles[0].account()
+}
+
+test "[CONN-03] F5 a password partly deleted is not removed from the keychain when the account changes" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        let account = fx_saved(mut t)
+        assert t.keychain.lookup(account) == .Some("several letters")
+        t.click(t.form("password"))
+        t.key(.End)
+        t.key(.Backspace)
+        assert t.s.app.windows[0].form.password_lost
+        t.fill(t.form("dbname"), "two")
+        t.click(t.form("actions").child("save"))
+        // Asked first: nothing is saved and nothing is removed.
+        assert t.shows("Not saved: the password was cleared") && t.s.app.profiles[0].dbname == "one"
+        assert t.keychain.lookup(account) == .Some("several letters")
+        // A letter typed and taken back is no answer.
+        t.click(t.form("password"))
+        t.type_text("x")
+        t.key(.Backspace)
+        t.click(t.form("actions").child("save"))
+        assert t.s.app.profiles[0].dbname == "one" && t.keychain.lookup(account) == .Some("several letters")
+        // Saved without one, on being told: the old one is still not deleted.
+        t.click(t.form("actions").child("save"))
+        assert t.s.app.profiles[0].dbname == "two" && t.keychain.lookup(account) == .Some("several letters")
+        // Typed again, it is filed with the connection.
+        t.fill(t.form("password"), "another")
+        t.click(t.form("actions").child("save"))
+        assert t.keychain.lookup(t.s.app.profiles[0].account()) == .Some("another")
+        // All of it taken out on purpose is what it looks like.
+        t.fill(t.form("password"), "")
+        t.fill(t.form("dbname"), "three")
+        t.click(t.form("actions").child("save"))
+        assert t.s.app.profiles[0].dbname == "three" && t.keychain.lookup(t.s.app.profiles[0].account()).is_none()
+        assert t.s.app.windows[0].form.password.is_empty()
+    }
+}
+
+test "[EDIT-04] F6 undo after Keep mine takes back the choice first, and only then the edit" {
+    provide { pq.Libpq, std.sys.Host } {
+        fx_seed("dbx_fx_mine")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_fx_mine", "item")
+        t.edit_cell(1, 1, "99")
+        let was = hh_tab(t).table.staged.rows[0].row.xmin.clone()
+        testkit.exec("dbx_fx_mine", "update item set qty = 21 where id = 2")
+        r4_apply(mut t)
+        assert t.shows("was changed by someone else")
+        t.click(app.body_id().child("conflict").child("mine"))
+        assert hh_tab(t).table.staged.rows[0].row.xmin != was
+        let (x, y) = t.cell(1, 1)
+        t.click_at(x, y)
+        t.cmd('z')
+        assert hh_tab(t).table.staged.rows.len() == 1 && hh_tab(t).table.staged.rows[0].row.xmin == was && t.shows("99")
+        // Redo makes the choice again, and undo goes back both steps.
+        t.chord('z')
+        assert hh_tab(t).table.staged.rows[0].row.xmin != was
+        t.cmd('z')
+        t.cmd('z')
+        assert hh_tab(t).table.staged.is_empty()
+        dl_drop("dbx_fx_mine")
+    }
+}

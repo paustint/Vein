@@ -136,6 +136,14 @@ priv fn chip_button(mut v: ui.View<app.Act>, key: str, text: str, style: ui.Styl
 /// Why the table is as it is, on a line above the rows.
 priv fn note(tab: app.Tab, l: app.Look, mut v: ui.View<app.Act>) {
     let t = tab.table
+    if t.lock_wait is .Some(who) {
+        v.row("note", ui.Box { h: .Hug, min_h: 32.0, gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 7.0) }) { mut v =>
+            theme.icon(mut v, "icon", .Lock, theme.ACCENT_TEXT, 14.0)
+            v.row("words", ui.Box { h: .Hug }) { mut v => v.text("t", "Waiting for a lock on ${t.rel.name} held by $who", l.text) }
+            v.button_box("stop", "Stop waiting", .Hug, .Fixed(24.0), l.outline, .Cancel)
+        }
+        return
+    }
     if !t.error.is_empty() {
         v.row("note", ui.Box { h: .Hug, min_h: 32.0, gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 7.0) }) { mut v =>
             theme.icon(mut v, "icon", .CircleAlert, theme.ACCENT_TEXT, 14.0)
@@ -263,6 +271,17 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                         app.icon_button(mut v, "lines", .AlignLeft, "Edit ${names[c]} over several lines", theme.DISABLED, l.ghost, .OpenCell { row, id: id.clone(), col: c, page: t.table.loaded, beside: true }, 18.0, 12.0)
                     }
                     if texty && value.is_none() { pill(mut v, "empty", "EMPTY", false, names[c], .RecordEmpty { row, id: id.clone(), col: c, page: t.table.loaded }) }
+                    let kind = if writable { t.table.value_kind(c) } else { app.ValueKind.Plain }
+                    if kind is .Enum {
+                        let listed = t.table.picking == names[c]
+                        app.icon_button(mut v, "pick", if listed { .ChevronDown } else { .ChevronsUpDown }, "Pick ${names[c]} from its labels", theme.SECONDARY, l.ghost, .RecordPick { column: names[c].clone() }, 18.0, 12.0)
+                    } else if !(kind is .Plain) {
+                        // One word is room enough for: a moment is now, and a date today.
+                        let all = t.table.choices(c)
+                        for n in 0..(if kind is .Moment { 1 } else { all.len() }) {
+                            pill(mut v, "set$n", all[n].0.upper(), value == .Some(all[n].1.clone()), names[c], .RecordSet { row, id: id.clone(), col: c, page: t.table.loaded, text: all[n].1.clone() })
+                        }
+                    }
                     if writable && !t.table.data.is_required(c) {
                         let page = t.table.loaded
                         pill(mut v, "null", "NULL", value.is_none() && !unset, names[c], .RecordNull { row, id: id.clone(), col: c, page })
@@ -293,6 +312,7 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                         v.describe_label("Edit ${names[c]}")
                     }
                 }
+                if writable && t.table.picking == names[c] && t.table.value_kind(c) is .Enum { app.record_choices(t.table, row, id, c, l, mut v) }
                 // Read or edited in full, in a window of its own.
                 let page = if is_table { t.table.loaded } else { t.query.job }
                 let json = is_table && t.table.data.is_long(c)

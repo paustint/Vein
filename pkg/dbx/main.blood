@@ -223,7 +223,7 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
                 .SetCursor { win, shape } => {
                     let _ = r.with_window(win, { mut sh => { let _ = sh.set_cursor(shape) } })
                 }
-                .Pick { ask } => { if picked(ask) is .Some(act) { msgs.push(app.Msg { win: ask.win, act: move act }) } }
+                .Pick { ask } => { if picked(ask, h.start_folder(ask.start)) is .Some(act) { msgs.push(app.Msg { win: ask.win, act: move act }) } }
                 .ReadClock { win } => msgs.push(app.Msg { win, act: .Clock { ms: now_ms() } })
                 _ => {}
             }
@@ -239,20 +239,21 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
 }
 
 /// Shows the system's file panel and waits for it. Nothing when it was cancelled.
-priv fn picked(ask: app.PickFile) -> Option<app.Act> needs { ui.desktop.Host } {
+priv fn picked(ask: app.PickFile, start: str) -> Option<app.Act> needs { ui.desktop.Host } {
     let kinds = [k.clone() for k in ask.kinds]
     let path: Option<str> = .None
+    let from: Option<str> = if start.is_empty() { .None } else { .Some(start.clone()) }
     try {
         if ask.save {
             path = ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some(ask.title.clone()), default_name: if ask.name.is_empty() { .None } else { .Some(ask.name.clone()) }, allowed_extensions: move kinds })?
-        } else if ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(ask.title.clone()), allowed_extensions: move kinds })? is .Some(paths) && !paths.is_empty() {
+        } else if ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(ask.title.clone()), directory: move from, can_choose_files: !ask.folder, can_choose_directories: ask.folder, allowed_extensions: move kinds })? is .Some(paths) && !paths.is_empty() {
             path = .Some(paths[0].clone())
         }
     } catch {
         ui.desktop.Error.Unsupported => return .Some(.Status { text: "This system has no file panel here: type the path" }),
         _ => return .Some(.Status { text: "The file panel could not be opened: type the path" }),
     }
-    match path { .Some(p) => .Some(.FilePicked { path: p.clone() }), .None => .None }
+    match path { .Some(p) => .Some(.FilePicked { path: p.clone(), to: ask.to }), .None => .None }
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } {

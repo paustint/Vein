@@ -116,9 +116,14 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - A `Map` is walked with `.entries()`; fixed arrays (`[u64; 4]`) have no `.contains`.
 - `x.f(x.g)` on two fields of a long indexed path (`s.windows[i].tabs[t].grid.set(s.windows[i].tabs[t].table.data)`) can be refused as a live view: pass the element to a small `mut t` function.
 - A field's placeholder is not in what `Harness.shows` reads: assert the value.
-- Postgres: `pg_get_indexdef`, `pg_get_constraintdef`, `pg_get_triggerdef`, `pg_get_expr` and the size functions wait for an ACCESS EXCLUSIVE lock on the table.
+- Postgres: `pg_get_indexdef`, `pg_get_triggerdef`, `pg_get_expr` and the size functions wait for an ACCESS EXCLUSIVE lock on the table.
 - Postgres: a cancel can land between two inner blocks of a PL/pgSQL loop, where the inner handler does not catch it: a test that must survive every cancel nests its handler.
 - `for x in std.mem.replace(mut v, [])` only borrows the elements. To move them out: `let q = std.mem.replace(mut v, [])`, then `for x in move q`. Draining with `remove(0)` moves everything after it each time: 10,000 schemas in the palette took seconds.
 - `sh.fd` on an idle socket costs nothing until it is readable. What makes it readable must then be read (`PQconsumeInput`, notifications too), or the loop spins.
 - libpq: a socket that turns readable while nothing runs is a notice, a NOTIFY or the end. The server's last words arrive as a notice before `PQstatus` turns bad.
 - `kind_of_oid` calls every type text that is copied as text (uuid, dates, enums). Ask `app.holds_text` whether a column can hold empty text.
+- An `if … { x } else { .None }` in a `let` needs a type annotation, and so does a `let at = 1` that only meets lengths: `let at: u64 = 1`. Lists in a `for` too: `[1u64, 2]`.
+- A `catch` arm for a struct error destructures it: `catch { CsvError { line, fault } => …}`, not `e: CsvError`.
+- libpq: during COPY FROM STDIN an error of the server's is not reported before `PQputCopyEnd`. `shim.c` takes input that is no notice for the answer. Do not call `PQconsumeInput` elsewhere while feeding, or it is missed.
+- Postgres: with a table under ACCESS EXCLUSIVE, `format_type`, `pg_get_constraintdef` (tried on 16) and `pg_locks` answer; `pg_get_expr` waits.
+- Tab in the harness does not reach controls below the visible part of a scrolling form.

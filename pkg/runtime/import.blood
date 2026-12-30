@@ -1,0 +1,99 @@
+/// Feeding a file to a `COPY … FROM STDIN` as the server takes it (IO-07). Neither the file
+/// nor its rows are ever held whole.
+namespace runtime
+
+pub struct Reader {
+    priv stream: Option<sqltext.CopyStream> = .None
+    /// How far the file has been read, and what it was when that began.
+    at: u64 = 0
+    size: u64 = 0
+    modified: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    /// Read and not yet taken by the connection.
+    out: std.bytes.Bytes
+    ended: bool = false
+    /// The server was told that this was all: from here on it may have kept the rows.
+    closed: bool = false
+    /// Why it was given up on this side.
+    failed: str = ""
+    told_ns: u64 = 0
+}
+
+priv const PIECE: u64 = 65536
+/// How long one round may keep the window waiting, and how often it is told how far it is.
+priv const SLICE_MS: u64 = 8
+priv const TOLD_MS: u64 = 200
+
+priv fn no_reader() -> Reader { Reader { out: std.bytes.Bytes.new() } }
+
+/// Why the file cannot be read, or empty.
+priv fn open_reader(from: dbcore.ImportFrom, mut r: Reader) -> str needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(from.path))
+    let .Some(st) = found else { return "${from.path} is not there any more" }
+    if !(st.kind is .File) { return "${from.path} is not a file" }
+    if (from.size != 0 && st.len != from.size) || (from.modified != 0 && st.modified.ns != from.modified) { return "The file changed since it was previewed: choose it again" }
+    r.size = st.len
+    r.modified = st.modified
+    let csv = sqltext.CsvOptions { delimiter: from.delimiter, header: from.header, null_text: from.null_text.clone(), quoted_null: from.quoted_null }
+    r.stream = .Some(sqltext.copy_stream(sqltext.CopyOptions { csv, width: from.width, picks: from.picks.clone() }))
+    ""
+}
+
+priv fn read_piece(from: dbcore.ImportFrom, mut r: Reader, mut into: std.bytes.Bytes) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(from.path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.len != r.size || st.modified.ns != r.modified.ns { return "The file was changed while it was being read" }
+    let n = std.sys.Fs.read_at(fd, r.at, PIECE, mut into)?
+    r.at += n
+    if n == 0 && r.at < r.size { return "The file ended early" }
+    ""
+}
+
+/// Reads and converts the next piece.
+priv fn fill(from: dbcore.ImportFrom, mut r: Reader) needs { std.sys.Fs } {
+    let piece = std.bytes.Bytes.new()
+    let why = ""
+    if r.at < r.size { why = read_piece(from, mut r, mut piece) catch { std.sys.IoError { .. } => "The file could not be read any further" } }
+    if !why.is_empty() {
+        r.failed = move why
+        return
+    }
+    let last = r.at >= r.size
+    if std.mem.replace(mut r.stream, .None) is .Some(was) {
+        let s = move was
+        let wrong: Option<sqltext.CsvError> = .None
+        s.feed(piece.view_of(), mut r.out) catch { sqltext.CsvError { line, fault } => wrong = .Some(sqltext.CsvError { line, fault }) }
+        if last && wrong is .None { s.finish(mut r.out) catch { sqltext.CsvError { line, fault } => wrong = .Some(sqltext.CsvError { line, fault }) } }
+        if wrong is .Some(e) { r.failed = e.words() }
+        r.stream = .Some(move s)
+    }
+    if last { r.ended = true }
+}
+
+/// The server counts the rows it was sent; the user has the file. `CONTEXT: COPY item, line
+/// 3, column price: "x"` says which, unless the row was only refused at the end.
+priv fn locate(r: Reader, from: dbcore.ImportFrom, e: dbcore.PgError) -> str {
+    let .Some(s) = r.stream else { return e.message.clone() }
+    let first = std.text.split(e.context, "\n")[0].clone()
+    let parts = std.text.split(first, ", line ")
+    if !first.starts_with("COPY ") || parts.len() < 2 { return e.message.clone() }
+    // The table's own name may hold the words: what follows the ones meant is a number.
+    let at: u64 = 1
+    while at + 1 < parts.len() && (parts[at].is_empty() || parts[at].byte(0) < '0' || parts[at].byte(0) > '9') { at += 1 }
+    let rest = parts[at].clone()
+    let digits = ""
+    for i in 0..rest.len() {
+        if rest.byte(i) < '0' || rest.byte(i) > '9' { break }
+        digits.push(rest[i..i + 1])
+    }
+    let row: Option<u64> = try std.num.parse_u64(digits)
+    let .Some(n) = row else { return e.message.clone() }
+    if n == 0 { return e.message.clone() }
+    let column = ""
+    let after = rest[digits.len()..rest.len()].clone()
+    if after.starts_with(", column ") {
+        let named = std.text.split(after[9..after.len()].clone(), ":")
+        column = ", column ${named[0]}"
+    }
+    "Line ${s.line_of(n)} of ${from.name}$column: ${e.message}"
+}

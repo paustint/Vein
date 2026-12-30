@@ -74,6 +74,9 @@ pub struct State {
     /// Last known size of the grid, learned from input events or `Msg.Viewport`.
     pub view_w: f32 = 800.0
     pub view_h: f32 = 600.0
+    /// Where the grid stands in the window, likewise.
+    pub at_x: f32 = 0.0
+    pub at_y: f32 = 0.0
     pub widths: Map<str, f32> = []
     pub hidden: Set<str> = []
     /// Columns the user moved, by key, left to right; empty for the data's order.
@@ -203,6 +206,8 @@ pub enum Effect {
     EditRefused { reason: str }
     /// The value is multi-line or too long for the one-line editor.
     ViewRequested { row: u64, col: u64 }
+    /// A cell of a `picks` column is to be edited; the list goes to (`x`, `y`) of the window.
+    PickRequested { row: u64, col: u64, x: f32, y: f32 }
     SortRequested { col: u64, additive: bool }
     /// The arrow of a cell in a `links` column was pressed, at (`x`, `y`) of the window.
     FollowRequested { row: u64, col: u64, x: f32, y: f32 }
@@ -240,7 +245,9 @@ pub enum Msg {
     /// `x`, `y` are relative to the grid; `ox`, `oy` is the grid's origin and `w`, `h` its size.
     Pointer { phase: grid.Phase, x: f32, y: f32, ox: f32, oy: f32, w: f32, h: f32, clicks: u32, right: bool, shift: bool, cmd: bool = false }
     Wheel { dx: f32, dy: f32, w: f32, h: f32 }
-    Key { key: ui.KeyIn, shift: bool, cmd: bool, w: f32, h: f32 }
+    Key { key: ui.KeyIn, shift: bool, cmd: bool, w: f32, h: f32, ox: f32 = 0.0, oy: f32 = 0.0 }
+    /// Types into the focused cell, also where its value would be picked.
+    EditCell
     Draft { text: str }
     CommitEdit { advance: bool }
     CancelEdit
@@ -562,6 +569,17 @@ pub fn State.editor_span(s: grid.State, d: grid.Data) -> Option<(f32, f32)> {
     let .Some(e) = s.editing else { return .None }
     let end = at.0 + NULL_W
     .Some((end - std.f32.max(s.width(d, e.col), EDIT_MIN_W), end))
+}
+
+/// Where the left end of the cell is, under it, from the grid's top left corner.
+pub fn State.under(s: grid.State, d: grid.Data, row: u64, col: u64) -> (f32, f32) {
+    let x = s.gutter(d)
+    let vis = s.visible_columns(d)
+    for p in std.num.min(s.left, vis.len())..vis.len() {
+        if vis[p] == col { break }
+        x += s.width(d, vis[p])
+    }
+    (x, s.header_h() + (row + 1 - std.num.min(s.top, row)).to_f64().to_f32() * s.row_h())
 }
 
 /// Where the open editor's NULL button is, from the grid's top left corner.

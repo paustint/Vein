@@ -14,9 +14,29 @@ pub fn form_profile(form: app.ConnForm, port: u64) -> model.Profile {
         read_only: form.read_only
         folder: form.folder.trim().clone()
         startup_sql: form.startup_sql.trim().clone()
-        colour: form.colour.clone(), ssh: form.ssh.trim().clone()
+        colour: form.colour.clone(), ssh: form.ssh.trim().clone(), ssh_key: form.ssh_key.trim().clone()
+        ssh_port: std.num.parse_u64(form.ssh_port.trim()) catch { _ => 0 }
         extra: model.copy_params(form.extra)
     }
+}
+
+/// Why the form's tunnel settings cannot be used, or empty.
+pub fn ssh_refusal(form: app.ConnForm) -> str {
+    let port = form.ssh_port.trim()
+    if form.ssh.trim().is_empty() {
+        // Going there directly after all is not what a port or a key was given for.
+        if port.is_empty() && form.ssh_key.trim().is_empty() { return "" }
+        return "Enter the SSH host to go through, or clear the SSH port and key"
+    }
+    if port.is_empty() { return "" }
+    let n = std.num.parse_u64(port) catch { _ => 0 }
+    if n == 0 || n > 65535 { return "The SSH port must be a number from 1 to 65535, or empty" }
+    ""
+}
+
+/// Asks the host for the tunnel `p` goes through.
+pub fn ask_tunnel(mut x: app.Ctx, win: u64, tunnel: u64, p: model.Profile) {
+    x.outbox.push(app.Effect.OpenTunnel { win, tunnel, ssh: p.ssh.clone(), ssh_port: p.ssh_port, key: p.ssh_key.clone(), host: p.host.clone(), port: p.port })
 }
 
 priv fn name_taken(s: app.App, name: str) -> bool {
@@ -113,6 +133,10 @@ pub fn save_profile(mut s: app.App, i: u64) {
     }
     let p = app.form_profile(s.windows[i].form, port)
     let refusal = app.sslmode_refusal(p.sslmode)
+    if refusal.is_empty() {
+        let tunnel = app.ssh_refusal(s.windows[i].form)
+        if !tunnel.is_empty() { refusal = "Not saved. $tunnel" }
+    }
     if refusal.is_empty() { refusal = changed_since(s, mut s.windows[i].form) }
     if refusal.is_empty() { refusal = clash(s, mut s.windows[i].form, p) }
     let account = p.account()
@@ -121,6 +145,13 @@ pub fn save_profile(mut s: app.App, i: u64) {
     let writes = !empty && (s.windows[i].form.password_typed || s.windows[i].form.kept_for != account || password_dropped(s.ctx, account))
     let clears = empty && !s.windows[i].form.password_lost && s.windows[i].form.password_typed && s.windows[i].form.kept_for == account
     if refusal.is_empty() && (writes || clears) { refusal = password_clash(s.ctx, mut s.windows[i].form, account) }
+    // What was typed over the hidden password cannot be told, and the account it is filed
+    // under is about to be another: that is for the user to say.
+    let behind = if s.windows[i].form.password_lost && s.windows[i].form.kept_for != account { s.windows[i].form.kept_for.clone() } else { "" }
+    if refusal.is_empty() && !behind.is_empty() && !s.windows[i].form.editing.is_empty() && s.windows[i].form.leaving != account {
+        s.windows[i].form.leaving = account.clone()
+        refusal = "Not saved: the password was cleared, and as changed this is another account to the keychain. Type the password, or save again to save this without one; the keychain keeps the old one under $behind"
+    }
     if !refusal.is_empty() {
         s.windows[i].form.error = refusal.clone()
         s.windows[i].status = move refusal
@@ -146,7 +177,9 @@ pub fn save_profile(mut s: app.App, i: u64) {
         password_changed(mut s.ctx, account)
         s.ctx.outbox.push(app.Effect.SavePassword { win: s.windows[i].id, account: account.clone(), password: s.windows[i].form.password.clone(), replaces: move old })
         s.windows[i].form.kept_for = account.clone()
-    } else if !old.is_empty() {
+    } else if !old.is_empty() && s.windows[i].form.password_typed && !s.windows[i].form.password_unsure && s.windows[i].form.kept_for == old {
+        // It was shown here and has been taken out. One that was not read, or was refused,
+        // may be the only copy there is.
         drop_password(mut s, old)
     }
     // The password was there and has been taken out: so it is in the keychain.
@@ -161,6 +194,7 @@ pub fn save_profile(mut s: app.App, i: u64) {
     if s.windows[i].form.password_lost && s.windows[i].form.kept_for == account { said = "Saved. The keychain keeps the password it had: none was typed in its place" }
     if writes || clears { s.windows[i].form.password_seen = s.ctx.password_at }
     s.windows[i].form.password_typed = false
+    s.windows[i].form.password_unsure = false
     s.windows[i].form.replacing = ""
     s.windows[i].form.editing = p.name.clone()
     s.windows[i].form.editing_mark = p.mark()
@@ -263,6 +297,7 @@ pub fn test_connection(mut x: app.Ctx, mut w: app.Win) {
         return
     }
     let refusal = app.sslmode_refusal(w.form.sslmode.trim())
+    if refusal.is_empty() { refusal = app.ssh_refusal(w.form) }
     if !refusal.is_empty() {
         w.form.error = move refusal
         return
@@ -284,7 +319,7 @@ pub fn test_connection(mut x: app.Ctx, mut w: app.Win) {
         return
     }
     w.trial.tunnel = x.new_job()
-    x.outbox.push(app.Effect.OpenTunnel { win: w.id, tunnel: w.trial.tunnel, ssh: p.ssh.clone(), host: p.host.clone(), port: p.port })
+    app.ask_tunnel(mut x, w.id, w.trial.tunnel, p)
     w.trial.password = w.form.password.clone()
     w.trial.profile = move p
 }
