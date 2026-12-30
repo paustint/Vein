@@ -10,18 +10,13 @@
 3. Blood 0.0.26: follow https://github.com/anomalyco/blood (installs into `~/.blood`), then
    `export PATH="$HOME/.blood/bin:$PATH"`. The workspace pins the version.
 
-## Get the code over
+## Get the code
 
-There is no git remote. On the Windows/WSL box:
-
-    tar --exclude=.local -C ~/dev -czf ~/db-explorer.tgz db-explorer
-
-Copy `db-explorer.tgz` to the Mac (AirDrop from Windows is not possible: use a shared
-drive, `scp`, or Tailscale), then `tar -xzf db-explorer.tgz`.
+    git clone https://github.com/paustint/Vein.git
 
 ## Build and run
 
-    cd db-explorer
+    cd Vein
     blood pkg lock                  # if it says the lock file is out of date
     blood check
     blood build dbx.main --release -o dbx

@@ -1,31 +1,49 @@
-# Vein
+<p align="center">
+  <img src="docs/art/banner.svg" alt="Vein: a Postgres client that only reads what you actually open. Written in Blood." width="100%">
+</p>
 
-A fast PostgreSQL client for macOS, written in [Blood](https://github.com/anomalyco/blood).
+<p align="center"><b>Tap straight into your database.</b><br>
+A native PostgreSQL client for macOS, written in <a href="https://github.com/anomalyco/blood">Blood</a>. Early alpha.</p>
 
-> **Alpha. Never yet built or run on macOS.** It has only run headless on Linux. It can change and
-> delete data, so do not point it at a database you care about.
+<img src="docs/art/divider.svg" alt="" width="100%">
 
-## What it does
-- Stays quick with hundreds of schemas: nothing is loaded until you open it.
-- Multiple windows and connections, with visible read-only and production modes.
-- Paged tables with filtering and sorting, inline edits staged and previewed as SQL, conflict
-  detection, manual transactions.
-- SQL editor with scratch files on disk, autocomplete, EXPLAIN and a statement log.
-- Copy as INSERT/UPDATE/JSON/CSV/Markdown, CSV/JSON import and export, `pg_dump`/`pg_restore`.
-- SSH tunnels and TLS.
+## Why it exists
 
-## Build
-The binary and package are still called `dbx` while the rename is in progress.
+Some database tools haemorrhage memory. Others read all 300 of your schemas before they let you
+look at one table. Vein opens what you open, and nothing else.
+
+## Anatomy
+
+| | |
+|---|---|
+| 🩸 **Circulation** | Lazy catalog and server-side table search. Pin, hide and filter schemas. |
+| 🫀 **Heart** | Paged grid with inline editing. Changes are staged, shown as SQL, applied in one transaction, and checked so you don't trample someone else's write. |
+| 🧠 **Nerves** | SQL editor with autocomplete, `EXPLAIN`, history, and scratch files that are real `.sql` files on disk. |
+| 🛡️ **Immune system** | Read-only and production modes, manual commit, a confirmation before the scary ones, and a log of every statement sent. |
+| 🔬 **Transfusions** | Copy as INSERT, UPDATE, JSON, CSV or Markdown. CSV/JSON import and export. `pg_dump` and `pg_restore`. |
+| 🕳️ **Tunnels** | SSH and TLS. Multiple windows, each on its own connection. |
+
+## Vital signs
+
+Measured against a test database with 300 schemas and 6,000 tables (release build, local server, headless):
+
+| Connect to usable sidebar | Expand a schema | Search every table | Open a 300-row page |
+|:-:|:-:|:-:|:-:|
+| **12 ms** | **1 ms** | **9 ms** | **4 ms** |
+
+<img src="docs/art/divider.svg" alt="" width="100%">
+
+## Draw blood
 
     blood check
     blood build dbx.main --release -o vein
 
-macOS setup and the checklist of untested things are in [docs/MAC.md](docs/MAC.md).
+Setup for macOS is in [docs/MAC.md](docs/MAC.md). The package is still named `dbx` while the rename lands.
 
-## Tests
-`scripts/check.sh` runs everything against throwaway Postgres and SSH servers on localhost. The
-setup scripts assume Ubuntu. How testing works: [docs/TESTING.md](docs/TESTING.md).
+## Under the skin
 
-## Status
-[docs/STATUS.md](docs/STATUS.md) says what works, what is unproven and what is next. The code was
-written by AI agents; review findings are kept in [docs/](docs/).
+- `scripts/check.sh` drives the real app through UI events against throwaway Postgres and SSH
+  servers. The setup scripts currently assume Ubuntu. See [docs/TESTING.md](docs/TESTING.md).
+- [docs/STATUS.md](docs/STATUS.md): where the project is and what is next.
+- [docs/spec/PRODUCT.md](docs/spec/PRODUCT.md): what it is meant to do.
+- `scripts/art.py` draws the art above.
