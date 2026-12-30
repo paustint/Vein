@@ -62,3 +62,9 @@ and Disconnect asks first when a transaction is open. A dump or restore that fai
 Found on the way: Disconnect refused with "commit or roll back first" while a statement that would not stop made both impossible; the apply's
 checks could not be stopped while they waited for a lock; `COMMIT AND NO CHAIN` was taken to leave the transaction open.
 Tests in `testkit/review9_tests.blood`.
+
+## 2026-12-30 writes whose answer never came
+Any statement that may write outside a transaction and whose connection is lost or closed before its answer now says UNKNOWN whether it was saved, in the
+tab and the status bar: typed SQL, Run all, DDL (whose dialog closes with the connection), startup SQL. The grid's apply and imports already did for their
+commit; before it they say Not saved. Restores tell the two apart. The driver answers what was still queued with "Not sent". Found on the way: what a
+failed restore means stood below its output, out of sight when that was long; it comes first now. Tests in `testkit/review9_tests.blood`.

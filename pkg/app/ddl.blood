@@ -184,19 +184,22 @@ pub fn run_ddl(mut x: app.Ctx, mut w: app.Win) {
 /// The answer to statement `job`, which was `done`: close what no longer exists
 /// and read the catalog again. A tab holding staged changes is never closed or
 /// read again.
-pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message: str) {
+pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message: str, unknown: str = "") {
     let mine = w.dialog is .Ddl { ddl } && ddl.running && ddl.job == job
     let what = "${app.ddl_title(done.op)} ${if done.name.is_empty() { done.table } else { done.name }}"
     if !message.is_empty() {
-        if !mine {
+        // The dialog goes with the connection.
+        if !unknown.is_empty() { w.status = "$what: $unknown ($message)" }
+        else if !mine {
             w.status = "$what failed: $message"
             return
         }
+        if !mine { return }
         let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
         let d = move ddl
         d.running = false
         d.confirmed = false
-        d.message = message.clone()
+        d.message = if unknown.is_empty() { message.clone() } else { "$unknown ($message)" }
         w.dialog = .Ddl { ddl: move d }
         return
     }

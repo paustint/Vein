@@ -412,7 +412,7 @@ test "[SQL-06] a statement that ignores every cancel is reported once, and its c
         let events: Vec<dbcore.Event> = []
         d.execute(connect(1), mut events)
         d.run_until_idle(mut events)
-        d.execute(run(1, 1, "do $$$$ declare t timestamptz := clock_timestamp() + interval '4 s'; begin while clock_timestamp() < t loop begin perform pg_sleep(0.2); exception when query_canceled then null; end; end loop; end $$$$"), mut events)
+        d.execute(run(1, 1, "do $$$$ declare t timestamptz := clock_timestamp() + interval '4 s'; begin loop begin loop begin loop begin while clock_timestamp() < t loop perform pg_sleep(0.2); end loop; exit; exception when query_canceled then null; end; end loop; exit; exception when query_canceled then null; end; end loop; exit; exception when query_canceled then null; end; end loop; end $$$$"), mut events)
         // Asleep, where it takes a cancel and goes on.
         std.time.sleep(std.time.millis(300))
         d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
@@ -425,7 +425,9 @@ test "[SQL-06] a statement that ignores every cancel is reported once, and its c
             }
             assert !(e is .Lost { .. })
         }
-        assert told == 1 && scalar(mut d, 2, "select 'here'") == "here"
+        assert outcome(events, 1).0 == ""
+        assert told == 1
+        assert scalar(mut d, 2, "select 'here'") == "here"
         d.shutdown()
     }
 }

@@ -397,8 +397,9 @@ pub struct Pending {
     pub meta: bool = false
     /// Whether a transaction is open once it has run, when it says so.
     pub opens: Option<bool> = .None
-    /// Which of its statements is the last that may commit.
-    pub commits: Option<u64> = .None
+    /// The last of its statements at which something may be saved, and whether by a commit.
+    pub saves: Option<u64> = .None
+    pub commit: bool = false
     /// A Stop does not reach it.
     pub no_cancel: bool = false
 }

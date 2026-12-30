@@ -53,11 +53,20 @@ pub struct TxControl {
     pub kind: TxKind = .Other
     /// Whether a transaction is open afterwards, when the statement decides that.
     pub open: Option<bool> = .None
+    /// It may save something: it writes, or calls a function not known to be harmless.
+    /// A view can still hide one that writes.
+    pub may_write: bool = false
 }
+
+/// Words that stand before a bracket without calling anything.
+priv const BEFORE_BRACKET: str = " select from where and or not in as on by having exists any all some over filter using lateral case when then else between like ilike is distinct union intersect except limit offset values join group order return array row materialized explain "
+
+/// Functions of the server that save nothing. Any other might.
+priv const HARMLESS: str = " count sum avg min max coalesce nullif greatest least lower upper initcap length char_length octet_length trim btrim ltrim rtrim substring substr left right replace split_part position strpos concat concat_ws format to_char to_date to_timestamp to_number now clock_timestamp date_trunc date_part extract age round floor ceil ceiling abs mod power sqrt trunc random string_agg array_agg json_agg jsonb_agg json_build_object jsonb_build_object json_build_array jsonb_build_array json_object_agg jsonb_object_agg to_json to_jsonb row_to_json jsonb_pretty jsonb_array_elements json_array_elements jsonb_array_elements_text json_array_elements_text jsonb_each jsonb_each_text jsonb_object_keys jsonb_array_length json_array_length jsonb_typeof jsonb_set unnest array_length array_position cardinality generate_series row_number rank dense_rank lag lead first_value last_value ntile percentile_cont percentile_disc bool_and bool_or every stddev variance md5 encode decode convert_from convert_to cast numeric decimal varchar char character timestamp timestamptz time interval bit pg_sleep pg_size_pretty pg_total_relation_size pg_relation_size pg_table_size pg_indexes_size pg_database_size pg_get_viewdef pg_get_functiondef pg_get_indexdef pg_get_constraintdef pg_backend_pid pg_typeof version current_setting current_schemas current_database regexp_replace regexp_matches regexp_match regexp_split_to_table regexp_split_to_array string_to_array array_to_string ascii chr repeat reverse lpad rpad make_date make_interval "
 
 /// One entry for each statement, in order. Comments, letter case and the semicolon make
 /// no difference. This is the one place that says what is transaction control.
-pub fn tx_controls(sql: str) -> Vec<TxControl> { [tx_control(words) for words in statement_words(sql)] }
+pub fn tx_controls(sql: str) -> Vec<TxControl> { [tx_control(words, sql) for words in statement_words(sql)] }
 
 /// Whether there is something in `controls`, and all of it only moves a transaction along.
 pub fn tx_only(controls: Vec<TxControl>) -> bool {
@@ -65,14 +74,35 @@ pub fn tx_only(controls: Vec<TxControl>) -> bool {
     !controls.is_empty()
 }
 
-priv fn tx_control(words: Vec<Word>) -> TxControl {
+/// Whether the statement may save something. `prepare` alone runs nothing.
+priv fn may_write(words: Vec<Word>, sql: str) -> bool {
+    if words[0].text == "prepare" { return false }
+    if words_write(words, sql) { return true }
+    // Plain EXPLAIN runs nothing.
+    if words[0].text == "explain" && !has_analyze(words, sql) { return false }
+    for i in 1..words.len() {
+        if words[i].text != "(" { continue }
+        let name: view str = words[i - 1].text
+        let quoted = name.is_empty() && sql.byte(words[i - 1].end - 1) == '"'
+        if name.is_empty() && !quoted { continue }
+        let c: u8 = if quoted { '_' } else { name.byte(0) }
+        if !((c >= 'a' && c <= 'z') || c == '_' || c >= 128) { continue }
+        // The columns of an alias or of a WITH query.
+        if i > 1 && (words[i - 2].text == "as" || words[i - 2].text == "with" || words[i - 2].text == "recursive") { continue }
+        if !quoted && BEFORE_BRACKET.contains(" $name ") { continue }
+        if quoted || !HARMLESS.contains(" $name ") || (i > 1 && words[i - 2].text == ".") { return true }
+    }
+    false
+}
+
+priv fn tx_control(words: Vec<Word>, sql: str) -> TxControl {
     let first: view str = words[0].text
     if first == "begin" || first == "start" { return TxControl { kind: .Begin, open: .Some(true) } }
     if first == "savepoint" || first == "release" { return TxControl { kind: .Savepoint } }
-    if first == "do" || first == "call" { return TxControl { kind: .Routine, open: .Some(false) } }
+    if first == "do" || first == "call" { return TxControl { kind: .Routine, open: .Some(false), may_write: true } }
     if first == "prepare" && word_is(words, 1, "transaction") { return TxControl { kind: .Commit, open: .Some(false) } }
     let commits = first == "commit" || first == "end"
-    if !commits && first != "rollback" && first != "abort" { return TxControl {} }
+    if !commits && first != "rollback" && first != "abort" { return TxControl { may_write: may_write(words, sql) } }
     let kind: TxKind = if commits { .Commit } else { .Rollback }
     // A prepared transaction is not the one that is open.
     if word_is(words, 1, "prepared") { return TxControl { kind } }
@@ -152,27 +182,30 @@ pub fn find_hazards(sql: str) -> Vec<HazardFinding> {
 /// Whether any statement may change something, judged by its words: strings,
 /// comments and quoted names are not considered, and nor is what a function does.
 pub fn writes(sql: str) -> bool {
+    for words in statement_words(sql) { if words_write(words, sql) { return true } }
+    false
+}
+
+priv fn words_write(words: Vec<Word>, sql: str) -> bool {
     let reads: Vec<str> = ["select", "show", "explain", "with", "begin", "commit", "rollback", "set", "table", "values", "start", "end", "abort", "savepoint", "release", "reset", "declare", "fetch", "move", "close", "listen", "unlisten", "deallocate", "discard"]
-    for words in statement_words(sql) {
-        let first = ""
-        for w in words {
-            // A statement may open with brackets.
-            if w.text != "(" {
-                first = w.text.clone()
-                break
-            }
+    let first = ""
+    for w in words {
+        // A statement may open with brackets.
+        if w.text != "(" {
+            first = w.text.clone()
+            break
         }
-        // Words that are not SQL at all (a lone string or name) change nothing.
-        if first.is_empty() || first == ";" { continue }
-        if !reads.contains(first) { return true }
-        if first == "explain" && !has_analyze(words, sql) { continue }
-        for i in 0..words.len() {
-            let text: view str = words[i].text
-            if text == "insert" || text == "delete" || text == "merge" || text == "into" { return true }
-            if first == "explain" && (text == "create" || text == "execute" || text == "declare" || text == "refresh") { return true }
-            // `for update` and `for no key update` only lock.
-            if text == "update" && !(i > 0 && (word_is(words, i - 1, "for") || word_is(words, i - 1, "key"))) { return true }
-        }
+    }
+    // Words that are not SQL at all (a lone string or name) change nothing.
+    if first.is_empty() || first == ";" { return false }
+    if !reads.contains(first) { return true }
+    if first == "explain" && !has_analyze(words, sql) { return false }
+    for i in 0..words.len() {
+        let text: view str = words[i].text
+        if text == "insert" || text == "delete" || text == "merge" || text == "into" { return true }
+        if first == "explain" && (text == "create" || text == "execute" || text == "declare" || text == "refresh") { return true }
+        // `for update` and `for no key update` only lock.
+        if text == "update" && !(i > 0 && (word_is(words, i - 1, "for") || word_is(words, i - 1, "key"))) { return true }
     }
     false
 }

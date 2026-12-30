@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-29
 
-## Works (`scripts/check.sh`: 430 tests, trace ok)
+## Works (`scripts/check.sh`: 436 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -38,7 +38,8 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - A conflict cannot say whether the row at the key is the same one updated or another one (DECISIONS 43).
 - Find marks and steps through the first 10,000 matches; Replace all takes every one.
 - A restore stopped at the very moment it commits may have been saved; the message says so.
-- A write outside a transaction whose connection is lost is reported as an error, without saying that it may have been saved. Only commits, DO and CALL say so.
+- When a connection is lost, a SELECT that calls a function Vein does not know is said to be UNKNOWN too, since the function may write;
+  one through a view that writes is not, since the text does not show it (DECISIONS 50).
 - Stop on `…; commit` in one batch can still reach it while it commits; the server then says which of the two happened.
 - The record sidebar does not resize.
 - Left from the usability audit: the same scratch file open in two windows is only checked when its tab is switched to or on cmd-R.

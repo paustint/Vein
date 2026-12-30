@@ -231,6 +231,7 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
         }
         let guard = !job.pre.is_empty()
         if guard { job.phase = 1 }
+        let alive = l.conn.is_ok()
         let sent = if guard { l.conn.send(job.pre) } else { send_statement(mut l.conn, job.statement) }
         l.started_ns = std.perf.now_ns()
         if sent {
@@ -238,7 +239,7 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
             return
         }
         discard_writer(mut job.writer)
-        unsent(l.key, job.job, l.conn.last_error(), "08006", .Unknown, mut events)
+        unsent(l.key, job.job, l.conn.last_error(), if alive { "08006" } else { "08003" }, .Unknown, mut events)
     }
 }
 
@@ -547,6 +548,10 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
     let notices = d.links[i].conn.take_notices()
     events.push(dbcore.Event.Finished { key, job: job.job, results: move results, tx, notices, ms })
     for gone in std.mem.replace(mut d.links[i].dropped, []) { unsent(key, gone.job, "Cancelled before it ran", "57014", tx, mut events) }
+    if last || !d.links[i].conn.is_ok() {
+        // What still waited never left, which is not the same as an answer that was lost.
+        for gone in std.mem.replace(mut d.links[i].queue, []) { unsent(key, gone.job, "Not sent: the connection was lost", "08003", .Unknown, mut events) }
+    }
     if !d.links[i].conn.is_ok() {
         events.push(dbcore.Event.Lost { key, message: d.links[i].conn.last_error() })
         dead.push(key)

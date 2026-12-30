@@ -151,3 +151,12 @@ test "[SAFE-02] transaction control is told by its words, not by how it is typed
     let batch = tx_controls("begin; insert into t values (1); commit; select 1")
     assert batch.len() == 4 && batch[1].kind == .Other && batch[2].kind == .Commit
 }
+
+test "[SAFE-02] what may save something is told from a plain read" {
+    for sql in ["select 1", "select count(*), max(id) from t where a in (1, 2);", "with x as (select 1) select * from x", "table t", "show all", "explain delete from t", "explain analyze select sum(a) from t", "select numeric(10,2) '1'", "select * from generate_series(1, 3) as g(n)", "set search_path = a", "select a from t for update", "prepare q as insert into t values (1)", "select 'f(1)'", "commit"] {
+        assert !tx_controls(sql)[0].may_write
+    }
+    for sql in ["insert into t values (1)", "with x as (delete from t returning *) select * from x", "create table t(id int)", "drop table t", "select f()", "select s.count(*) from t", "select \"count\"(1)", "select * into u from t", "select nextval('s')", "explain analyze insert into t values (1)", "do $$$$ begin end $$$$", "call p()", "execute q", "copy t from '/x'", "vacuum t", "refresh materialized view v"] {
+        assert tx_controls(sql)[0].may_write
+    }
+}

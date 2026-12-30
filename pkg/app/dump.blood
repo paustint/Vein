@@ -58,7 +58,9 @@ pub const GUARD: str = "--command=create temp table vein_unfinished (n int prima
 
 /// Puts the row right. It follows the file's last line as SQL, so it also only counts
 /// when the file does not break off inside a string, a comment or COPY data.
-pub const RELEASE: str = "reset session authorization; reset role; update pg_temp.vein_unfinished set done = 1"
+pub const RELEASE: str = "reset session authorization; reset role; update pg_temp.vein_unfinished set done = 1 returning 'now' as committing_the_restore"
+/// What psql prints when only the commit is left.
+pub const COMMITTING: str = "committing_the_restore"
 pub const RELEASE_ARG: str = "--command=${app.RELEASE}"
 pub const COMMIT_ARG: str = "--command=commit"
 
@@ -71,8 +73,19 @@ pub fn restrict_note(output: str) -> str {
     if output.contains(app.PART_SAVED) {
         return "\nPART OF THE FILE WAS SAVED: after a ROLLBACK the file committed a transaction of its own, which cannot be taken back. Look at the database before restoring again."
     }
-    if output.contains("connection to server was lost") || output.contains("server closed the connection unexpectedly") {
-        return "\nThe connection was lost. If that was at the very end, the restore may have been saved: look before restoring again."
+    let lost: Vec<str> = ["connection to server was lost", "terminating connection", "server closed the connection unexpectedly", "SSL connection has been closed unexpectedly", "SSL SYSCALL error", "could not receive data from server", "could not send data to server", "no connection to the server"]
+    // The commit has gone out, and no error of the server's says that it failed: psql
+    // may end there with less than a word about the connection.
+    let sent = output.contains(app.COMMITTING) && !output.contains("ERROR:") && !output.contains("vein_unfinished_done")
+    if sent || lost.any({ text => output.contains(text) }) {
+        // Until the commit all of it is one transaction. Once the file has rolled that
+        // back, a commit may be its own.
+        let own = false
+        for line in output.lines() { if line.trim() == "ROLLBACK" { own = true } }
+        if own || output.contains(app.COMMITTING) || output.contains("could not commit database transaction") {
+            return "\nUNKNOWN whether the restore was saved: the connection was lost as it was being committed. Check the data before restoring again."
+        }
+        return "\nNot restored, and nothing was saved: the connection was lost before the end, so the server takes all of it back."
     }
     if output.contains("vein_unfinished_done") {
         return "\nNot restored, and nothing was saved: the file ends the transaction itself (COMMIT or END), or psql stopped before the end of it. Remove its BEGIN and COMMIT to restore it: all of it is one transaction already."
@@ -278,13 +291,15 @@ pub fn tool_ending(d: app.Dump, ok: bool, output: str) -> app.ToolEnding {
     }
     let why = app.restrict_note(output)
     let meaning = why.trim().clone()
+    // Before the output, which may be longer than the dialog.
+    let said = if why.is_empty() { "" } else { "$why\n" }
     if d.stopping {
         // What the output says of the data goes before what a Stop usually leaves.
         let lead = if why.is_empty() { app.stopped_note(d) } else { "Stopped." }
-        return app.ToolEnding { word: "Stopped", output: "$lead\n$output$why", status: if why.is_empty() { "$program: $lead" } else { "$program was stopped. $meaning" } }
+        return app.ToolEnding { word: "Stopped", output: "$lead$said\n$output", status: if why.is_empty() { "$program: $lead" } else { "$program was stopped. $meaning" } }
     }
     for line in output.lines() { if meaning.is_empty() { meaning = line.trim().clone() } }
-    app.ToolEnding { word: "Failed", output: "Failed\n$output$why", status: if meaning.is_empty() { "$program failed" } else { "$program failed: $meaning" } }
+    app.ToolEnding { word: "Failed", output: "Failed$said\n$output", status: if meaning.is_empty() { "$program failed" } else { "$program failed: $meaning" } }
 }
 
 pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {

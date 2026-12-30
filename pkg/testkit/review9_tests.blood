@@ -233,3 +233,206 @@ test "[IO-05] a restore stopped and hidden keeps what it says of the data" {
         r9_drop("dbx_r9_hidden")
     }
 }
+
+/// Ends the server's side of whatever waits in that database, as a crash or a cut network does.
+priv fn r9_kill(db: str) needs { pq.Libpq } { testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = '$db' and state = 'active' and (wait_event = 'PgSleep' or wait_event_type = 'Lock')") }
+
+priv fn r9_blocked(db: str) -> str needs { pq.Libpq } { r9_value("postgres", "select count(*)::text from pg_stat_activity where datname = '$db' and wait_event_type = 'Lock'") }
+
+test "[CONN-07] a write that lost its connection, or was left, is unknown; a read or an open transaction is not" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_write")
+        testkit.exec("dbx_r9_write", "create function nap() returns int language plpgsql as $$$$ begin perform pg_sleep(30); return 1; end $$$$")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_r9_write")
+        t.cmd('t')
+        let doubtful: Vec<str> = [
+            "insert into item select 5, 'x' from pg_sleep(30)"
+            "create table made as select 1 as n from pg_sleep(30)"
+            "do $$$$ begin perform pg_sleep(30); end $$$$"
+            "select nap()"
+            "insert into item values (5, 'x'); select pg_sleep(30)"
+            "begin; select 1; rollback; insert into item select 5, 'x' from pg_sleep(30)"
+        ]
+        let certain: Vec<str> = [
+            "select count(*) from item, pg_sleep(30)"
+            "begin; insert into item values (5, 'x'); select pg_sleep(30)"
+            "insert into item values (5, 'x'); begin; select pg_sleep(30)"
+        ]
+        for left in [false, true] {
+            for n in 0..doubtful.len() + certain.len() {
+                let unknown = n < doubtful.len()
+                let sql = if unknown { doubtful[n].clone() } else { certain[n - doubtful.len()].clone() }
+                t.s.app.windows[0].status = ""
+                t.hold = true
+                r9_run(mut t, sql)
+                assert r9_until(mut t, { _ => r9_asleep("dbx_r9_write") == "1" })
+                if left { t.run_command("disconnect") } else { r9_kill("dbx_r9_write") }
+                assert r9_until(mut t, { h => h.s.app.windows[0].conn is .Disconnected })
+                assert t.shows("UNKNOWN whether it was saved") == unknown
+                assert t.s.app.windows[0].tabs[0].query.message.starts_with(if unknown { "UNKNOWN" } else if left { "Stopped" } else { "ERROR" })
+                assert r9_until(mut t, { _ => r9_asleep("dbx_r9_write") == "0" })
+                t.hold = false
+                t.click(testkit.banner("reconnect"))
+            }
+        }
+        r9_drop("dbx_r9_write")
+    }
+}
+
+test "[CONN-07] a write still waiting its turn when the connection goes was not sent, and says so" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_queue")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_r9_queue")
+        t.cmd('t')
+        t.cmd('t')
+        for left in [false, true] {
+            t.hold = true
+            t.click(testkit.root().child("cols").child("main").child("tabs").child("tab${t.s.app.windows[0].tabs[0].id}"))
+            r9_run(mut t, "select pg_sleep(30)")
+            t.click(testkit.root().child("cols").child("main").child("tabs").child("tab${t.s.app.windows[0].tabs[1].id}"))
+            r9_run(mut t, "insert into item values (1, 'x')")
+            assert t.s.app.windows[0].tabs[0].query.running && t.s.app.windows[0].tabs[1].query.running
+            assert r9_until(mut t, { _ => r9_asleep("dbx_r9_queue") == "1" })
+            if left { t.run_command("disconnect") } else { r9_kill("dbx_r9_queue") }
+            assert r9_until(mut t, { h => h.s.app.windows[0].conn is .Disconnected })
+            assert t.shows(if left { "Not run: disconnected" } else { "Not sent: the connection was lost" }) && !t.shows("UNKNOWN")
+            t.hold = false
+            t.click(testkit.banner("reconnect"))
+        }
+        assert r9_value("dbx_r9_queue", "select count(*)::text from item") == "0"
+        r9_drop("dbx_r9_queue")
+    }
+}
+
+test "[DDL-01] a schema change whose connection is lost is unknown, and says so after its dialog has gone" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_ddl")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let other = pq.connect_blocking(testkit.conninfo("dbx_r9_ddl"))
+        defer other.close()
+        let _ = other.run("begin; lock table item in access share mode")
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_r9_ddl")
+        t.click_schema("public")
+        t.click_table("item")
+        for left in [false, true] {
+            t.s.app.windows[0].status = ""
+            t.run_command("drop table")
+            t.hold = true
+            t.click(r9_dialog("run"))
+            t.click(r9_dialog("run"))
+            assert r9_until(mut t, { _ => r9_blocked("dbx_r9_ddl") == "1" })
+            if left {
+                t.click(r9_dialog("close"))
+                t.run_command("disconnect")
+            } else {
+                r9_kill("dbx_r9_ddl")
+            }
+            assert r9_until(mut t, { h => h.s.app.windows[0].conn is .Disconnected })
+            assert t.s.app.windows[0].dialog is .Closed && t.shows("UNKNOWN whether it was saved")
+            assert r9_until(mut t, { _ => r9_blocked("dbx_r9_ddl") == "0" })
+            t.hold = false
+            t.click(testkit.banner("reconnect"))
+        }
+        let _ = other.run("rollback")
+        r9_drop("dbx_r9_ddl")
+    }
+}
+
+test "[IO-04] an import that loses its connection is not saved before the commit, and unknown during it" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_import")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/slow.csv", "id\n30\n")?
+        // The same key, not committed yet: the import's row waits for it.
+        let other = pq.connect_blocking(testkit.conninfo("dbx_r9_import"))
+        defer other.close()
+        let _ = other.run("begin; insert into slow values (30)")
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_r9_import")
+        t.click_schema("public")
+        t.click_table("slow")
+        t.more("import")
+        t.fill(testkit.sheet().child("path"), "$root/slow.csv")
+        t.key(.Enter)
+        t.click(r9_dialog("import"))
+        t.hold = true
+        t.cmd('s')
+        t.cmd('s')
+        assert r9_until(mut t, { _ => r9_blocked("dbx_r9_import") == "1" })
+        r9_kill("dbx_r9_import")
+        assert r9_until(mut t, { h => h.s.app.windows[0].conn is .Disconnected })
+        assert t.shows("Not saved: ") && !t.shows("UNKNOWN")
+        let _ = other.run("rollback")
+        t.hold = false
+        t.click(testkit.banner("reconnect"))
+        t.hold = true
+        t.cmd('s')
+        t.cmd('s')
+        assert r9_until(mut t, { _ => r9_asleep("dbx_r9_import") == "1" })
+        r9_kill("dbx_r9_import")
+        assert r9_until(mut t, { h => h.s.app.windows[0].conn is .Disconnected })
+        assert t.shows("UNKNOWN whether the changes were saved") && !t.shows("Not saved")
+        r9_drop("dbx_r9_import")
+    }
+}
+
+test "[IO-05] a restore that loses its connection is unknown only when it was committing" {
+    provide { pq.Libpq, std.sys.Host } {
+        r9_seed("dbx_r9_restore")
+        // Without its trigger, for the dump.
+        testkit.exec("dbx_r9_restore", "set session_replication_role = replica; insert into slow values (30)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/early.sql", "insert into item values (8, 'gone');\nselect pg_sleep(30);\n")?
+        std.sys.write_text("$root/late.sql", "insert into slow values (30);\n")?
+        std.sys.write_text("$root/own.sql", "rollback;\ninsert into slow values (30);\ncommit;\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_r9_restore")
+        t.run_command("pg_dump")
+        t.click(testkit.sheet().child("options").child("format"))
+        t.click(testkit.sheet().child("options").child("content"))
+        t.click(testkit.sheet().child("options").child("content"))
+        assert t.shows("--data-only") && t.shows("--format=custom")
+        t.fill(testkit.sheet().child("path"), "$root/slow.dump")
+        t.click(r9_dialog("run"))
+        assert t.shows("Finished")
+        t.click(r9_dialog("close"))
+        testkit.exec("dbx_r9_restore", "delete from slow where true")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_r9_restore"))
+        defer other.close()
+        for turn in ["early.sql", "late.sql", "own.sql", "early.dump", "late.dump"] {
+            if turn == "early.dump" { let _ = other.run("begin; lock table slow") }
+            t.run_command("restore a dump")
+            let file = if turn.ends_with(".dump") { "slow.dump" } else { turn }
+            t.fill(testkit.sheet().child("path"), "$root/$file")
+            t.hold = true
+            t.click(r9_dialog("run"))
+            assert r9_until(mut t, { _ => r9_asleep("dbx_r9_restore") == "1" || r9_blocked("dbx_r9_restore") == "1" })
+            r9_kill("dbx_r9_restore")
+            assert r9_until(mut t, { h => h.shows("Failed") })
+            if turn.starts_with("early") { assert t.shows("nothing was saved: the connection was lost") && !t.shows("UNKNOWN") }
+            else { assert t.shows("UNKNOWN whether the restore was saved") && !t.shows("nothing was saved") }
+            t.hold = false
+            t.click(r9_dialog("close"))
+            if turn == "early.dump" { let _ = other.run("rollback") }
+        }
+        assert r9_value("dbx_r9_restore", "select (select count(*) from slow) + (select count(*) from item)") == "0"
+        r9_drop("dbx_r9_restore")
+    }
+}

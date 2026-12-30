@@ -406,13 +406,17 @@ priv fn disconnect(mut x: app.Ctx, mut w: app.Win) {
 
 /// Forgets statements in flight; their answers are never coming.
 priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
-    // A commit that was sent may have been made, whatever is said of the rest.
-    let unknown: Vec<u64> = []
+    // What was sent may have been saved. That is the first; the rest still waited for it.
+    let doubt = ""
+    let sent: u64 = 0
+    let first = true
     for p in x.pending {
-        if p.win != w.id || p.meta || p.commits is .None || p.purpose is .Apply { continue }
-        w.status = "${app.COMMIT_UNKNOWN} ($reason)"
-        if p.purpose is .Query { tab } { unknown.push(tab) }
+        if p.win != w.id || p.meta { continue }
+        if first && (p.purpose is .Query { .. } | .Commit | .Startup | .Ddl { .. }) { doubt = p.doubt() }
+        if first && p.purpose is .Query { tab } { sent = tab }
+        first = false
     }
+    if !doubt.is_empty() { w.status = "$doubt ($reason)" }
     let unstopped = std.mem.replace(mut w.unstopped, .None).is_some()
     let i: u64 = 0
     while i < x.pending.len() {
@@ -434,7 +438,7 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
         w.tabs[t].table.parts_loading = false
         if w.tabs[t].query.running {
             w.tabs[t].query.running = false
-            w.tabs[t].query.message = if unknown.contains(w.tabs[t].id) { "${app.COMMIT_UNKNOWN} ($reason)" } else if unstopped { "Not stopped, only $reason: it may still be running on the server" } else { "Stopped: $reason" }
+            w.tabs[t].query.message = if w.tabs[t].id != sent { "Not run: $reason" } else if !doubt.is_empty() { "$doubt ($reason)" } else if unstopped { "Not stopped, only $reason: it may still be running on the server" } else { "Stopped: $reason" }
         }
     }
     w.sidebar.loading = false
@@ -489,7 +493,7 @@ priv fn cancel(mut x: app.Ctx, mut w: app.Win) {
     for p in x.pending {
         if p.win != w.id || p.meta { continue }
         // The first is the one that is running.
-        if p.no_cancel && p.commits.is_some() { w.unstopped = .Some(app.Unstopped { text: app.COMMIT_SENT, commit: true }) }
+        if p.no_cancel && p.saves.is_some() { w.unstopped = .Some(app.Unstopped { text: app.COMMIT_SENT, commit: true }) }
         else { w.unstopped = .None }
         break
     }
@@ -527,7 +531,7 @@ priv fn take_pending(mut x: app.Ctx, job: u64) -> Option<app.Pending> {
     .None
 }
 
-priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job: u64, move results: Vec<dbcore.ResultSet>, notices: str, ms: u64, unknown: bool) {
+priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job: u64, move results: Vec<dbcore.ResultSet>, notices: str, ms: u64, unknown: str) {
     let failure = dbcore.first_error(results)
     let message = match failure { .Some(e) => e.message.clone(), .None => "" }
     match move purpose {
@@ -633,7 +637,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         .Theirs { tab } => { if w.find_tab(tab) is .Some(i) { app.theirs_arrived(mut w.tabs[i].table, job, results, message) } }
         .Query { tab } => {
             // Said below too: the tab may be closed, or not the one in front.
-            if unknown { w.status = "${app.COMMIT_UNKNOWN} ($message)" }
+            if !unknown.is_empty() { w.status = "$unknown ($message)" }
             let .Some(i) = w.find_tab(tab) else { return }
             if w.tabs[i].query.job != job { return }
             app.query_arrived(mut x, mut w.tabs[i], job, move results, notices, ms, unknown)
@@ -670,12 +674,12 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         }
         .Ddl { op, schema, table, name } => {
             let done = app.Ddl { op, schema: schema.clone(), table: table.clone(), name: name.clone() }
-            app.ddl_done(mut x, mut w, done, job, message)
+            app.ddl_done(mut x, mut w, done, job, message, unknown)
         }
         .Tx => w.status = move message
         .Commit => {
-            if unknown {
-                w.status = "${app.COMMIT_UNKNOWN} ($message)"
+            if !unknown.is_empty() {
+                w.status = "$unknown ($message)"
             } else if !results.is_empty() && results[0].tag == "ROLLBACK" {
                 w.status = "Nothing was committed: the transaction had failed"
             } else {
@@ -689,7 +693,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             w.server = if said.is_empty() { "?$job" } else { move said }
         }
         .Startup => {
-            if !message.is_empty() { w.status = if unknown { "Startup SQL: ${app.COMMIT_UNKNOWN} ($message)" } else { "Startup SQL failed: $message" } }
+            if !message.is_empty() { w.status = if !unknown.is_empty() { "Startup SQL: $unknown ($message)" } else { "Startup SQL failed: $message" } }
         }
         .PaletteSearch => {
             if message.is_empty() && !results.is_empty() { app.palette_found(mut w, job, results[0]) }
@@ -890,7 +894,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             if key.meta && dbcore.first_error(results).is_none() && !s.ctx.pending.any({ p => p.win == key.window && p.meta }) { s.windows[i].meta_retried = false }
             // What a transaction showed may be gone with it (an apply reloads for itself).
             let stale = !key.meta && !(p.purpose is .Apply) && ((was_open && tx is .Idle) || rolled_back)
-            let unknown = !key.meta && app.commit_unknown(p, results)
+            let unknown = if key.meta { "" } else { app.unknown_outcome_of(p, results) }
             match move p { app.Pending { purpose, .. } => finished(mut s.ctx, mut s.windows[i], move purpose, job, move results, notices, ms, unknown) }
             if stale { reload_tables(mut s.ctx, mut s.windows[i]) }
         }

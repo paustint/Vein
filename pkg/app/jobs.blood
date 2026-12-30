@@ -12,17 +12,21 @@ pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Orig
     let job = x.new_job()
     let win = w.id
     let opens: Option<bool> = .None
-    let commits: Option<u64> = .None
+    let saves: Option<u64> = .None
+    let commit = false
     if !key.meta {
         let controls = sqltext.tx_controls(statement.sql)
         let open = x.expects_tx(w)
         opens = app.tx_effect(controls)
-        commits = app.last_commit(controls, open)
+        if app.last_save(controls, open) is .Some(last) {
+            saves = .Some(last.0)
+            commit = last.1
+        }
         // Reads change nothing wherever they run, and these two are how one starts over.
         statement.in_tx = !(origin is .Data) && !app.leaves_tx_alone(controls) && open
         statement.no_cancel = sqltext.tx_only(controls)
     }
-    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta, opens, commits, no_cancel: statement.no_cancel })
+    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta, opens, saves, commit, no_cancel: statement.no_cancel })
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Run { key, job, origin, statement: move statement } })
     job
 }
