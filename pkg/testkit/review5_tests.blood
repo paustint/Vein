@@ -333,7 +333,7 @@ test "[SQL-03] R68 saving and exporting do not open files to others" {
         r4_act(mut t, .OpenScratch { file: "mine.sql" })
         t.pump()
         let tab = t.s.app.windows[0].tabs[t.s.app.windows[0].active].id
-        r4_act(mut t, .Editor { tab, msg: editor.Msg { act: .Insert { text: "-- more" } } })
+        r4_act(mut t, .Editor { tab, msg: editor.Msg { act: .Insert { text: "-- more\n" } } })
         t.pump()
         assert r4_read("$root/scratch/mine.sql").contains("-- more") && r5_mode("$root/scratch/mine.sql") == 384u16
         // A result written from memory, and one written as it arrives.

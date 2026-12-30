@@ -24,6 +24,8 @@ priv const MAX_SAMPLE_CHARS: u64 = 48
 pub enum SelKind {
     Cells
     Rows
+    /// The rows in `State.picked`, chosen one by one.
+    Picked
     All
 }
 
@@ -57,6 +59,8 @@ pub struct State {
     pub cursor: grid.CellRef = grid.CellRef {}
     pub anchor: grid.CellRef = grid.CellRef {}
     pub kind: grid.SelKind = grid.SelKind.Cells
+    /// Rows picked one by one, in order; read only when `kind` is `.Picked`.
+    pub picked: Vec<u64> = []
     /// First drawn row.
     pub top: u64 = 0
     /// First drawn column, as a position among the visible (not hidden) columns.
@@ -142,6 +146,17 @@ pub struct Selection {
     pub last_row: u64
     pub cols: Vec<u64>
     pub whole_rows: bool
+    /// The rows, when they are not all of `first_row..=last_row`.
+    pub picked: Vec<u64> = []
+}
+
+/// The rows selected, top to bottom.
+pub fn Selection.rows(s: grid.Selection) -> Vec<u64> {
+    if s.picked.is_empty() { [r for r in s.first_row..=s.last_row] } else { s.picked.clone() }
+}
+
+pub fn Selection.has_row(s: grid.Selection, row: u64) -> bool {
+    row >= s.first_row && row <= s.last_row && (s.picked.is_empty() || s.picked.contains(row))
 }
 
 /// Where a context menu was requested.
@@ -163,7 +178,7 @@ pub enum Effect {
     SortRequested { col: u64, additive: bool }
     CopyRequested { selection: grid.Selection, special: bool }
     ContextRequested { target: grid.Target, x: f32, y: f32 }
-    DeleteRowsRequested { first: u64, last: u64 }
+    DeleteRowsRequested { rows: Vec<u64> }
     /// cmd-V: the parent reads the clipboard and stages new rows.
     PasteRequested
     /// cmd-Z: the parent takes back its last staged change.
@@ -190,7 +205,7 @@ pub enum Phase {
 
 pub enum Msg {
     /// `x`, `y` are relative to the grid; `ox`, `oy` is the grid's origin and `w`, `h` its size.
-    Pointer { phase: grid.Phase, x: f32, y: f32, ox: f32, oy: f32, w: f32, h: f32, clicks: u32, right: bool, shift: bool }
+    Pointer { phase: grid.Phase, x: f32, y: f32, ox: f32, oy: f32, w: f32, h: f32, clicks: u32, right: bool, shift: bool, cmd: bool = false }
     Wheel { dx: f32, dy: f32, w: f32, h: f32 }
     Key { key: ui.KeyIn, shift: bool, cmd: bool, w: f32, h: f32 }
     Draft { text: str }
@@ -423,6 +438,20 @@ priv fn State.follow(mut s: grid.State, d: grid.Data) {
         if !s.fresh && !s.cleared {
             let lo = if s.kind == .All { 0 } else { std.num.min(s.anchor.row, s.cursor.row) }
             let hi = if s.kind == .All { std.num.max(s.ids.len(), 1) - 1 } else { std.num.max(s.anchor.row, s.cursor.row) }
+            if s.kind == .Picked {
+                let next: Vec<u64> = []
+                for r in s.picked { if moved_to(s.ids, d.ids, r) is .Some(at) { next.push(at) } }
+                if next.len() != s.picked.len() || next.is_empty() {
+                    lost = true
+                } else {
+                    let cursor = moved_to(s.ids, d.ids, s.cursor.row) ?? next[0]
+                    next.sort()
+                    s.picked = move next
+                    s.cursor.row = cursor
+                    s.anchor.row = cursor
+                    ensure_row(mut s, d)
+                }
+            } else {
             // Only the very same rows stay selected: none joins them, none has left.
             let to = moved_to(s.ids, d.ids, lo)
             if to is .Some(at) && hi < s.ids.len() && at + (hi - lo) < d.ids.len() {
@@ -435,6 +464,7 @@ priv fn State.follow(mut s: grid.State, d: grid.Data) {
                 }
             } else {
                 lost = true
+            }
             }
         }
         s.ids = [k.clone() for k in d.ids]
@@ -519,6 +549,14 @@ pub fn State.selection(s: grid.State, d: grid.Data) -> Option<grid.Selection> {
     let a = std.num.min(s.anchor.row, last)
     let b = std.num.min(s.cursor.row, last)
     match s.kind {
+        .Picked => {
+            let rows: Vec<u64> = [r for r in s.picked if r <= last]
+            if rows.is_empty() { return .None }
+            let first = rows[0]
+            let end = rows[rows.len() - 1]
+            let whole = end - first + 1 == rows.len()
+            .Some(grid.Selection { first_row: first, last_row: end, cols: move vis, whole_rows: true, picked: if whole { [] } else { move rows } })
+        }
         .All => .Some(grid.Selection { first_row: 0, last_row: last, cols: move vis, whole_rows: true })
         .Rows => .Some(grid.Selection { first_row: std.num.min(a, b), last_row: std.num.max(a, b), cols: move vis, whole_rows: true })
         .Cells => {

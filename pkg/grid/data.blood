@@ -43,6 +43,9 @@ pub struct Data {
     /// What each row is, whatever its place: selection and the open editor follow it.
     /// Empty when rows have no identity, and then places are all there is.
     pub ids: Vec<str> = []
+    /// Cells of new rows that were never given a value, and whether the column's default
+    /// will fill them. They are `.None` in `rows`, as a cell set to NULL is.
+    pub unset: Map<grid.CellRef, bool> = []
     /// Changes whenever `columns`, `rows` or `ids` do, for data that has `ids`.
     pub rev: u64 = 0
 }
@@ -52,6 +55,15 @@ pub fn Data.is_numeric(d: grid.Data, col: u64) -> bool { col < d.numeric.len() &
 pub fn Data.is_key(d: grid.Data, col: u64) -> bool { col < d.keys.len() && d.keys[col] }
 
 pub fn Data.is_required(d: grid.Data, col: u64) -> bool { col < d.required.len() && d.required[col] }
+
+pub fn Data.is_unset(d: grid.Data, row: u64, col: u64) -> bool {
+    d.unset.len() > 0 && d.unset.lookup(grid.CellRef { row, col }) is .Some(_)
+}
+
+/// A cell of a new row that the column's default will fill.
+pub fn Data.by_default(d: grid.Data, row: u64, col: u64) -> bool {
+    d.unset.len() > 0 && d.unset.lookup(grid.CellRef { row, col }) == .Some(true)
+}
 
 /// The text of a cell, `.None` for SQL NULL or a cell outside the data.
 pub fn Data.value(d: grid.Data, row: u64, col: u64) -> Option<str> {

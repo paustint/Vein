@@ -59,7 +59,7 @@ test "[EDIT-02] apply statements bind values, check xmin, and preview safely" {
     let sql = model.apply_sql(table(), meta(), st)
     assert sql.len() == 3
     assert sql[0].text.starts_with("delete from ")
-    assert sql[1].text.contains("set \"name\" = $$1 where \"id\" = $$2 and xmin = $$3::text::xid returning 1")
+    assert sql[1].text.contains("set \"name\" = $$1 where \"id\" = $$2 and xmin = $$3::text::xid returning tableoid")
     let preview = model.preview_sql(sql)
     assert preview.contains("set \"name\" = 'o''brien $$1' where \"id\" = '7' and xmin = '900'::text::xid")
     assert preview.contains("values (NULL)")

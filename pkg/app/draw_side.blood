@@ -86,11 +86,20 @@ priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
 /// The switch and the search field, above the schemas' own header.
 pub const ABOVE_SCHEMAS: f32 = 82.0
 /// What is above and below the list, until a pointer event tells its real height.
+priv const SCHEMAS_H: f32 = 32.0
 priv const ABOVE_LIST: f32 = theme.TITLE_H + ABOVE_SCHEMAS + 36.0
 
 priv fn list_height(w: app.Win, window_h: f32) -> f32 {
     if w.sidebar.view_h > 0.0 { return w.sidebar.view_h }
-    std.f32.max(window_h - ABOVE_LIST, 5.0 * app.LINE_H)
+    // The library has no header of schemas above it.
+    let above = if w.sidebar.queries { ABOVE_LIST - SCHEMAS_H } else { ABOVE_LIST }
+    std.f32.max(window_h - above, 5.0 * app.LINE_H)
+}
+
+/// Switches between the database and the library. The two lists are not equally tall.
+pub fn show_library(mut w: app.Win, queries: bool) {
+    if w.sidebar.queries != queries { w.sidebar.view_h = 0.0 }
+    w.sidebar.queries = queries
 }
 
 priv fn whole_rows(view_h: f32) -> u64 { std.num.max((view_h / app.LINE_H).to_u64(), 1) }
@@ -275,7 +284,7 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                 v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
                 v.on_key(.Escape, ui.Mods {}, app.Act.SearchText { text: "" })
             }
-            v.row("schemas", ui.Box { h: .Fixed(32.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.row("schemas", ui.Box { h: .Fixed(SCHEMAS_H), gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
                 v.text("title", if w.sidebar.stale { "CACHED" } else { "SCHEMAS" }, l.section)
                 let slim = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 5.0, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(theme.rgb(theme.SEPARATOR)), pressed_border: .Some(theme.rgb(theme.ACCENT)), bg: .Some(ui.Color.clear()), hover_bg: .Some(theme.rgb(theme.FIELD)), pressed_bg: .Some(theme.rgb(theme.FIELD)), caret_ink: .Some(theme.rgb(theme.ACCENT_TEXT)), font: theme.font(12.0), clip_children: true })
                 v.field("filter", "Filter schemas", w.sidebar.filter, ui.FieldSpec { h: .Fixed(24.0), style: slim }, { move t => app.Act.FilterSchemas { text: t } })

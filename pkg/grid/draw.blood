@@ -48,6 +48,11 @@ priv const BG_CONFLICT: u64 = 5
 /// so rows paint these themselves, under their cells.
 priv const FILLS: [u32; 6] = [theme.CANVAS, theme.SELECTION, theme.ROW_EDITED, theme.ROW_DELETED, theme.ROW_INSERTED, theme.ROW_CONFLICT]
 
+/// What a selected cell shows of its mark: a line in the mark's own ink along the
+/// bottom, since the fill is the selection's.
+priv const TICKS: [u32; 6] = [theme.CANVAS, theme.SELECTION, theme.WARNING, theme.ACCENT, theme.SUCCESS, theme.ACCENT_TEXT]
+priv const TICK_H: f32 = 2.0
+
 priv fn mark_bg(m: Option<grid.Mark>, selected: bool) -> u64 {
     if m is .Some(k) {
         return match k {
@@ -78,6 +83,14 @@ priv fn rule(mut v: ui.View<grid.Msg>, x: f32, y: f32, w: f32, h: f32, fill: u32
 
 /// A cell's fill, inside the rules at its right and under it.
 priv fn fill(mut v: ui.View<grid.Msg>, x: f32, w: f32, kind: u64) { rule(mut v, x, 0.0, w - 1.0, ROW_H - 1.0, FILLS[kind]) }
+
+/// A marked cell's fill, or the selection's with the mark's line in it.
+priv fn fill_marked(mut v: ui.View<grid.Msg>, x: f32, w: f32, m: Option<grid.Mark>, selected: bool) {
+    let kind = mark_bg(m, selected)
+    if kind == BG_PLAIN { return }
+    fill(mut v, x, w, if selected { BG_SELECTED } else { kind })
+    if selected && kind != BG_SELECTED { rule(mut v, x, ROW_H - 1.0 - TICK_H, w - 1.0, TICK_H, TICKS[kind]) }
+}
 
 /// The ring around the cell the keyboard is on.
 priv fn outline(mut v: ui.View<grid.Msg>, x: f32, w: f32) {
@@ -175,7 +188,7 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                         }
                     }
                     for r in top..end {
-                        let in_rows = !s.cleared && (s.kind == .All || (r >= selected_rows_lo && r <= selected_rows_hi))
+                        let in_rows = if s.kind == .Picked { is_selected(s, d, r, 0) } else { !s.cleared && (s.kind == .All || (r >= selected_rows_lo && r <= selected_rows_hi)) }
                         v.row_ix(r, ui.Box { h: .Fixed(ROW_H) }) { mut v =>
                             rule(mut v, 0.0, ROW_H - 1.0, used, 1.0, theme.GRID_RULE)
                             let row_mark = if d.row_marks.len() > 0 { d.row_marks.lookup(r) } else { Option<grid.Mark>.None }
@@ -191,13 +204,14 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                             }
                             let whole = in_rows && s.kind != .Cells
                             let lit = row_mark is .Some(_) || whole
-                            if lit { fill(mut v, 0.0, gutter, mark_bg(row_mark, whole)) }
+                            if lit { fill_marked(mut v, 0.0, gutter, row_mark, whole) }
                             // Fills go in before the row's first cell, or they would cover it.
                             let left = gutter
                             for i in 0..cols.len() {
                                 let col = cols[i]
-                                let bg = mark_bg(mark_of(d, r, col), in_rows && (s.kind != .Cells || on[i]))
-                                if bg != BG_PLAIN { fill(mut v, left, widths[i], bg) }
+                                // The one cell the keyboard is on keeps its mark's fill: the ring shows it.
+                                let lone = s.kind == .Cells && s.anchor == s.cursor && mark_of(d, r, col) is .Some(_)
+                                fill_marked(mut v, left, widths[i], mark_of(d, r, col), !lone && in_rows && (s.kind != .Cells || on[i]))
                                 if !s.cleared && s.kind != .All && r == s.cursor.row && col == s.cursor.col { outline(mut v, left, widths[i]) }
                                 left += widths[i]
                             }
@@ -219,7 +233,7 @@ pub fn draw(s: grid.State, d: grid.Data, mut v: ui.View<grid.Msg>) {
                                     }
                                 } else {
                                     let is_null = true
-                                    let text = "NULL"
+                                    let text = if d.by_default(r, col) { "DEFAULT" } else { "NULL" }
                                     if col < d.rows[r].len() {
                                         if d.rows[r][col] is .Some(t) {
                                             is_null = false
@@ -325,7 +339,7 @@ priv fn react(s: grid.State, d: grid.Data, move e: ui.InputEvent) -> ui.Reply<gr
             if s.editing is .Some(edit) {
                 if s.hit(d, x, y) == (grid.Hit.Cell { row: edit.row, col: edit.col }) { return .Pass }
             }
-            .Send(.Pointer { phase: .Down, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks, right: button == .Right, shift: e.mods.shift })
+            .Send(.Pointer { phase: .Down, x, y, ox: e.rect.x, oy: e.rect.y, w, h, clicks, right: button == .Right, shift: e.mods.shift, cmd: e.mods.cmd || e.mods.ctrl })
         }
         .Move => {
             if s.grab == .Idle {

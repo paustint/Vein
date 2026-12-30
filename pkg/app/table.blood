@@ -30,7 +30,7 @@ pub fn bad_at(bad: Vec<dbcore.CellPos>, row: u64, col: u64) -> bool {
 /// not text.
 pub fn bad_within(bad: Vec<dbcore.CellPos>, selection: grid.Selection, more: Vec<u64>) -> bool {
     for p in bad {
-        if p.row >= selection.first_row && p.row <= selection.last_row && (selection.cols.contains(p.col) || more.contains(p.col)) { return true }
+        if selection.has_row(p.row) && (selection.cols.contains(p.col) || more.contains(p.col)) { return true }
     }
     false
 }
@@ -69,7 +69,7 @@ priv fn row_ref(t: app.TableTab, row: u64) -> model.RowRef {
 }
 
 pub fn TableTab.editable(t: app.TableTab) -> bool {
-    if t.locked || t.applying { return false }
+    if t.locked || t.applying || t.odd { return false }
     match t.meta { .Some(m) => model.editable(t.rel, m), .None => false }
 }
 
@@ -82,14 +82,19 @@ priv fn row_id(t: app.TableTab, row: u64) -> str {
     // Lengths, so that no two keys read the same.
     let id = ""
     for part in key_of(t, row) { id.push("${part.len()}:$part ") }
+    // Another row may have taken the key since, or this one may say something else now.
+    if row < t.xmins.len() { id.push("at ${t.xmins[row]}") }
     id
 }
 
 /// Rebuilds what the grid shows: server values with staged changes on top.
 pub fn TableTab.refresh(mut t: app.TableTab) {
+    // Every staged change comes through here before another page can.
+    if t.columns_result is .Some(r) { t.staged.bind(t.rel.oid, r.columns) }
     let rows = copy_rows(t.base)
     let cell_marks: Map<grid.CellRef, grid.Mark> = []
     let row_marks: Map<u64, grid.Mark> = []
+    let unset: Map<grid.CellRef, bool> = []
     if !t.staged.rows.is_empty() {
         for r in 0..rows.len() {
             if t.staged.find(key_of(t, r)) is .Some(i) {
@@ -107,7 +112,18 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
         let row: Vec<Option<str>> = []
         for name in t.data.columns {
             let value: Option<str> = .None
-            for c in cells { if c.column == name { value = c.value.clone() } }
+            let given = false
+            for c in cells {
+                if c.column == name {
+                    value = c.value.clone()
+                    given = true
+                }
+            }
+            if !given {
+                let filled = false
+                if t.meta is .Some(m) { for info in m.columns { if info.name == name { filled = info.has_default || info.generated || info.identity } } }
+                let _ = unset.insert(grid.CellRef { row: rows.len(), col: row.len() }, filled)
+            }
             row.push(move value)
         }
         let _ = row_marks.insert(rows.len(), .Inserted)
@@ -144,6 +160,7 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
     t.data.rows = move rows
     t.data.cell_marks = move cell_marks
     t.data.row_marks = move row_marks
+    t.data.unset = move unset
     t.data.row_offset = t.query.page * t.query.page_size
     t.data.sort = []
     for s in t.query.sort {
@@ -153,6 +170,8 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
         .Some("Applying changes…")
     } else if t.locked {
         .Some("Read-only: this connection is read-only")
+    } else if t.odd {
+        .Some("Read-only: this table is being changed, maybe by an open transaction. Reload once that is done")
     } else {
         match t.meta {
             .Some(m) => if model.editable(t.rel, m) { .None } else { .Some(model.read_only_reason(t.rel, m)) }
@@ -190,6 +209,24 @@ pub fn restart(mut x: app.Ctx, mut w: app.Win, i: u64) {
     app.load_page(mut x, mut w, i)
 }
 
+/// Whether the catalog's columns, read by the table's oid on another connection, are
+/// those of the page, read by its name.
+pub fn TableTab.fits(t: app.TableTab, page: dbcore.ResultSet) -> bool {
+    let .Some(meta) = t.meta else { return true }
+    let hidden: u64 = if model.editable(t.rel, meta) { 2 } else { 0 }
+    if page.columns.len() != meta.columns.len() + hidden { return false }
+    for i in hidden..page.columns.len() {
+        let c = page.columns[i]
+        if "${c.table_oid}" != t.rel.oid { return false }
+        if meta.columns[i - hidden].name != c.name || meta.columns[i - hidden].attnum != "${c.attnum}" { return false }
+        // The page before told the type.
+        if t.columns_result is .Some(old) {
+            for o in old.columns { if o.table_oid == c.table_oid && o.attnum == c.attnum && o.type_oid != c.type_oid && !t.rereading { return false } }
+        }
+    }
+    true
+}
+
 pub fn page_arrived(mut t: app.TableTab, result: dbcore.ResultSet) {
     t.loading = false
     if result.error is .Some(e) {
@@ -225,7 +262,7 @@ pub fn page_arrived(mut t: app.TableTab, result: dbcore.ResultSet) {
     let types: Vec<dbcore.Column> = []
     for c in hidden..result.columns.len() {
         let col = result.columns[c]
-        types.push(dbcore.Column { name: col.name.clone(), type_oid: col.type_oid })
+        types.push(model.copy_column(col))
     }
     t.columns_result = .Some(dbcore.ResultSet { columns: move types })
     if t.filter_column.is_empty() && !t.data.columns.is_empty() { t.filter_column = t.data.columns[0].clone() }
@@ -304,11 +341,11 @@ pub fn stage_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
 }
 
 /// Sets the cells to NULL as one change, leaving out those that cannot be.
-pub fn stage_nulls(mut t: app.TableTab, first: u64, last: u64, cols: Vec<u64>) {
+pub fn stage_nulls(mut t: app.TableTab, rows: Vec<u64>, cols: Vec<u64>) {
     if !t.editable() { return }
     let refused = ""
     let begun = false
-    for r in first..=last {
+    for r in rows {
         for c in cols {
             if t.data.is_required(c) {
                 refused = "A NOT NULL column cannot be set to NULL"
@@ -325,22 +362,23 @@ pub fn stage_nulls(mut t: app.TableTab, first: u64, last: u64, cols: Vec<u64>) {
     if begun { t.refresh() }
 }
 
-/// Stages the rows `first..=last` for deletion; new rows among them are dropped.
+/// Stages the rows, given top to bottom, for deletion; new rows among them are dropped.
 /// When every one of them is already marked, they are kept after all.
-pub fn delete_rows(mut t: app.TableTab, first: u64, last: u64) {
-    if !t.editable() { return }
+pub fn delete_rows(mut t: app.TableTab, rows: Vec<u64>) {
+    if !t.editable() || rows.is_empty() { return }
     t.notice = ""
     t.staged.remember()
     // Deleting again undoes it, but only when it would delete nothing new.
     let fresh = false
-    for r in first..=last {
+    for r in rows {
         let marked = r < t.base.len() && (if t.staged.find(key_of(t, r)) is .Some(i) { t.staged.rows[i].delete } else { false })
         if !marked { fresh = true }
     }
     // Highest first, so removing a new row does not shift the ones still to visit.
-    let row = last + 1
-    while row > first {
-        row -= 1
+    let k = rows.len()
+    while k > 0 {
+        k -= 1
+        let row = rows[k]
         if row < t.base.len() && t.key_is_bad(row) {
             t.notice = "Not deleted: the row's key is ${app.NOT_TEXT}"
         } else if row < t.base.len() {
@@ -415,19 +453,23 @@ pub fn add_row(mut t: app.TableTab, from: Option<u64>) {
     t.refresh()
 }
 
-/// Rows from the clipboard text of another program: tab separated under a line of
-/// column names. An empty field is left to the column's default.
+/// Rows from the clipboard: tab separated under a line of column names, whoever put it
+/// there. An empty field is NULL and `""` is empty text, as this app copies them. A
+/// column that takes no NULL is left to its default instead.
 priv fn rows_of_text(t: app.TableTab, text: str) -> Vec<Vec<model.CellEdit>> {
     let none: Vec<Vec<model.CellEdit>> = []
     let parsed: Option<sqltext.ImportTable> = try sqltext.parse_csv(text, sqltext.CsvOptions { delimiter: '\t' })
     let .Some(table) = move parsed else { return none }
     if table.columns.is_empty() { return none }
-    for name in table.columns { if column_index(t.data.columns, name).is_none() { return none } }
+    // Any text has a first line: it is taken for column names only when one of them is.
+    if !table.columns.any({ name => column_index(t.data.columns, name).is_some() }) { return none }
     let out: Vec<Vec<model.CellEdit>> = []
     for row in table.rows {
         let cells: Vec<model.CellEdit> = []
         for c in 0..table.columns.len() {
-            if c < row.len() && row[c] is .Some(v) { cells.push(model.CellEdit { column: table.columns[c].clone(), value: .Some(v.clone()) }) }
+            if c >= row.len() { continue }
+            if row[c] is .None && column_index(t.data.columns, table.columns[c]) is .Some(at) && t.data.is_required(at) { continue }
+            cells.push(model.CellEdit { column: table.columns[c].clone(), value: row[c].clone() })
         }
         out.push(move cells)
     }
@@ -438,23 +480,17 @@ priv fn rows_of_text(t: app.TableTab, text: str) -> Vec<Vec<model.CellEdit>> {
 ///
 /// What the new rows cannot take is said, and rows that would take nothing are refused:
 /// they would be inserted with defaults alone.
-pub fn paste_rows(mut t: app.TableTab, clip: Option<app.RowClip>, text: str) -> Option<(u64, u64)> {
+pub fn paste_rows(mut t: app.TableTab, text: str) -> Option<(u64, u64)> {
     if !t.editable() {
         t.notice = t.data.read_only.clone() ?? "Wait for the table to load"
         return .None
     }
     let .Some(meta) = t.meta else { return .None }
-    let source: Vec<Vec<model.CellEdit>> = []
-    let typed = clip is .Some(c) && c.text == text
     if text.is_empty() {
         t.notice = "Nothing to paste: the clipboard holds no text"
         return .None
     }
-    if typed && clip is .Some(c) {
-        for row in c.rows { source.push([model.CellEdit { column: x.column.clone(), value: x.value.clone() } for x in row]) }
-    } else {
-        source = rows_of_text(t, text)
-    }
+    let source = rows_of_text(t, text)
     if source.is_empty() {
         t.notice = "Nothing to paste: copy whole rows first (click a row, cmd-C)"
         return .None
@@ -476,13 +512,8 @@ pub fn paste_rows(mut t: app.TableTab, clip: Option<app.RowClip>, text: str) -> 
             }
         }
         let cells = new_cells(t, meta, row)
-        // A new row copied before anything was typed in it is empty on purpose.
-        if cells.is_empty() && !(typed && row.is_empty()) {
-            t.notice = if !row.is_empty() && !row.any({ c => column_index(t.data.columns, c.column).is_some() }) {
-                "Not pasted: the copied rows share no column with this table"
-            } else {
-                "Not pasted: the rows hold nothing for this table but columns that the database fills in"
-            }
+        if cells.is_empty() {
+            t.notice = "Not pasted: the rows hold nothing for this table but columns that the database fills in"
             return .None
         }
         ready.push(move cells)
@@ -521,7 +552,7 @@ pub fn copy_text(format: app.CopyFormat, rel: model.Relation, meta: Option<model
         kinds.push(if c < types.len() { app.column_kind(types[c].type_oid) } else { sqltext.ColumnKind.Text })
     }
     let picked: Vec<Vec<Option<str>>> = []
-    for r in selection.first_row..=selection.last_row {
+    for r in selection.rows() {
         if r >= rows.len() { break }
         picked.push([rows[r][c].clone() for c in selected])
     }
@@ -554,7 +585,7 @@ pub fn copy_text(format: app.CopyFormat, rel: model.Relation, meta: Option<model
             let was: Vec<Vec<Option<str>>> = []
             let held: Vec<str> = []
             let inherited = if meta is .Some(m) { m.inherited } else { false }
-            for r in selection.first_row..=selection.last_row {
+            for r in selection.rows() {
                 if r >= rows.len() { break }
                 full.push([rows[r][c].clone() for c in cols])
                 // A new row has none of its own yet.
@@ -573,7 +604,19 @@ pub fn TableTab.copy_selection(t: app.TableTab, format: app.CopyFormat, selectio
     if t.columns_result is .Some(r) {
         for c in r.columns { types.push(dbcore.Column { name: c.name.clone(), type_oid: c.type_oid }) }
     }
-    app.copy_text(format, t.rel, t.meta_keys(), t.data.columns, types, t.data.rows, selection, t.base, t.tables)
+    // What a new row leaves to its default is not NULL: a column that only holds such
+    // cells is left out, and pasting the rows leaves it to its default again.
+    let cols: Vec<u64> = selection.cols.clone()
+    if format is .Tsv && selection.whole_rows && t.data.unset.len() > 0 {
+        let rows = selection.rows()
+        cols = [c for c in cols if rows.any({ r => !t.data.by_default(r, c) })]
+    }
+    // A row of one column needs its name to be pasted as a row.
+    if format is .Tsv && selection.whole_rows && cols.len() == 1 && selection.rows().len() == 1 && t.data.value(selection.first_row, cols[0]) is .Some(v) {
+        return sqltext.copy_tsv([t.data.columns[cols[0]].clone()], [[.Some(v.clone())]], true)
+    }
+    let sel = grid.Selection { first_row: selection.first_row, last_row: selection.last_row, cols: move cols, whole_rows: selection.whole_rows, picked: selection.picked.clone() }
+    app.copy_text(format, t.rel, t.meta_keys(), t.data.columns, types, t.data.rows, sel, t.base, t.tables)
 }
 
 priv fn TableTab.meta_keys(t: app.TableTab) -> Option<model.TableMeta> {

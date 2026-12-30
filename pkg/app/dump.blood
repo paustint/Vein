@@ -47,8 +47,35 @@ priv fn database_arg(name: str) -> str {
 /// database. The host puts a random key for the word.
 pub const RESTRICT: str = "--command=\\restrict RANDOM"
 
-/// What to say when psql refused a file for the commands in it.
+/// A row that breaks a constraint checked at commit, so that a COMMIT in the file fails
+/// and takes everything with it. psql's own `--single-transaction` would let it through,
+/// and what came before it would stay after a failure.
+pub const GUARD: str = "--command=create temp table vein_unfinished (n int primary key, done int constraint vein_unfinished_done references vein_unfinished deferrable initially deferred) on commit drop; insert into pg_temp.vein_unfinished values (1, 2)"
+
+/// Puts the row right. It follows the file's last line as SQL, so it also only counts
+/// when the file does not break off inside a string, a comment or COPY data.
+pub const RELEASE: str = "reset session authorization; reset role; update pg_temp.vein_unfinished set done = 1"
+pub const RELEASE_ARG: str = "--command=${app.RELEASE}"
+pub const COMMIT_ARG: str = "--command=commit"
+
+/// What the host adds when the file, having thrown its first transaction away, went on
+/// to commit another.
+pub const PART_SAVED: str = "the file committed a transaction of its own"
+
+/// Why a restore did not happen, in words, and what became of the data.
 pub fn restrict_note(output: str) -> str {
+    if output.contains(app.PART_SAVED) {
+        return "\nPART OF THE FILE WAS SAVED: after a ROLLBACK the file committed a transaction of its own, which cannot be taken back. Look at the database before restoring again."
+    }
+    if output.contains("connection to server was lost") || output.contains("server closed the connection unexpectedly") {
+        return "\nThe connection was lost. If that was at the very end, the restore may have been saved: look before restoring again."
+    }
+    if output.contains("vein_unfinished_done") {
+        return "\nNot restored, and nothing was saved: the file ends the transaction itself (COMMIT or END), or psql stopped before the end of it. Remove its BEGIN and COMMIT to restore it: all of it is one transaction already."
+    }
+    if output.contains("pg_temp.vein_unfinished") {
+        return "\nNot restored, and nothing was saved: the file takes back its own work with ROLLBACK."
+    }
     if output.contains("backslash commands are restricted") {
         return "\nNot restored: the file holds a psql command, such as \\connect or \\!, which could reach another database or run programs on this computer. Remove it to restore the file."
     }
@@ -66,9 +93,13 @@ pub fn dump_args(d: app.Dump, p: model.Profile) -> Vec<str> {
     if program == "psql" {
         out.push("--no-psqlrc")
         out.push("--set=ON_ERROR_STOP=1")
-        out.push("--single-transaction")
+        // Nothing is saved but by the COMMIT at the end.
+        out.push("--set=AUTOCOMMIT=off")
+        out.push("${app.GUARD}")
         out.push("${app.RESTRICT}")
         out.push("--file=$path")
+        out.push("${app.RELEASE_ARG}")
+        out.push("${app.COMMIT_ARG}")
     } else if program == "pg_restore" {
         out.push("--single-transaction")
         out.push("--exit-on-error")

@@ -337,7 +337,7 @@ test "[EDIT-01] NULL is set only from the button labelled NULL, and cmd-Backspac
 
         click(mut h, cell_at(h, 2, 1))
         chord(mut h, .Backspace, ui.Mods { cmd: true })
-        assert only(h, .DeleteRowsRequested { first: 2, last: 2 })
+        assert only(h, .DeleteRowsRequested { rows: [2] })
         h.app.fx.clear()
 
         // In the editor cmd-Backspace edits the text; it does not empty the cell.
@@ -370,7 +370,7 @@ test "[EDIT-01] Delete on selected rows asks the parent to delete them" {
         click(mut h, gutter_at(h, 1))
         click_mods(mut h, gutter_at(h, 3), SHIFT)
         key_tap(mut h, .Delete)
-        assert only(h, .DeleteRowsRequested { first: 1, last: 3 })
+        assert only(h, .DeleteRowsRequested { rows: [1, 2, 3] })
     }
 }
 
@@ -797,4 +797,30 @@ test "U15 a sideways scroll of exactly half a column comes to an end" {
     assert s.left == 1
     let _ = grid.update(mut s, .Wheel { dx: -24.0, dy: 0.0, w: 98.0, h: 400.0 }, data)
     assert s.left <= 1
+}
+
+test "[EDIT-02] V14 cmd-click adds a row to the selected rows and takes it away, and shift goes on from it" {
+    provide { ui.WindowHost } {
+        let h = start(small())
+        let cmd: u32 = 1
+        click(mut h, gutter_at(h, 1))
+        click_mods(mut h, cell_at(h, 4, 0), cmd)
+        click_mods(mut h, gutter_at(h, 7), cmd)
+        let .Some(three) = h.app.grid.selection(h.app.data) else { assert false; return }
+        assert three.whole_rows && three.rows() == [1, 4, 7] && !three.has_row(2)
+        click_mods(mut h, gutter_at(h, 4), cmd)
+        let .Some(two) = h.app.grid.selection(h.app.data) else { assert false; return }
+        assert two.rows() == [1, 7] && h.app.grid.cursor.row == 1
+        h.app.fx.clear()
+        chord(mut h, .Backspace, ui.Mods { cmd: true })
+        assert only(h, .DeleteRowsRequested { rows: [1, 7] })
+        // The last one taken away leaves nothing selected.
+        click_mods(mut h, gutter_at(h, 1), cmd)
+        click_mods(mut h, gutter_at(h, 7), cmd)
+        assert h.app.grid.selection(h.app.data) is .None
+        click_mods(mut h, gutter_at(h, 3), cmd)
+        click_mods(mut h, gutter_at(h, 5), SHIFT)
+        let .Some(range) = h.app.grid.selection(h.app.data) else { assert false; return }
+        assert range.rows() == [3, 4, 5]
+    }
 }

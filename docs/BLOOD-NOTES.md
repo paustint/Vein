@@ -87,3 +87,5 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `priv` names are unique per package, not per file.
 - Sums of `f32` widths in a different order differ in the last digits: compare edges with half a point of slack.
 - A headless render ends by closing its window; an app that asks "lose this work?" then never ends (`main` answers it when `VEIN_SHOW` is set).
+- The scene's `.Down`/`.Up` inputs carry no modifiers. Test cmd- or shift-click with `route_event_with` (`click_mods` in `grid_tests`), or send the grid its `.Pointer` message.
+- psql (16.16) stops reading, exit 0, at a lone `;` straight after COPY data. Nothing fed to it may count on being reached.

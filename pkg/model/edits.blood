@@ -39,6 +39,10 @@ pub struct Staged {
     /// A number for each new row that stays its own while others come and go.
     pub insert_ids: Vec<u64> = []
     pub last_id: u64 = 0
+    /// The table the changes were made in, and its columns as they were then, as the
+    /// server described them with the rows. Names alone may mean something else later.
+    pub table: str = ""
+    pub bound: Vec<dbcore.Column> = []
     /// Earlier states, newest last.
     pub history: Vec<model.Snapshot> = []
 }
@@ -159,7 +163,58 @@ pub fn Staged.clear(mut s: model.Staged) {
     s.origins.clear()
     s.insert_ids.clear()
     s.history.clear()
+    s.table = ""
+    s.bound = []
 }
+
+pub fn copy_column(c: dbcore.Column) -> dbcore.Column {
+    dbcore.Column { name: c.name.clone(), table_oid: c.table_oid, attnum: c.attnum, type_oid: c.type_oid }
+}
+
+/// Ties the changes to the table and columns they are made on. What is tied already
+/// stays as it is; with nothing staged nothing is.
+pub fn Staged.bind(mut s: model.Staged, table: str, columns: Vec<dbcore.Column>) {
+    if s.is_empty() {
+        s.table = ""
+        s.bound = []
+        return
+    }
+    if s.table.is_empty() { s.table = table.clone() }
+    for c in columns {
+        if !s.bound.any({ b => b.name == c.name }) { s.bound.push(copy_column(c)) }
+    }
+}
+
+/// The columns the statements name: those set, and the key when a row must be found.
+pub fn Staged.used(s: model.Staged, meta: model.TableMeta) -> Vec<str> {
+    let out: Vec<str> = []
+    if !s.rows.is_empty() { for k in meta.key { out.push(k.clone()) } }
+    for r in s.rows { for c in r.cells { if !out.contains(c.column) { out.push(c.column.clone()) } } }
+    for cells in s.inserts { for c in cells { if !out.contains(c.column) { out.push(c.column.clone()) } } }
+    out
+}
+
+/// Why the changes do not belong to what the server now calls by the same names, or
+/// `.None`. `now` describes the table's columns, and maybe others.
+pub fn Staged.drifted(s: model.Staged, meta: model.TableMeta, now: Vec<dbcore.Column>) -> Option<str> {
+    for c in now {
+        if c.table_oid != 0u32 && "${c.table_oid}" != s.table { return .Some("another table has this name now") }
+    }
+    for name in s.used(meta) {
+        let was: Option<dbcore.Column> = .None
+        for b in s.bound { if b.name == name { was = .Some(copy_column(b)) } }
+        let .Some(w) = was else { return .Some("which column $name is could not be told") }
+        let same = false
+        for c in now { if c.name == name && c.attnum == w.attnum && c.type_oid == w.type_oid && w.attnum != 0 { same = true } }
+        if !same { return .Some("column $name was renamed, dropped or changed") }
+    }
+    .None
+}
+
+/// Describes the table as it is and, being a read of it, keeps anyone from altering,
+/// renaming or dropping it until the transaction ends. The answer's description comes
+/// from the same lookup as the lock, whatever the transaction's snapshot can see.
+pub fn shape_sql(rel: model.Relation) -> str { "select * from only ${model.relation_name(rel)} where false" }
 
 pub fn Staged.push_insert(mut s: model.Staged, move cells: Vec<model.CellEdit>, origin: str) {
     while s.origins.len() < s.inserts.len() { s.origins.push("") }
@@ -203,7 +258,7 @@ priv fn key_clause(meta: model.TableMeta, row: model.RowRef, mut params: Vec<Opt
 
 /// One statement per staged row, in the order deletes, updates, inserts. Each must
 /// affect exactly one row, otherwise someone else changed it and the whole apply
-/// rolls back.
+/// rolls back. The description of `tableoid` says which table the statement was for.
 pub fn apply_sql(rel: model.Relation, meta: model.TableMeta, staged: model.Staged) -> Vec<model.Sql> {
     let out: Vec<model.Sql> = []
     let name = model.relation_name(rel)
@@ -211,7 +266,7 @@ pub fn apply_sql(rel: model.Relation, meta: model.TableMeta, staged: model.Stage
         if !r.delete { continue }
         let params: Vec<Option<str>> = []
         let where_ = key_clause(meta, r.row, mut params)
-        out.push(model.Sql { text: "delete from $name where $where_ returning 1", params })
+        out.push(model.Sql { text: "delete from $name where $where_ returning tableoid", params })
     }
     for r in staged.rows {
         if r.delete { continue }
@@ -225,11 +280,11 @@ pub fn apply_sql(rel: model.Relation, meta: model.TableMeta, staged: model.Stage
         }
         let assigns = std.text.join(sets, ", ")
         let where_ = key_clause(meta, r.row, mut params)
-        out.push(model.Sql { text: "update $name set $assigns where $where_ returning 1", params })
+        out.push(model.Sql { text: "update $name set $assigns where $where_ returning tableoid", params })
     }
     for cells in staged.inserts {
         if cells.is_empty() {
-            out.push(model.Sql { text: "insert into $name default values returning 1" })
+            out.push(model.Sql { text: "insert into $name default values returning tableoid" })
             continue
         }
         let params: Vec<Option<str>> = []
@@ -243,7 +298,7 @@ pub fn apply_sql(rel: model.Relation, meta: model.TableMeta, staged: model.Stage
         }
         let col_list = std.text.join(cols, ", ")
         let value_list = std.text.join(places, ", ")
-        out.push(model.Sql { text: "insert into $name ($col_list) values ($value_list) returning 1", params })
+        out.push(model.Sql { text: "insert into $name ($col_list) values ($value_list) returning tableoid", params })
     }
     out
 }

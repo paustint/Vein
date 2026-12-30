@@ -78,7 +78,7 @@ pub fn find_hazards(sql: str) -> Vec<HazardFinding> {
     for words in statement_words(sql) {
         let statement = Statement { start: words[0].start, end: words[words.len() - 1].end }
         // Plain EXPLAIN does not execute.
-        if words[0].text == "explain" && !has_analyze(words) { continue }
+        if words[0].text == "explain" && !has_analyze(words, sql) { continue }
         let first: view str = words[0].text
         if first == "drop" { out.push(HazardFinding { hazard: .Drop, statement }) }
         if first == "truncate" { out.push(HazardFinding { hazard: .Truncate, statement }) }
@@ -113,7 +113,7 @@ pub fn writes(sql: str) -> bool {
         // Words that are not SQL at all (a lone string or name) change nothing.
         if first.is_empty() || first == ";" { continue }
         if !reads.contains(first) { return true }
-        if first == "explain" && !has_analyze(words) { continue }
+        if first == "explain" && !has_analyze(words, sql) { continue }
         for i in 0..words.len() {
             let text: view str = words[i].text
             if text == "insert" || text == "delete" || text == "merge" || text == "into" { return true }
@@ -129,7 +129,10 @@ priv fn word_is(words: Vec<Word>, i: u64, text: str) -> bool {
     i < words.len() && words[i].text == text
 }
 
-priv fn has_analyze(words: Vec<Word>) -> bool {
+priv fn has_analyze(words: Vec<Word>, sql: str) -> bool {
+    // An option may be written as a quoted name, which is not among the words.
+    let quoted = sql[words[0].start..words[words.len() - 1].end]
+    if quoted.contains("\"analyze\"") || quoted.contains("\"analyse\"") { return true }
     for w in words {
         if w.text == "analyze" || w.text == "analyse" { return true }
     }

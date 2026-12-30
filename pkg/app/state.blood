@@ -39,13 +39,6 @@ pub struct Trial {
     priv password: str = ""
 }
 
-/// The rows last copied, so that pasting them keeps NULL apart from empty text.
-pub struct RowClip {
-    /// What was put on the clipboard: pasting uses these rows only while it is still there.
-    pub text: str
-    pub rows: Vec<Vec<model.CellEdit>>
-}
-
 pub struct Sidebar {
     pub schemas: Vec<model.Schema> = []
     pub open: Vec<app.SchemaNode> = []
@@ -139,6 +132,13 @@ pub struct TableTab {
     pub restored_where: str = ""
     /// The load whose rows are on screen.
     pub loaded: u64 = 0
+    /// The columns are being read again because a page did not match them.
+    pub rereading: bool = false
+    /// The page on screen does not match the catalog, so nothing can be edited.
+    pub odd: bool = false
+    /// The table is no longer what the staged changes were made on: discarding them
+    /// reads it afresh.
+    pub drifted: bool = false
 }
 
 pub struct QueryTab {
@@ -240,7 +240,7 @@ pub enum Dialog {
 
 /// Where the apply state machine is (EDIT-04).
 @derive(Copy, Eq)
-pub enum ApplyStage { Begin, Check, Statement, Commit, Rollback }
+pub enum ApplyStage { Begin, Check, Shape, Statement, Commit, Rollback }
 
 pub struct Apply {
     pub tab: u64
@@ -414,7 +414,6 @@ pub struct Ctx {
     pub prefs: model.Prefs = model.Prefs {}
     /// The session file as last saved, and whether the windows are being torn down.
     pub saved_session: str = ""
-    pub row_clip: Option<app.RowClip> = .None
     pub quitting: bool = false
     /// The window last known to have the keyboard, where a question is seen.
     pub focused: u64 = 0
@@ -626,7 +625,8 @@ pub enum Act {
     ConfirmDelete
     ScratchRenamed { from: str, to: str }
     ScratchDeleted { file: str }
-    ScratchReloaded { tab: u64, text: str }
+    /// `seen` is the tab's text when the file was asked for.
+    ScratchReloaded { tab: u64, text: str, seen: str }
     ReloadScratch
     ToggleFolder { name: str }
     NewQueryIn { folder: str }

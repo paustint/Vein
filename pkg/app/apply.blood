@@ -5,6 +5,9 @@ priv const SAVEPOINT: str = "dbx_apply"
 
 pub const OTHER_SERVER: str = "these changes were made against another server or database. Discard them"
 
+/// What follows the reason when a table is not what it was.
+pub const DRIFTED: str = " since these changes were made, so nothing was saved. Discard them to load the table as it is, then make them again."
+
 pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
     if w.apply.is_some() { return }
     let .Some(meta) = w.tabs[i].table.meta else { return }
@@ -54,7 +57,7 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
     let failure = dbcore.first_error(results)
     let a = move a
     // A cancel that found nothing running still stops the apply short of the commit.
-    if a.cancelled && failure is .None && (a.stage is .Begin || a.stage is .Check || a.stage is .Statement) {
+    if a.cancelled && failure is .None && (a.stage is .Begin || a.stage is .Check || a.stage is .Shape || a.stage is .Statement) {
         a.failure = "cancelled"
         a.stage = .Rollback
         let sql = if a.nested { "rollback to savepoint dbx_apply; release savepoint dbx_apply" } else { "rollback" }
@@ -70,7 +73,7 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
             }
             // Behind a pooler each transaction may reach a different server, so the one
             // that writes is asked too, unless this server never says.
-            a.stage = if w.server.starts_with("?") { .Statement } else { .Check }
+            a.stage = if w.server.starts_with("?") { .Shape } else { .Check }
         }
         .Check => {
             let here = if results.is_empty() || results[0].rows.is_empty() { "" } else { model.cell(results[0].rows[0], 0) }
@@ -82,13 +85,36 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
                 a.failure = app.OTHER_SERVER
                 a.stage = .Rollback
             } else {
+                a.stage = .Shape
+            }
+        }
+        // The table is locked against changes to it from here to the end.
+        .Shape => {
+            let drift: Option<str> = .None
+            if w.find_tab(a.tab) is .Some(i) && w.tabs[i].table.meta is .Some(meta) && !results.is_empty() {
+                drift = w.tabs[i].table.staged.drifted(meta, results[0].columns)
+            } else {
+                drift = .Some("its columns could not be checked")
+            }
+            if failure is .Some(e) {
+                a.failure = e.message.clone()
+                a.stage = .Rollback
+            } else if drift is .Some(why) {
+                a.failure = "$why${app.DRIFTED}"
+                a.stage = .Rollback
+            } else {
                 a.stage = .Statement
             }
         }
         .Statement => {
+            // A schema can be renamed without waiting for any table's lock.
+            let elsewhere = !results.is_empty() && !results[0].columns.is_empty() && w.find_tab(a.tab) is .Some(i) && "${results[0].columns[0].table_oid}" != w.tabs[i].table.staged.table
             let affected = if results.is_empty() { 0 } else { results[0].rows.len() }
             if failure is .Some(e) {
                 a.failure = "${a.rows[a.next].label}: ${e.message}"
+                a.stage = .Rollback
+            } else if elsewhere {
+                a.failure = "another table has this name now${app.DRIFTED}"
                 a.stage = .Rollback
             } else if affected != 1 {
                 let label = a.rows[a.next].label.clone()
@@ -122,6 +148,10 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
     if a.stage is .Statement && a.next >= a.steps.len() { a.stage = .Commit }
     match a.stage {
         .Check => { let _ = app.command(mut x, w, .Edit, IDENTITY_SQL, .Apply) }
+        .Shape => {
+            let sql = if w.find_tab(a.tab) is .Some(i) { model.shape_sql(w.tabs[i].table.rel) } else { "select 1" }
+            let _ = app.command(mut x, w, .Edit, sql, .Apply)
+        }
         .Statement => {
             let step = a.steps[a.next]
             let sql = model.Sql { text: step.text.clone(), params: step.params.clone() }

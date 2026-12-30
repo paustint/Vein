@@ -19,8 +19,15 @@ priv fn export_exists(path: str) -> bool needs { std.sys.Fs } {
     found.is_some()
 }
 
+/// Nothing is there, or a file that can be replaced.
+priv fn is_free(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    match found { .Some(st) => st.kind is .File, .None => true }
+}
+
 /// Why the export cannot start, as a message and SQLSTATE; `tmp` is made otherwise.
 priv fn open_writer(to: dbcore.ExportTo, job: u64, mut w: Writer) -> Option<(str, str)> needs { std.sys.Fs } {
+    if !is_free(to.path) { return .Some(("Not exported: ${to.path} is a folder, not a file", "58030")) }
     if !to.replace && export_exists(to.path) { return .Some(("${to.path} exists", runtime.EXISTS)) }
     // Another run of the app may be on the same job number.
     w.tmp = "${to.path}.dbx-partial-$job-${std.perf.now_ns()}"

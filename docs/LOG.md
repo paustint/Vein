@@ -18,3 +18,9 @@ New look per `spec/DESIGN.md`: `pkg/theme`, connect screen, title bar, tabs, too
 row and chips, pending bar, status bar, dialogs as sheets, empty states. Test connection (CONN-08) and
 Cancel. Renamed to Vein with migration. Merged with the wrong-row safety work. Found on the way: the
 grid's selection, cursor and staged colours had never been painted; they are now.
+
+## 2026-12-29 second Codex review
+Fixed all 14 findings, P1 first, with the probes turned into tests V1..V15. Staged changes are bound to table OID and
+column numbers and checked under a lock in the apply. Restores commit once, at the end, and change no byte. Paste goes by
+the clipboard's text alone. cmd-click picks rows. Found on the way: a page that failed because its key column was gone never
+read the table again; after an apply the grid had lost the keyboard; psql stops silently at a lone `;` after COPY data.

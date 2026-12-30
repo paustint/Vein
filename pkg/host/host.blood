@@ -145,6 +145,12 @@ priv fn follow(path: str) -> str needs { std.sys.Fs } {
     at
 }
 
+/// Something is there that a file cannot take the place of.
+priv fn not_a_file(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    match found { .Some(st) => !(st.kind is .File), .None => false }
+}
+
 priv fn exists(path: str) -> bool needs { std.sys.Fs } {
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
     found.is_some()
@@ -318,7 +324,7 @@ priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str,
 priv fn check_scratch(h: host.Host, win: u64, tab: u64, file: str, text: str, mut out: Vec<app.Msg>) needs { std.sys.Fs, std.sys.Env } {
     let .Some(path) = path_of(h, file) else { return }
     if read(path) is .Some(disk) && differs(disk, text) {
-        out.push(app.Msg { win, act: .ScratchReloaded { tab, text: disk.clone() } })
+        out.push(app.Msg { win, act: .ScratchReloaded { tab, text: disk.clone(), seen: text.clone() } })
     }
 }
 
@@ -487,6 +493,10 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
             if !find_tool(mut h, win, name) { out.push(app.Msg { win, act: .ToolFound { name: name.clone(), path: "", version: "" } }) }
         }
         .RunTool { win, run, program, args, password, env, creates, replace } => {
+            if !creates.is_empty() && not_a_file(follow(expand(h, creates))) {
+                out.push(app.Msg { win, act: .ToolDone { run, ok: false, output: "$creates is a folder, not a file: add a file name" } })
+                return
+            }
             if !creates.is_empty() && !replace && exists(expand(h, creates)) {
                 out.push(app.Msg { win, act: .DumpExists { run } })
                 return
@@ -503,7 +513,12 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
             }
         }
         .WriteExport { win, tab, path, text, replace, note } => {
-            let target = expand(h, path)
+            // A link stays, and what it leads to is written.
+            let target = follow(expand(h, path))
+            if not_a_file(target) {
+                out.push(app.Msg { win, act: .Status { text: "Not exported: $path is a folder, not a file" } })
+                return
+            }
             if !replace && exists(target) {
                 out.push(app.Msg { win, act: .ExportExists { tab, path: path.clone() } })
                 return
@@ -551,12 +566,12 @@ pub fn Host.shutdown(mut h: host.Host) needs { pq.Libpq, std.sys.Fs } {
     h.driver.shutdown()
 }
 
-priv fn expand_export(h: host.Host, move command: dbcore.Command) -> dbcore.Command {
+priv fn expand_export(h: host.Host, move command: dbcore.Command) -> dbcore.Command needs { std.sys.Fs } {
     match move command {
         .Run { key, job, origin, statement } => {
             let s = move statement
             if s.export is .Some(to) {
-                let next = dbcore.ExportTo { path: expand(h, to.path), format: to.format, replace: to.replace, schema: to.schema.clone(), table: to.table.clone(), skip: [c.clone() for c in to.skip] }
+                let next = dbcore.ExportTo { path: follow(expand(h, to.path)), format: to.format, replace: to.replace, schema: to.schema.clone(), table: to.table.clone(), skip: [c.clone() for c in to.skip] }
                 s.export = .Some(move next)
             }
             .Run { key, job, origin, statement: move s }
@@ -660,18 +675,44 @@ priv fn find_tool(mut h: host.Host, win: u64, name: str) -> bool needs { std.sys
     true
 }
 
-/// Feeds the file `$$1` to psql, the rest of the words, with psql's own commands
+/// Feeds the file `$$1` to psql, the words from `$$3` on, with psql's own commands
 /// turned off by a key the file cannot know: `\!` would run programs here with the
-/// password in reach, and `\connect` leave the database that was confirmed. The same
-/// pair that pg_dump writes for itself is taken out, since it does not nest. When the
-/// file cannot be read to its end, what follows fails and rolls all of it back. A psql
-/// that does not know `\restrict` refuses it, and nothing runs.
-pub const PSQL_SCRIPT: str = r#" (f=$1; shift
+/// password in reach, and `\connect` leave the database that was confirmed. The SQL `$$2`
+/// follows the file, and then the commit.
+///
+/// pg_dump writes such a pair for itself, which does not nest. Its two lines are left
+/// out when they are the first and the last thing in the file but comments, by their
+/// place; every other byte goes through as it is, whatever it looks like. When the file
+/// cannot be read to its end, what follows fails and rolls all of it back. A psql that
+/// does not know `\restrict` refuses it, and nothing runs.
+pub const PSQL_SCRIPT: str = r#" (f=$1; e=$2; shift 2
 if ! [ -f "$f" ] || ! [ -r "$f" ]; then echo "$f cannot be read"; exit 1; fi
 k=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 if [ ${#k} -ne 32 ]; then echo "No random key for psql"; exit 1; fi
-own=$(LC_ALL=C sed -n '1,20s/^\\restrict \([A-Za-z0-9]\{1,\}\)$/\1/p' "$f" | head -n 1)
-{ if [ -n "$own" ]; then LC_ALL=C sed -e "/^\\\\restrict $own\$/d" -e "/^\\\\unrestrict $own\$/d" "$f"; else cat "$f"; fi || printf '\n\\.\nselect 1/0;\n'; } | "$@" "--command=\\restrict $k" --file=-)"#
+size=$(wc -c <"$f" | tr -d ' ')
+# Where the pair is: what comes before it or after it, how long it is, and its key.
+top=$(head -n 40 "$f" | LC_ALL=C awk '/^--/ || /^$/ { n += length($0) + 1; next } /^\\restrict [A-Za-z0-9]+$/ { print n + 0, length($0), $2 } { exit }')
+end=$(tail -n 40 "$f" | LC_ALL=C awk '{ n += length($0) + 1 } /^--/ || /^$/ { next } { at = n - length($0) - 1; line = $0 } END { if (line ~ /^\\unrestrict [A-Za-z0-9]+$/) { split(line, w, " "); print n - at, length(line), w[2] } }')
+# The file's last statement may lack its semicolon. A lone one straight after COPY data
+# makes psql stop reading, without a word.
+semi=';'
+if [ "$(tail -n 40 "$f" | LC_ALL=C awk '/^--/ || /^[ \t\r]*$/ || /^\\unrestrict / { next } { sub(/\r$/, ""); line = $0 } END { print line }')" = '\.' ]; then semi=; fi
+feed() {
+  if [ -z "$top" ] || [ -z "$end" ] || [ "${top##* }" != "${end##* }" ]; then cat "$f"; return; fi
+  a=${top%% *}; b=${top#* }; b=${b%% *}; c=${end%% *}; d=${end#* }; d=${d%% *}
+  # awk counts a newline after the last line whether it is there or not.
+  if [ -n "$(tail -c 1 "$f")" ]; then c=$((c - 1)); fi
+  # macOS's head takes no 0.
+  if [ "$a" -gt 0 ]; then head -c "$a" "$f" || return 1; fi
+  { head -c $((size - c)) "$f" || : >"$0.cut"; } | tail -c +$((a + b + 1)) || return 1
+  if [ -e "$0.cut" ]; then rm -f "$0.cut"; return 1; fi
+  tail -c "$c" "$f" | tail -c +$((d + 1))
+}
+{ if feed; then printf '\n%s\n%s;\n' "$semi" "$e"; else printf '\n\\.\nselect 1/0;\n'; fi; } | "$@" "--command=\\restrict $k" --file=- --command=commit
+s=$?
+# With autocommit off, nothing else can have been saved.
+if [ $s != 0 ] && grep -qx COMMIT "$0.out"; then echo "the file committed a transaction of its own"; fi
+exit $s)"#
 
 /// Runs a program in the background. The arguments are passed as they are, never
 /// through a shell's parser, and the password only in the environment.
@@ -692,11 +733,11 @@ priv fn start_tool(mut h: host.Host, win: u64, run: u64, program: str, args: Vec
         let file = ""
         for a in args {
             if program.ends_with("psql") && a.starts_with("--file=") { file = a[7..a.len()].clone() }
-            else if a != app.RESTRICT { words.push(a.clone()) }
+            else if a != app.RESTRICT && a != app.RELEASE_ARG && a != app.COMMIT_ARG { words.push(a.clone()) }
         }
         if !file.is_empty() {
             script = host.PSQL_SCRIPT
-            let lead: Vec<str> = [move file]
+            let lead: Vec<str> = [move file, app.RELEASE.clone()]
             for w in words { lead.push(w.clone()) }
             words = move lead
         }
@@ -710,7 +751,7 @@ priv fn start_tool(mut h: host.Host, win: u64, run: u64, program: str, args: Vec
             if a.starts_with("--file=") { words.push("--file=$partial") } else { words.push(a.clone()) }
         }
         // The shell does the rename, so that quitting the app does not lose it.
-        script = " (t=$$1; f=$$2; r=$$3; shift 3; \"$$@\"; s=$$?; if [ $$s = 0 ] && [ $$r = 0 ] && [ -e \"$$f\" ]; then echo \"$$f appeared while dumping: not replaced\"; s=1; fi; if [ $$s = 0 ]; then mv -f \"$$t\" \"$$f\" || s=1; fi; rm -f \"$$t\"; exit $$s)"
+        script = " (t=$$1; f=$$2; r=$$3; shift 3; \"$$@\"; s=$$?; if [ $$s = 0 ] && [ $$r = 0 ] && [ -e \"$$f\" ]; then echo \"$$f appeared while dumping: not replaced\"; s=1; fi; if [ $$s = 0 ] && [ -e \"$$f\" ] && ! [ -f \"$$f\" ]; then echo \"$$f is not a file: not replaced\"; s=1; fi; if [ $$s = 0 ]; then mv -f \"$$t\" \"$$f\" || s=1; fi; rm -f \"$$t\"; exit $$s)"
         let lead: Vec<str> = [move partial, target.clone(), if replace { "1" } else { "0" }]
         for w in words { lead.push(w.clone()) }
         words = move lead

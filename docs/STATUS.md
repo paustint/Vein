@@ -3,13 +3,13 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-29
 
-## Works (`scripts/check.sh`: 353 tests, trace ok)
+## Works (`scripts/check.sh`: 373 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, completion, EXPLAIN, copy special, import/export, pg_dump, table DDL, multiple windows,
 restore after restart. The look is `spec/DESIGN.md`, built from `pkg/theme` and `pkg/app/look.blood`. Release budgets on the fixture: sidebar 12 ms, expand 1 ms, search 9 ms,
 300-row page 4 ms. Two code reviews found 40 problems; all are fixed with tests (`REVIEW-2026-12-29.md`).
-Later review rounds are in the same file and in `reviews/`.
+Later review rounds are in the same file and in `reviews/`; the second Codex review's 14 findings are fixed (tests V1..V15).
 
 ## Not proven
 - On macOS: the redesign itself, fonts, IME, clipboard, Keychain and its move from `dbx` to Vein, native quit/close,
@@ -24,6 +24,9 @@ Later review rounds are in the same file and in `reviews/`.
 - A table export without a sort has no `ORDER BY`.
 - In manual commit, `commit; delete ...` run as one batch autocommits the delete (production asks first).
 - Rows are copied out of libpq whole (ARCHITECTURE says they should be lazy).
+- Restoring a `.sql` file that has its own BEGIN/COMMIT is refused, with nothing saved. One that runs ROLLBACK and then
+  commits cannot be undone; the app says so. The restore needs the right to make temporary tables.
+- A row changed since it was selected, by an apply too, is no longer selected after the reload.
 - Restore does not bring back window position (size, filters, sort and WHERE do come back).
 - A connection's startup SQL is saved as typed, including any password in it.
 - WHERE history written before the password filter existed is not scrubbed.

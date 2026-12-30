@@ -50,11 +50,11 @@ pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.E
     s.settle(d)
     if !d.rows.is_empty() && (msg is .Key { .. } || msg is .Pointer { phase: .Down, .. } || msg is .SelectAll) { s.fresh = false }
     match move msg {
-        .Pointer { phase, x, y, ox, oy, w, h, clicks, right, shift } => {
+        .Pointer { phase, x, y, ox, oy, w, h, clicks, right, shift, cmd } => {
             s.view_w = w
             s.view_h = h
             match phase {
-                .Down => press(mut s, d, x, y, ox, oy, clicks, right, shift, mut out)
+                .Down => press(mut s, d, x, y, ox, oy, clicks, right, shift, cmd, mut out)
                 .Move => drag(mut s, d, x, y)
                 .Up => release(mut s, d, x, y, shift, mut out)
                 .Cancel => s.grab = .Idle
@@ -108,7 +108,8 @@ pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.E
                     out.push(.EditRefused { reason: "this column is NOT NULL" })
                     return out
                 }
-                if e.original is .Some(_) {
+                // A new row's cell shows NULL until its default fills it.
+                if e.original is .Some(_) || d.is_unset(e.row, e.col) {
                     out.push(.EditCommitted { row: e.row, col: e.col, value: .None })
                 }
                 s.editing = .None
@@ -147,10 +148,7 @@ pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.E
             }
         }
         .FindColumn { query } => find_column(mut s, d, query)
-        .SelectAll => {
-            s.kind = .All
-            s.cleared = false
-        }
+        .SelectAll => select_all(mut s, d)
         .Viewport { w, h } => {
             s.view_w = w
             s.view_h = h
@@ -199,7 +197,7 @@ priv fn near_end(mut s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
     }
 }
 
-priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32, clicks: u32, right: bool, shift: bool, mut out: Vec<grid.Effect>) {
+priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32, clicks: u32, right: bool, shift: bool, cmd: bool, mut out: Vec<grid.Effect>) {
     if s.editing is .Some(_) { commit(mut s, d, mut out) }
     out.push(.Focus { id: s.grid_id() })
     if press_bar(mut s, d, x, y) { return }
@@ -221,6 +219,15 @@ priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32,
         out.push(.ContextRequested { target, x: ox + x, y: oy + y })
         return
     }
+    if cmd && !shift {
+        let at: Option<u64> = match hit { .Cell { row, .. } | .Gutter { row } => .Some(row), _ => .None }
+        if at is .Some(row) {
+            if hit is .Cell { col, .. } { s.cursor.col = col }
+            toggle_row(mut s, d, row)
+            s.grab = .Idle
+            return
+        }
+    }
     match hit {
         .Cell { row, col } => {
             click_cell(mut s, row, col, shift)
@@ -235,10 +242,7 @@ priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32,
             select_row(mut s, row, shift)
             s.grab = .Rows
         }
-        .Corner => {
-            s.kind = .All
-            s.cleared = false
-        }
+        .Corner => select_all(mut s, d)
         .Header { col } => s.grab = .Header { col }
         .Edge { col } => {
             if clicks >= 2 {
@@ -425,6 +429,8 @@ priv fn select_cell(mut s: grid.State, row: u64, col: u64, extend: bool) {
 /// A click selects the row and focuses the cell; with shift it extends, by rows
 /// down the same column and as a block of cells otherwise.
 priv fn click_cell(mut s: grid.State, row: u64, col: u64, shift: bool) {
+    // Shift goes on from the row last picked.
+    if s.kind == .Picked { s.kind = .Rows }
     if !shift || s.cleared {
         select_cell(mut s, row, col, false)
         s.kind = .Rows
@@ -440,6 +446,43 @@ priv fn click_cell(mut s: grid.State, row: u64, col: u64, shift: bool) {
     }
 }
 
+/// Everything on the page. There is nothing to select on an empty one, and what comes
+/// to it later was not asked for.
+priv fn select_all(mut s: grid.State, d: grid.Data) {
+    if d.rows.is_empty() { return }
+    s.kind = .All
+    s.cleared = false
+}
+
+/// cmd-click: the row joins the selected rows, or leaves them.
+priv fn toggle_row(mut s: grid.State, d: grid.Data, row: u64) {
+    let rows: Vec<u64> = []
+    // A block of cells is no selection of rows to add to.
+    if s.kind != .Cells && s.selection(d) is .Some(sel) { rows = sel.rows() }
+    let had = rows.contains(row)
+    let next: Vec<u64> = [r for r in rows if r != row]
+    if !had { next.push(row) }
+    next.sort()
+    if next.is_empty() {
+        s.cursor.row = row
+        s.anchor = s.cursor
+        s.kind = .Cells
+        s.cleared = true
+        return
+    }
+    s.cleared = false
+    s.kind = .Picked
+    // The focused cell is always in a selected row.
+    let at = row
+    if had {
+        at = next[0]
+        for r in next { if r < row { at = r } }
+    }
+    s.cursor.row = at
+    s.anchor = s.cursor
+    s.picked = move next
+}
+
 priv fn select_row(mut s: grid.State, row: u64, extend: bool) {
     let extend = extend && !s.cleared
     s.cleared = false
@@ -451,6 +494,7 @@ priv fn select_row(mut s: grid.State, row: u64, extend: bool) {
 priv fn is_selected(s: grid.State, d: grid.Data, row: u64, col: u64) -> bool {
     if s.cleared { return false }
     if s.kind == .All { return true }
+    if s.kind == .Picked { return s.picked.contains(row) }
     let lo = std.num.min(s.anchor.row, s.cursor.row)
     let hi = std.num.max(s.anchor.row, s.cursor.row)
     if row < lo || row > hi { return false }
@@ -464,6 +508,7 @@ priv fn move_cursor(mut s: grid.State, d: grid.Data, rows: i64, cols: i64, exten
     if d.rows.is_empty() || vis.is_empty() { return }
     let extend = extend && !s.cleared
     s.cleared = false
+    if s.kind == .Picked { s.kind = .Rows }
     // Sideways from a selected row: the block starts at the focused cell.
     if extend && s.kind == .Rows && cols != 0 { s.anchor.col = s.cursor.col }
     let row = step(s.cursor.row, rows, d.rows.len() - 1)
@@ -525,7 +570,7 @@ priv fn keyboard(mut s: grid.State, d: grid.Data, key: ui.KeyIn, shift: bool, cm
                 } else if d.read_only is .Some(reason) {
                     out.push(.EditRefused { reason: reason.clone() })
                 } else {
-                    out.push(.DeleteRowsRequested { first: sel.first_row, last: sel.last_row })
+                    out.push(.DeleteRowsRequested { rows: sel.rows() })
                 }
             } else {
                 out.push(.EditRefused { reason: grid.PICK_ROWS })
@@ -537,8 +582,7 @@ priv fn keyboard(mut s: grid.State, d: grid.Data, key: ui.KeyIn, shift: bool, cm
         }
         .Char { ch } => {
             if cmd && (ch == 'a' || ch == 'A') {
-                s.kind = .All
-                s.cleared = false
+                select_all(mut s, d)
             } else if cmd && (ch == 'c' || ch == 'C') {
                 if s.selection(d) is .Some(sel) {
                     out.push(.CopyRequested { selection: sel.clone(), special: shift })
@@ -613,7 +657,7 @@ priv fn set_null(s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
     if s.cleared || row >= d.rows.len() || col >= d.columns.len() { return }
     if refusal(d, row, col) is .Some(reason) {
         out.push(.EditRefused { reason: reason.clone() })
-    } else if d.value(row, col) is .Some(_) {
+    } else if d.value(row, col) is .Some(_) || d.is_unset(row, col) {
         out.push(.EditCommitted { row, col, value: .None })
     }
 }

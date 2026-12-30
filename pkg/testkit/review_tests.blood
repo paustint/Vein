@@ -67,6 +67,8 @@ priv fn rv_answer(mut t: testkit.Harness, tag: str, rows: u64, sqlstate: str) ->
             if command is .Run { key, job, statement, .. } {
                 sql = statement.sql.clone()
                 let r = dbcore.ResultSet { tag: tag.clone(), rows: [[.Some("1")] for _ in 0..rows] }
+                // The table's shape, as the server describes it.
+                if sql.starts_with("select * from only") { r.columns = [model.copy_column(c) for c in t.s.app.windows[0].tabs[0].table.staged.bound] }
                 if !sqlstate.is_empty() { r.error = .Some(dbcore.PgError { message: "refused", sqlstate: sqlstate.clone() }) }
                 event = .Some(dbcore.Event.Finished { key, job, results: [move r], tx: .InTransaction, notices: "", ms: 0 })
             }
@@ -146,6 +148,7 @@ test "[EDIT-04] R2 a commit answered with ROLLBACK is a failure, and no page loa
         rv_act(mut t, .Export { format: .Csv })
         rv_act(mut t, .CloseDialog)
         // The only statement waiting to be sent is still the apply's own.
+        assert rv_answer(mut t, "SELECT 0", 0, "").starts_with("select * from only")
         assert rv_answer(mut t, "UPDATE 1", 1, "").starts_with("update ")
         assert rv_answer(mut t, "ROLLBACK", 0, "") == "commit"
         let tab = t.s.app.windows[0].tabs[0].table

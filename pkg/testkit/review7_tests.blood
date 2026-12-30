@@ -1,0 +1,565 @@
+/// The second Codex review (docs/reviews/2026-12-29-codex-second.md): each of its probes
+/// turned round, and what lies beside it.
+namespace testkit
+
+/// cmd-click on a cell. The scene's own pointer events carry no modifiers; those are
+/// tested in `grid`.
+priv fn v_toggle(mut t: testkit.Harness, row: u64, col: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(row, col)
+    let .Some(r) = t.w.rect_of(t.grid_id()) else { assert false; return }
+    let tab = t.active_tab()
+    r4_act(mut t, .Grid { tab, msg: .Pointer { phase: .Down, x: x - r.x, y: y - r.y, ox: r.x, oy: r.y, w: r.w, h: r.h, clicks: 1, right: false, shift: false, cmd: true } })
+    t.pump()
+}
+
+/// Opens an editor on a cell and types over it, without leaving it.
+priv fn v_draft(mut t: testkit.Harness, row: u64, col: u64, text: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    u_click(mut t, row, col)
+    t.key(.Enter)
+    t.cmd('a')
+    t.type_text(text)
+    assert t.s.app.windows[0].tabs[0].grid.editing is .Some(e) && e.draft == text
+}
+
+priv fn v_restore(mut t: testkit.Harness, path: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.run_command("restore a dump")
+    t.fill(testkit.sheet().child("path"), path)
+    t.click(testkit.sheet().child("actions").child("run"))
+}
+
+priv fn v_done(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } { t.click(testkit.sheet().child("actions").child("close")) }
+
+test "[EDIT-04] V1 a column renamed after Review stops the apply, and a discard shows the table as it is" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_col"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        t.edit_cell(0, 1, "intended_x")
+        t.cmd('s')
+        assert t.shows("intended_x")
+        testkit.exec(db, "alter table shop.item rename column x to old_x; alter table shop.item rename column y to x")
+        t.cmd('s')
+        assert t.shows("Not saved") && r4_staged(t) == 1
+        assert r4_value(db, "select old_x || ',' || x from shop.item where id = 1") == "red red red red,a"
+        // Loading again does not put the old changes on the new columns either.
+        t.run_command("reload page")
+        t.cmd('s')
+        t.cmd('s')
+        assert r4_value(db, "select old_x || ',' || x from shop.item where id = 1") == "red red red red,a"
+        t.key(.Escape)
+        r4_act(mut t, .Discard)
+        t.pump()
+        if t.s.app.windows[0].dialog is .DiscardTab { .. } { t.click(testkit.sheet().child("actions").child("discard")) }
+        assert r4_staged(t) == 0 && t.shows("old_x")
+        t.edit_cell(0, 1, "now")
+        r4_apply(mut t)
+        assert r4_value(db, "select old_x || ',' || x from shop.item where id = 1") == "now,a"
+    }
+}
+
+test "[EDIT-04] V1 a table that took the name, or a schema that did, gets none of the staged changes" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_swap"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        u_click(mut t, 0, 1)
+        t.cmd('c')
+        t.cmd('v')
+        t.cmd('s')
+        assert t.shows("insert into")
+        testkit.exec(db, "alter table shop.item rename to original; create table shop.item(id serial primary key, x text default 'fallback', y text)")
+        t.cmd('s')
+        assert t.shows("Not saved") && r4_staged(t) == 1
+        assert r4_value(db, "select count(*) from shop.item") == "0" && r4_value(db, "select count(*) from shop.original") == "3"
+        testkit.exec(db, "drop table shop.item; alter table shop.original rename to item; alter schema shop rename to old; create schema shop; create table shop.item(id serial primary key, x text default 'fallback', y text)")
+        r4_apply(mut t)
+        assert t.shows("Not saved") && r4_value(db, "select count(*) from shop.item") == "0" && r4_value(db, "select count(*) from old.item") == "3"
+        // The table that was meant, back in its place, takes them.
+        testkit.exec(db, "drop schema shop cascade; alter schema old rename to shop")
+        t.key(.Escape)
+        r4_apply(mut t)
+        assert r4_staged(t) == 0 && r4_value(db, "select count(*) from shop.item") == "4"
+    }
+}
+
+test "[EDIT-04] V1 a delete never follows a key to another column" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_key"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, alt int unique not null, x text); insert into shop.item values (1, 2, 'Alice'), (2, 1, 'Bob')")
+        u_click(mut t, 0, 2)
+        u_delete(mut t)
+        t.cmd('s')
+        assert t.shows("delete from")
+        testkit.exec(db, "alter table shop.item rename column id to old_id; alter table shop.item rename column alt to id")
+        t.cmd('s')
+        assert t.shows("Not saved") && r4_value(db, "select string_agg(x, ',' order by x) from shop.item") == "Alice,Bob"
+    }
+}
+
+test "[EDIT-04] V1 a table dropped and made again is read as it is now, and edited" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_again"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        testkit.exec(db, "drop table shop.item; create table shop.item(k int primary key, note text); insert into shop.item values (7, 'new')")
+        t.run_command("reload page")
+        assert t.shows("note") && t.shows("new")
+        t.edit_cell(0, 1, "edited")
+        r4_apply(mut t)
+        assert r4_value(db, "select note from shop.item where k = 7") == "edited"
+    }
+}
+
+test "[EDIT-02] V2 a row that took the key of the selected one is not selected" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_reuse"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        u_click(mut t, 0, 1)
+        testkit.exec(db, "delete from shop.item where id = 1; insert into shop.item(id, x) values (1, 'replacement')")
+        t.run_command("reload page")
+        assert t.shows("replacement")
+        u_delete(mut t)
+        r4_apply(mut t)
+        assert r4_staged(t) == 0 && r4_value(db, "select count(*) from shop.item") == "3"
+        // The row left alone stays selected.
+        u_click(mut t, 1, 1)
+        t.run_command("reload page")
+        u_delete(mut t)
+        r4_apply(mut t)
+        assert r4_value(db, "select string_agg(x, ',' order by x) from shop.item") == "green,replacement"
+    }
+}
+
+test "[EDIT-02] V2 selecting all of an empty table selects nothing that comes later" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_empty"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id serial primary key, x text)")
+        t.run_command("focus grid")
+        t.cmd('a')
+        testkit.exec(db, "insert into shop.item(x) values ('later')")
+        t.run_command("reload page")
+        assert t.shows("later")
+        u_delete(mut t)
+        r4_apply(mut t)
+        assert r4_staged(t) == 0 && r4_value(db, "select count(*) from shop.item") == "1"
+    }
+}
+
+test "[EDIT-02] V3 NULL set in a new row is NULL, and a cell left alone is the default" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_null"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        t.click(testkit.action("insert"))
+        assert t.shows("DEFAULT")
+        u_click(mut t, 3, 1)
+        t.key(.Enter)
+        t.click(t.s.app.windows[0].tabs[0].grid.row_id(3).index(1).child("edit").child("null"))
+        t.cmd('s')
+        assert !t.shows("default values")
+        t.cmd('s')
+        assert r4_value(db, "select x from shop.item where id = 4") == "NULL"
+        // The command does the same.
+        t.click(testkit.action("insert"))
+        u_click(mut t, 4, 1)
+        t.run_command("set cell to null")
+        r4_apply(mut t)
+        assert r4_value(db, "select x from shop.item where id = 5") == "NULL"
+        t.click(testkit.action("insert"))
+        r4_apply(mut t)
+        assert r4_value(db, "select x from shop.item where id = 6") == "fallback"
+    }
+}
+
+test "[IO-05] V4 a restore that fails has saved nothing, whatever transactions the file holds" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_tx"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        let files: Vec<str> = [
+            "BEGIN;\ninsert into shop.item(x) values ('partial');\nCOMMIT;\n\\echo done\n"
+            "begin; insert into shop.item(x) values ('partial'); end; select 1/0;\n"
+            "insert into shop.item(x) values ('partial'); commit; begin; select 1;\n"
+            "insert into shop.item(x) values ('partial'); commit and chain; select 1/0;\n"
+            "insert into shop.item(x) values ('partial'); rollback; select 1;\n"
+            "insert into shop.item(x) values ('partial'); select 'never closed\n"
+            "insert into shop.item(x) values ('partial'); prepare transaction 'p';\n"
+            "insert into shop.item(x) values ('partial');\ncreate table shop.cut(a text);\ncopy shop.cut from stdin;\none\ntwo\n"
+            "BEGIN;\ninsert into shop.item(x) values ('partial');\nCOMMIT;\n"
+        ]
+        for text in files {
+            std.sys.write_text("$root/tx.sql", text)?
+            v_restore(mut t, "$root/tx.sql")
+            assert t.shows("Failed") && !t.shows("Finished") && !t.shows("PART OF THE FILE")
+            assert r4_value(db, "select count(*) from shop.item where x = 'partial'") == "0"
+            v_done(mut t)
+        }
+        // A file that throws the first transaction away and commits another cannot be undone: it says so.
+        std.sys.write_text("$root/tx.sql", "rollback; begin; insert into shop.item(x) values ('kept'); commit; select 1/0;")?
+        v_restore(mut t, "$root/tx.sql")
+        assert t.shows("Failed") && t.shows("PART OF THE FILE WAS SAVED")
+        v_done(mut t)
+        // A last statement needs no semicolon, and nothing of the guard stays behind.
+        std.sys.write_text("$root/tx.sql", "set role postgres; insert into shop.item(x) values ('whole')")?
+        v_restore(mut t, "$root/tx.sql")
+        assert t.shows("Finished") && r4_value(db, "select count(*) from shop.item where x = 'whole'") == "1"
+        assert r4_value(db, "select count(*) from pg_class where relname like 'vein%'") == "0"
+    }
+}
+
+test "[IO-05] V5 a restore changes no byte of the data, whatever its lines look like" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_bytes"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        let pair = "\\restrict Ab3\n"
+        let body = "insert into shop.item(x) values ('start\n\\restrict Ab3\n\\unrestrict Ab3\nend');\ncreate table shop.lines(a text);\ncopy shop.lines from stdin;\n\\\\restrict Ab3\nlast\n\\.\n"
+        std.sys.write_text("$root/lines.sql", "--\n-- PostgreSQL database dump\n--\n\n$pair\n$body\n--\n-- done\n--\n\n\\unrestrict Ab3\n\n")?
+        v_restore(mut t, "$root/lines.sql")
+        assert t.shows("Finished")
+        assert r4_value(db, "select x from shop.item where id = 4") == "start\n\\restrict Ab3\n\\unrestrict Ab3\nend"
+        assert r4_value(db, "select string_agg(a, ',') from shop.lines") == "\\restrict Ab3,last"
+        v_done(mut t)
+        // A pair that is not pg_dump's own frame is a psql command like any other.
+        std.sys.write_text("$root/lines.sql", "select 1;\n${pair}select 2;\n\\unrestrict Ab3\n")?
+        v_restore(mut t, "$root/lines.sql")
+        assert t.shows("Failed") && t.shows("holds a psql command")
+    }
+}
+
+test "[EDIT-01] V6 what is typed in a cell survives whatever is done next" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_draft"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        v_draft(mut t, 0, 1, "draftbeforeddl")
+        t.run_command("add column")
+        let dia = testkit.sheet()
+        t.fill(dia.child("name"), "newone")
+        t.fill(dia.child("value"), "text")
+        t.click(dia.child("actions").child("run"))
+        assert t.shows("newone") && r4_staged(t) == 1 && r4_shown(t, 0, 1) == "draftbeforeddl"
+        v_done(mut t)
+        let commands: Vec<str> = ["hide current column", "dump with pg_dump", "restore a dump"]
+        let n: u64 = 0
+        for c in commands {
+            n += 1
+            v_draft(mut t, 1, 1, "draft $n")
+            t.run_command(c)
+            assert t.s.app.windows[0].tabs[0].grid.editing.is_none() && r4_shown(t, 1, 1) == "draft $n"
+            t.key(.Escape)
+            t.run_command("show all columns")
+        }
+        // Another tab has nothing to do with it.
+        v_draft(mut t, 2, 1, "left behind")
+        t.cmd('t')
+        assert r4_shown(t, 2, 1) == "left behind" && r4_staged(t) == 3
+    }
+}
+
+test "[EDIT-02] V7 the text on the clipboard is all that a paste goes by" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_clip"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id serial primary key, x text default 'fallback', y text); insert into shop.item(x, y) values (null, 'plain')")
+        u_click(mut t, 0, 1)
+        t.cmd('c')
+        assert t.clipboard == "id\tx\ty\n1\t\tplain"
+        t.cmd('v')
+        r4_apply(mut t)
+        // The same from another program, with and without a last line end.
+        for text in ["id\tx\ty\n1\t\tplain", "id\tx\ty\n1\t\tplain\n"] {
+            t.clipboard = text.clone()
+            t.cmd('v')
+            r4_apply(mut t)
+        }
+        assert r4_value(db, "select string_agg(coalesce(x, 'NULL'), ',') from shop.item") == "NULL,NULL,NULL,NULL"
+        t.clipboard = "x\ty\n\"\"\tempty"
+        t.cmd('v')
+        r4_apply(mut t)
+        assert r4_value(db, "select x = '' from shop.item where y = 'empty'") == "t"
+        // A new row's defaults are not copied as NULL.
+        t.click(testkit.action("insert"))
+        let row = r5_table(t).data.rows.len() - 1
+        t.edit_cell(row, 2, "fresh")
+        t.key(.Space, ui.Mods { shift: true })
+        t.cmd('c')
+        t.cmd('v')
+        r4_apply(mut t)
+        assert r4_value(db, "select string_agg(x, ',') from shop.item where y = 'fresh'") == "fallback,fallback"
+    }
+}
+
+test "[SQL-03] V8 a file read late does not replace what was typed meanwhile" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_late"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        t.cmd('t')
+        t.type_text("select 1")
+        let id = t.active_tab()
+        let file = t.s.app.windows[0].tabs[1].query.file.clone()
+        std.sys.write_text("$root/scratch/$file", "select 2")?
+        r4_act(mut t, .Refresh)
+        r4_act(mut t, .Editor { tab: id, msg: editor.Msg { act: .Insert { text: " + 42" } } })
+        t.pump()
+        assert r5_text(t).contains("42") && t.shows("changed on disk")
+        assert r4_read("$root/scratch/$file") == "select 2"
+    }
+}
+
+test "[IO-03] V9 an error or a statement without rows is not exported over a good file" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_err"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        t.cmd('t')
+        std.sys.write_text("$root/prior.csv", "the good export")?
+        for sql in ["select no_such_column", "create table shop.made(n int)"] {
+            t.cmd('a')
+            t.type_text(sql)
+            t.key(.Enter, ui.Mods { cmd: true })
+            r4_act(mut t, .ExportDialog)
+            t.pump()
+            assert t.shows("Not exported") && t.s.app.windows[0].dialog is .Closed
+            r4_act(mut t, .DialogPath { text: "$root/prior.csv" })
+            r4_act(mut t, .Export { format: .Csv })
+            r4_act(mut t, .Export { format: .Csv })
+            t.pump()
+            assert r4_read("$root/prior.csv") == "the good export"
+        }
+    }
+}
+
+test "[IO-05] V10 a folder is no place for a dump or an export" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_folder"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        std.sys.Fs.make_dir_all("$root/existing.sql")?
+        r4_sh("ln -s '$root/existing.sql' '$root/link.sql'")
+        for name in ["existing.sql", "link.sql"] {
+            t.run_command("dump with pg_dump")
+            t.fill(testkit.sheet().child("path"), "$root/$name")
+            let run = testkit.sheet().child("actions").child("run")
+            t.click(run)
+            if t.w.rect_of(run) is .Some(_) { t.click(run) }
+            assert !t.shows("Finished") && t.shows("is a folder")
+            v_done(mut t)
+            r5_export(mut t, "$root/$name")
+            assert t.shows("is a folder")
+            t.key(.Escape)
+        }
+        let found = std.sys.Fs.list("$root/existing.sql")?
+        assert found.is_empty()
+        // A link to a file stays a link, and the file is written.
+        std.sys.write_text("$root/real.csv", "old")?
+        r4_sh("ln -s '$root/real.csv' '$root/to.csv'")
+        r5_export(mut t, "$root/to.csv")
+        assert r4_read("$root/real.csv").contains("green")
+    }
+}
+
+test "[NAV-01] V11 the list of tables has its bar whatever the library measured" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_bar"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        let bar = testkit.root().child("cols").child("side").child("scroller").child("bar")
+        let list = testkit.root().child("cols").child("side").child("scroller")
+        t.show_queries()
+        let .Some(tall) = t.w.rect_of(list) else { assert false; return }
+        t.click(testkit.root().child("cols").child("side").child("switch").child("mode").child("database"))
+        // One line more than fits below the header of this list; the library's is taller.
+        for n in 10..60 {
+            if t.w.rect_of(bar) is .Some(_) { break }
+            testkit.exec(db, "create schema s$n")
+            t.cmd('r')
+        }
+        assert t.w.rect_of(bar) is .Some(_)
+        t.show_queries()
+        t.send(.Wheel { x: tall.x + 20.0, y: tall.y + 20.0, dy: 1.0, dx: 0.0, precise: true })
+        assert t.s.app.windows[0].sidebar.view_h > 0.0
+        t.click(testkit.root().child("cols").child("side").child("switch").child("mode").child("database"))
+        assert t.s.app.windows[0].sidebar.view_h == 0.0 && t.w.rect_of(bar) is .Some(_)
+        t.show_queries()
+        t.send(.Wheel { x: tall.x + 20.0, y: tall.y + 20.0, dy: 1.0, dx: 0.0, precise: true })
+        r4_act(mut t, .FocusSearch)
+        t.pump()
+        assert !t.s.app.windows[0].sidebar.queries && t.w.rect_of(bar) is .Some(_)
+    }
+}
+
+test "[SQL-05] V12 Escape in the results goes to the editor, whatever the sidebar shows" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_esc"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        t.show_queries()
+        t.cmd('t')
+        t.type_text("select 1 as one")
+        t.key(.Enter, ui.Mods { cmd: true })
+        u_click(mut t, 0, 0)
+        t.key(.Escape)
+        if ui.Scene.focused(t.w) != app.editor_focus_id(t.active_tab()) { t.key(.Escape) }
+        assert ui.Scene.focused(t.w) == app.editor_focus_id(t.active_tab())
+        t.type_text(" ")
+        assert r5_text(t).contains(" ")
+    }
+}
+
+test "[DATA-04] V13 the column list takes what is typed, and gives the keyboard back" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_find"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        t.open_filter()
+        let button = testkit.in_body("filter").child("column_box").child("column")
+        t.click(button)
+        assert ui.Scene.focused(t.w) == app.filter_column_id()
+        t.type_text("y")
+        t.key(.Enter)
+        assert r5_table(t).filter_column == "y" && ui.Scene.focused(t.w) == testkit.in_body("filter").child("value")
+        t.click(button)
+        t.key(.Escape)
+        assert r5_table(t).filter_menu == .Closed && ui.Scene.focused(t.w) == button
+    }
+}
+
+test "[EDIT-02] V14 rows picked with cmd are the ones copied, deleted and set, and no row between" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_pick"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        u_click(mut t, 0, 1)
+        v_toggle(mut t, 2, 1)
+        t.cmd('c')
+        assert t.clipboard == "id\tx\ty\n1\tred red red red\ta\n3\tgreen\tc"
+        t.run_command("reload page")
+        u_delete(mut t)
+        r4_apply(mut t)
+        assert r4_value(db, "select string_agg(x, ',') from shop.item") == "blue"
+        testkit.exec(db, "insert into shop.item(x) values ('p'), ('q'), ('r')")
+        t.run_command("reload page")
+        u_click(mut t, 0, 1)
+        v_toggle(mut t, 2, 1)
+        v_toggle(mut t, 3, 1)
+        v_toggle(mut t, 2, 1)
+        // One of them gone, the rest is not what was picked.
+        u_delete(mut t)
+        assert r4_staged(t) == 2
+        t.cmd('z')
+        testkit.exec(db, "delete from shop.item where x = 'r'")
+        t.run_command("reload page")
+        u_delete(mut t)
+        assert r4_staged(t) == 0
+    }
+}
+
+test "[SQL-05] V15 EXPLAIN with a quoted option runs the statement, and is asked about" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_v_explain"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, U_ITEM)
+        assert !app.hazard_reason("explain (\"analyze\" true) delete from shop.item", true).is_empty()
+        assert app.hazard_reason("explain delete from shop.item", true).is_empty()
+    }
+}

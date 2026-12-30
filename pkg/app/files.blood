@@ -40,6 +40,13 @@ pub fn check_file(mut x: app.Ctx, w: app.Win, i: u64, discard: bool = false) {
     x.outbox.push(app.Effect.CheckScratch { win: w.id, tab: w.tabs[i].id, file: w.tabs[i].query.file.clone(), text: w.tabs[i].query.editor.text() })
 }
 
+/// The file was read, but more has been typed since it was asked for: that stays. A
+/// save that found the file changed has already said where it keeps this text.
+pub fn kept_typing(mut t: app.QueryTab) {
+    if !t.conflicted { t.message = "The file changed on disk while you were typing: your text is kept, and nothing was reloaded" }
+    t.conflicted = true
+}
+
 /// Shows what is on disk now.
 pub fn reloaded(mut t: app.QueryTab, text: str) {
     let next = editor.State.new(text)

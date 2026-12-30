@@ -230,8 +230,7 @@ test "[EDIT-02] U8 an empty clipboard and one filled by something else paste no 
         assert t.clipboard.is_empty() && t.shows("cannot be pasted")
         t.cmd('v')
         assert r4_staged(t) == 0 && t.shows("Nothing to paste")
-        // Text copied since, though it reads the same, says less than the row did:
-        // its empty field is a default, not NULL.
+        // What is on the clipboard says it all: an empty field is NULL, whoever put it there.
         t.run_command("show all columns")
         u_click(mut t, 0, 1)
         t.cmd('c')
@@ -240,7 +239,7 @@ test "[EDIT-02] U8 an empty clipboard and one filled by something else paste no 
         app.copy_out(mut t.s.app.ctx, row)
         t.pump()
         t.cmd('v')
-        assert r5_table(t).staged.inserts.len() == 1 && r5_table(t).staged.inserts[0].len() == 1
+        assert r5_table(t).staged.inserts.len() == 1 && r5_table(t).staged.inserts[0].len() == 2
         r4_drop("dbx_r5_u8")
     }
 }

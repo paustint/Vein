@@ -28,6 +28,8 @@ pub fn copy_tsv(columns: Vec<str>, rows: Vec<Vec<Option<str>>>, header: bool) ->
         if r > 0 || header { out.push_byte('\n') }
         push_record(mut out, rows[r], '\t')
     }
+    // A last line with nothing on it is only a row when the line is ended.
+    if header && columns.len() == 1 && !rows.is_empty() && rows[rows.len() - 1][0] is .None { out.push_byte('\n') }
     utf8_text(out)
 }
 
