@@ -1,7 +1,7 @@
 /// Everything that lies over the window until it is answered.
 namespace app
 
-priv const LIST_ROWS: u64 = 16
+pub const LIST_ROWS: u64 = 16
 
 /// How wide a dialog's sheet is.
 pub fn dialog_width(d: app.Dialog) -> f32 {
@@ -111,8 +111,12 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                 app.button(mut v, "csv", "Export CSV", l.primary, .Export { format: .Csv })
             }
         }
-        .DiscardTab { close, .. } => {
-            dialog_head(mut v, if close && w.active < w.tabs.len() && w.tabs[w.active].kind is .Query { "Close without saving?" } else if close { "Close without applying?" } else { "Discard the changes?" }, if w.active < w.tabs.len() && w.tabs[w.active].kind is .Query { "What is typed here could not be saved to its file." } else { "There are changes that have not been applied." }, l)
+        .DiscardTab { tab, close } => {
+            // Not always the tab in front: another one can be closed by its cross.
+            let .Some(t) = w.find_tab(tab) else { return }
+            let name = grid.display_text(w.tabs[t].title, 60)
+            let written = w.tabs[t].kind is .Query
+            dialog_head(mut v, if close { "Close $name without ${if written { "saving" } else { "applying" }}?" } else { "Discard the changes to $name?" }, if written { "What is typed in it could not be saved to its file." } else { "It has changes that have not been applied." }, l)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
                 app.button(mut v, "discard", if close { "Discard them and close" } else { "Discard them" }, l.danger, .DiscardAndClose)
@@ -173,9 +177,8 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
             let found = app.found_columns(w.tabs[t], find)
             let names = w.tabs[t].data_columns()
-            let first = if cursor >= LIST_ROWS { cursor - LIST_ROWS + 1 } else { 0 }
-            v.col("list", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
-                for n in first..std.num.min(found.len(), first + LIST_ROWS) {
+            app.long_list(mut v, "list", w.list_scroll, found.len(), LIST_ROWS, theme.RAISED) { mut v, first, end =>
+                for n in first..end {
                     let c = found[n]
                     let hidden = w.tabs[t].column_hidden(c)
                     v.row("col$c", ui.Box { h: .Fixed(app.LINE_H), gap: 9.0, align: .Center, style: if n == cursor { l.on } else { l.item } }) { mut v =>
@@ -186,8 +189,8 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     v.describe_label(names[c])
                     v.describe(if hidden { ui.SELECTABLE } else { ui.SELECTED | ui.SELECTABLE }, "")
                 }
-                if found.is_empty() { app.text_line(mut v, "none", "No column matches", l.note) }
             }
+            if found.is_empty() { app.text_line(mut v, "none", "No column matches", l.note) }
             app.rule_h(mut v, "rule", l)
             v.row("actions", ui.Box { h: .Fixed(24.0), gap: 6.0, align: .Center }) { mut v =>
                 v.text("keys", "↩ go to   ⌘↩ show or hide", l.faint)
@@ -199,9 +202,8 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             let .Some(t) = w.find_tab(tab) else { return }
             dialog_head(mut v, "Earlier filters", "WHERE clauses used on ${w.tabs[t].title}.", l)
             let history = s.ctx.prefs.history(w.profile.account(), w.tabs[t].title)
-            let first = if cursor >= LIST_ROWS { cursor - LIST_ROWS + 1 } else { 0 }
-            for n in first..std.num.min(history.len(), first + LIST_ROWS) {
-                app.wide(mut v, "h$n", history[n], if n == cursor { l.on } else { l.item }, .UseHistory { index: n })
+            app.long_list(mut v, "list", w.list_scroll, history.len(), LIST_ROWS, theme.CHROME) { mut v, first, end =>
+                for n in first..end { app.wide(mut v, "h$n", history[n], if n == cursor { l.on } else { l.item }, .UseHistory { index: n }) }
             }
             if history.is_empty() { app.text_line(mut v, "none", "Nothing yet", l.note) }
             app.dialog_actions(mut v) { mut v => app.button(mut v, "close", "Cancel", l.outline, .CloseDialog) }

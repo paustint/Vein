@@ -16,6 +16,17 @@ pub struct PgError {
     pub position: u64 = 0
     pub detail: str = ""
     pub hint: str = ""
+    /// Where in which functions it happened, innermost first.
+    pub context: str = ""
+}
+
+/// All that the server said about it, a line for each part.
+pub fn PgError.report(e: dbcore.PgError) -> str {
+    let out = e.message.trim().clone()
+    if !e.detail.is_empty() { out.push("\nDETAIL: ${e.detail.trim()}") }
+    if !e.hint.is_empty() { out.push("\nHINT: ${e.hint.trim()}") }
+    if !e.context.is_empty() { out.push("\nCONTEXT: ${e.context.trim()}") }
+    out
 }
 
 /// One statement's outcome.
@@ -92,6 +103,8 @@ pub struct Statement {
     /// Inside an open transaction it runs under a savepoint of its own, so that its failure,
     /// or a cancel, costs nothing that was done before it.
     pub keep_tx: bool = false
+    /// Opens the transaction for the statement after it: not sent when one is open by then.
+    pub begins: bool = false
 }
 
 /// What the model asks the runtime to do.
@@ -99,7 +112,11 @@ pub enum Command {
     Connect { key: dbcore.ConnKey, conninfo: str, label: str }
     Disconnect { key: dbcore.ConnKey }
     Run { key: dbcore.ConnKey, job: u64, origin: dbcore.Origin, statement: dbcore.Statement }
+    /// Stops what is running and drops everything that waits behind it.
     Cancel { key: dbcore.ConnKey }
+    /// The same for these jobs only: the others run as if nothing had been asked. One that
+    /// was still waiting is answered at once, with `tx` as `Active` while another runs.
+    Stop { key: dbcore.ConnKey, jobs: Vec<u64> }
 }
 
 /// What the runtime reports back.
@@ -143,7 +160,7 @@ pub fn Origin.label(o: dbcore.Origin) -> str {
 pub fn first_error(results: Vec<dbcore.ResultSet>) -> Option<dbcore.PgError> {
     for r in results {
         if r.error is .Some(e) {
-            return .Some(dbcore.PgError { message: e.message.clone(), sqlstate: e.sqlstate.clone(), position: e.position, detail: e.detail.clone(), hint: e.hint.clone() })
+            return .Some(dbcore.PgError { message: e.message.clone(), sqlstate: e.sqlstate.clone(), position: e.position, detail: e.detail.clone(), hint: e.hint.clone(), context: e.context.clone() })
         }
     }
     .None

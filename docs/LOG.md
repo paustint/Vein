@@ -140,3 +140,10 @@ any column, with OR, edited in place, and with more operators; Referenced by; re
 Found on the way: Refresh with Structure open lost its indexes, an old answer about a structure could be taken for a new one, and a table under a lock hung the view.
 Tests in `testkit/structure_tests`, `filter_tests`, `back_tests`, `redo_tests`, `settings_tests` and `record_tests`. Rendered headless and looked at: structure, chips,
 settings, large text in grid and editor, the in-place editor.
+
+## 2026-12-30 two reviews at once
+All 18 findings of `reviews/2026-12-30-codex-batch-two-review.md` and `reviews/2026-12-30-antigravity-daily-hunt.md` were real; the Outcome of each says what was done. The
+worst: a file's menu could delete a file of the same name in another folder, a row's menu could stage the deletion of another row, Stop in a waiting tab cancelled the
+statement of another, and a connection that died while idle went on looking alive with its transaction. Tests in `testkit/review15_tests.blood`, `runtime/driver_tests.blood`
+and `perf/budget_tests.blood`; they were run against the code before the fixes and failed there, but for two that the Outcome names. Changed on purpose in older tests: R14 (what Stop means), Return in the
+completion tests, and the sockets watched while idle. Shortcuts for the page no longer work on the connect screen, so tests that pressed cmd-T there use the palette.

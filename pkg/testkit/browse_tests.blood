@@ -166,9 +166,9 @@ test "[DATA-06] find a column, hide and show it" {
         t.key(.Escape)
         assert t.shows("1 column hidden")
         t.click(testkit.action("columns"))
-        t.click(testkit.sheet().child("list").child("col2"))
+        t.click(testkit.sheet().child("list").child("rows").child("col2"))
         assert !t.s.app.windows[0].tabs[0].column_hidden(2)
-        t.click(testkit.sheet().child("list").child("col3"))
+        t.click(testkit.sheet().child("list").child("rows").child("col3"))
         t.fill(app.columns_field_id(), "note")
         t.key(.Enter)
         let after = t.s.app.windows[0].tabs[0]

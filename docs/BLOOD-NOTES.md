@@ -118,3 +118,7 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - A field's placeholder is not in what `Harness.shows` reads: assert the value.
 - Postgres: `pg_get_indexdef`, `pg_get_constraintdef`, `pg_get_triggerdef`, `pg_get_expr` and the size functions wait for an ACCESS EXCLUSIVE lock on the table.
 - Postgres: a cancel can land between two inner blocks of a PL/pgSQL loop, where the inner handler does not catch it: a test that must survive every cancel nests its handler.
+- `for x in std.mem.replace(mut v, [])` only borrows the elements. To move them out: `let q = std.mem.replace(mut v, [])`, then `for x in move q`. Draining with `remove(0)` moves everything after it each time: 10,000 schemas in the palette took seconds.
+- `sh.fd` on an idle socket costs nothing until it is readable. What makes it readable must then be read (`PQconsumeInput`, notifications too), or the loop spins.
+- libpq: a socket that turns readable while nothing runs is a notice, a NOTIFY or the end. The server's last words arrive as a notice before `PQstatus` turns bad.
+- `kind_of_oid` calls every type text that is copied as text (uuid, dates, enums). Ask `app.holds_text` whether a column can hold empty text.

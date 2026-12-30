@@ -46,10 +46,12 @@ pub fn tunnel_refusal(dest: str, target: str) -> str {
     ""
 }
 
-/// What ssh is run with.
+/// What ssh is run with. It asks the other end every 15 seconds whether it is there and
+/// ends after three without an answer: after sleep, or on another network, it would
+/// otherwise hold a dead tunnel open for as long as TCP goes on trying.
 pub fn tunnel_args(dest: str, local: u64, target: str, port: u64) -> Vec<str> {
     let to = if target.contains(":") { "[$target]" } else { target.clone() }
-    ["-v", "-N", "-L", "127.0.0.1:$local:$to:$port", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes", "-o", "ControlPath=none", "--", dest.clone()]
+    ["-v", "-N", "-L", "127.0.0.1:$local:$to:$port", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes", "-o", "ControlPath=none", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", dest.clone()]
 }
 
 /// Runs `words` until `$$0.stop` appears or the app is gone, then ends it.

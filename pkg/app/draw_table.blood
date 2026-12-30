@@ -111,7 +111,7 @@ priv fn chips(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
                 v.describe_label(if joined { "or: match both instead" } else { "and: match either instead" })
             }
             if mixed && goes_on && !joined { v.text("open$n", "(", l.note) }
-            let edited = t.filter_edit is .Some(e) && e.asks_same(f)
+            let edited = t.filter_edit is .Some(e) && e.id == f.id
             chip_button(mut v, "chip$n", f.words(grid.display_text(f.value, 40)), if edited { lit } else { chip }, l, .EditFilter { index: n }, .RemoveFilter { index: n })
             if mixed && joined && !goes_on { v.text("close$n", ")", l.note) }
         }
@@ -257,7 +257,7 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                     if is_table && t.table.meta is .Some(m) { for info in m.columns { if info.name == names[c] { type_name = info.type_name.clone() } } }
                     if !type_name.is_empty() { v.text("type", type_name, l.faint) }
                     let unset = is_table && t.table.data.by_default(row, c)
-                    let texty = writable && t.table.columns_result is .Some(r) && c < r.columns.len() && app.column_kind(r.columns[c].type_oid) is .Text
+                    let texty = writable && t.table.columns_result is .Some(r) && c < r.columns.len() && app.holds_text(r.columns[c].type_oid, type_name)
                     if open == .Some(c) { return }
                     if texty && value is .Some(s) && s.len() <= LONG_VALUE && ui.field_single_line(s) == s {
                         app.icon_button(mut v, "lines", .AlignLeft, "Edit ${names[c]} over several lines", theme.DISABLED, l.ghost, .OpenCell { row, id: id.clone(), col: c, page: t.table.loaded, beside: true }, 18.0, 12.0)
@@ -376,7 +376,7 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         if t.query.running {
             app.labelled(mut v, "cancel", .Square, "Stop  ⌘.", theme.ACCENT_TEXT, l.danger, .Cancel)
             // In the place of Run all, which can do nothing now, so that nothing moves.
-            v.row("age", ui.Box { w: .Fixed(66.0), h: .Hug, justify: .Center }) { mut v => v.text("t", w.run_age(t.query), l.soft) }
+            v.row("age", ui.Box { w: .Fixed(66.0), h: .Hug, justify: .Center }) { mut v => v.text("t", if t.query.waiting { "Queued" } else { w.run_age(t.query) }, l.soft) }
         } else {
             app.labelled(mut v, "run", .Play, "Run  ⌘↩", 0xffffff, l.primary, .RunStatement)
             app.button(mut v, "run_all", "Run all", l.word, .RunAll)
@@ -420,7 +420,11 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     else { split_handle(t.query, shape, l, mut v) }
     v.row("head", ui.Box { h: .Hug, min_h: 34.0, gap: 8.0, align: .Center, style: if failed { l.alarm } else { l.chrome }, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
         if failed { theme.icon(mut v, "icon", .CircleAlert, theme.ACCENT_TEXT, 14.0) }
-        v.row("message", ui.Box { h: .Hug }) { mut v => v.text("t", if t.query.message.is_empty() { "Results appear here" } else { t.query.message.clone() }, if failed { l.text } else { l.note }) }
+        v.row("message", ui.Box { h: .Hug }) { mut v => v.text("t", if t.query.message.is_empty() { "Results appear here" } else { grid.display_text(t.query.message, 1000) }, if failed { l.text } else { l.note }) }
+        if !t.query.report.is_empty() {
+            app.labelled(mut v, "details", .AlignLeft, "Details", theme.SECONDARY, l.ghost, .ShowText { title: "What the server said", text: t.query.report.clone() })
+            v.describe_label("Read or copy all of the error")
+        }
         if t.query.data.searched && !app.is_plan(t.query) {
             let note = t.query.shown_note()
             if !note.is_empty() { v.text("shown", note, l.soft) }
@@ -436,7 +440,12 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         if !t.query.data.columns.is_empty() { app.labelled(mut v, "export", .Download, "Export", theme.SECONDARY, l.ghost, .ExportDialog) }
     }
     if !t.query.notices.is_empty() {
-        v.row("notices", ui.Box { h: .Fixed(26.0), gap: 8.0, align: .Center, style: l.notice, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => v.text("t", grid.display_text(t.query.notices.trim(), 300), l.caution) }
+        let said = t.query.notices.trim().clone()
+        let lines = std.text.split(said, "\n").len()
+        v.row("notices", ui.Box { h: .Fixed(26.0), gap: 8.0, align: .Center, style: l.notice, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.row("words", ui.Box { h: .Hug }) { mut v => v.text("t", grid.display_text(said, 300), l.caution) }
+            app.labelled(mut v, "details", .AlignLeft, if lines > 1 { "All ${app.grouped(lines)} lines" } else { "Read in full" }, theme.SECONDARY, l.ghost, .ShowText { title: "What the server said", text: said.clone() })
+        }
     }
     if t.query.results.len() > 1 {
         v.row("results_bar", ui.Box { h: .Fixed(34.0), gap: 4.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>

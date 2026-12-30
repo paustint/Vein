@@ -22,7 +22,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CONN-04 | P0 | SSL modes and root cert as libpq supports them, never weakened without a word, contradictions refused; connection errors shown verbatim (libpq gives no SQLSTATE for them), statement errors with their SQLSTATE in the log |
 | CONN-05 | P1 | SSH tunnel using system `ssh` (respects ~/.ssh/config, agent, jump hosts) |
 | CONN-06 | P1 | Startup SQL per connection |
-| CONN-07 | P0 | Connect and disconnect never freeze the UI; lost connection is shown and can be reconnected |
+| CONN-07 | P0 | Connect and disconnect never freeze the UI; lost connection is shown, while idle too and with the transaction it took, and can be reconnected; nothing is run again by itself |
 | CONN-08 | P1 | Test connection: tries the form's settings on a connection of its own, says what came of it, and can be stopped |
 | CONN-09 | P1 | The connection menu lists the server's databases, asked for when it opens; one is switched to under the same guards as disconnecting, or opened in a new window. A saved connection opens in a new window while connected |
 
@@ -97,10 +97,10 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | SQL-03 | P0 | Pick up external edits; never silently overwrite a newer file |
 | SQL-04 | P0 | Editor: selection, clipboard, undo/redo, line numbers, keyword highlighting |
 | SQL-05 | P0 | Run statement at cursor or selection (cmd-Enter); multiple results |
-| SQL-06 | P0 | Cancel a running query |
+| SQL-06 | P0 | Cancel a running query; one that waits behind another tab's is shown as queued, and stopping it touches only it |
 | SQL-07 | P0 | Row cap on ad-hoc results without rewriting the user's SQL |
-| SQL-08 | P0 | Errors point at the offending position |
-| SQL-09 | P1 | Schema-aware autocomplete, of tables and columns never opened too: looked up while typing, never on connect. The inline list takes up/down, Return, Tab and Escape, and only while it is shown |
+| SQL-08 | P0 | Errors point at the offending position; all of an error (detail, hint, context) and of the notices can be read and copied |
+| SQL-09 | P1 | Schema-aware autocomplete, of tables and columns never opened too: looked up while typing, never on connect. The inline list takes up/down, Tab and Escape, and Return once the arrows were used, and only while it is shown |
 | SQL-10 | P1 | EXPLAIN view; formatter |
 | SQL-11 | P1 | Find and replace in the editor |
 | SQL-12 | P1 | What Run would send is highlighted before it runs, and is exactly what is sent; a selection stands out more, with its statement still marked |

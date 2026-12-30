@@ -422,7 +422,7 @@ test "[SQL-03] R53 the last saves are made when the app leaves" {
         let root = dir.join(".")?
         let t = testkit.start(root)
         defer t.close()
-        t.cmd('t')
+        t.run_command("new query")
         let tab = t.s.app.windows[0].tabs[t.s.app.windows[0].active].id
         // Typed, and the app leaves before the next turn of its loop.
         r4_act(mut t, .Editor { tab, msg: editor.Msg { act: .Insert { text: "select 'last'" } } })

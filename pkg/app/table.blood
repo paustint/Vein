@@ -69,7 +69,9 @@ priv fn row_ref(t: app.TableTab, row: u64) -> model.RowRef {
 }
 
 pub fn TableTab.editable(t: app.TableTab) -> bool {
-    if t.locked || t.applying || t.odd { return false }
+    // A change is tied to the server and the columns that rows were read with: before any
+    // were, there is nothing to tie it to, and it could never be applied.
+    if t.locked || t.applying || t.odd || t.columns_result is .None { return false }
     match t.meta { .Some(m) => model.editable(t.rel, m), .None => false }
 }
 
@@ -86,6 +88,9 @@ priv fn row_id(t: app.TableTab, row: u64) -> str {
     if row < t.xmins.len() { id.push("at ${t.xmins[row]}") }
     id
 }
+
+pub const ROWS_FIRST: str = "Loading… Nothing can be changed before the rows are here"
+pub const NO_ROWS_READ: str = "The rows could not be read, so nothing can be changed. Try again first"
 
 /// Rebuilds what the grid shows: server values with staged changes on top.
 pub fn TableTab.refresh(mut t: app.TableTab) {
@@ -180,7 +185,7 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
         .Some("Read-only: this table is being changed, maybe by an open transaction. Reload once that is done")
     } else {
         match t.meta {
-            .Some(m) => if model.editable(t.rel, m) { .None } else { .Some(model.read_only_reason(t.rel, m)) }
+            .Some(m) => if model.editable(t.rel, m) { if t.columns_result is .Some { .None } else if t.failed is .Some { .Some(app.NO_ROWS_READ) } else { .Some(app.ROWS_FIRST) } } else { .Some(model.read_only_reason(t.rel, m)) }
             .None => .Some("Loading…")
         }
     }
@@ -227,10 +232,22 @@ pub fn TableTab.end_filter_edit(mut t: app.TableTab) {
 pub fn TableTab.filter_place(t: app.TableTab, index: u64) -> Option<u64> {
     let here = t.here().query.filters
     if index >= here.len() { return .None }
-    let all = t.query.filters
-    if index < all.len() && all[index].asks_same(here[index]) { return .Some(index) }
-    for n in 0..all.len() { if all[n].asks_same(here[index]) { return .Some(n) } }
+    t.filter_numbered(here[index].id)
+}
+
+/// Where the filter with this number is among those being asked for.
+pub fn TableTab.filter_numbered(t: app.TableTab, id: u64) -> Option<u64> {
+    for n in 0..t.query.filters.len() { if id != 0 && t.query.filters[n].id == id { return .Some(n) } }
     .None
+}
+
+/// Numbers the filters that are new. Two may ask for the same in different places.
+pub fn TableTab.number_filters(mut t: app.TableTab) {
+    for n in 0..t.query.filters.len() {
+        if t.query.filters[n].id != 0 { continue }
+        t.last_filter += 1
+        t.query.filters[n].id = t.last_filter
+    }
 }
 
 /// The page asked for is not coming: goes back to what the rows on screen are. What was
@@ -280,6 +297,7 @@ pub fn TableTab.forget_count(mut t: app.TableTab) {
 
 /// Fetches the current page on the session connection, so it sees the open transaction.
 pub fn load_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
+    w.tabs[i].table.number_filters()
     let .Some(meta) = w.tabs[i].table.meta else { return }
     // A read queued between the apply's statements would run in its transaction.
     if w.apply.is_some() {
@@ -299,7 +317,7 @@ pub fn restart(mut x: app.Ctx, mut w: app.Win, i: u64) {
     w.tabs[i].table.query.page = 0
     w.tabs[i].table.query.after = []
     w.tabs[i].table.forget_count()
-    w.tabs[i].grid.rewind()
+    app.rewind_rows(mut w, i)
     app.load_page(mut x, mut w, i)
 }
 
@@ -327,6 +345,7 @@ pub fn page_arrived(mut t: app.TableTab, result: dbcore.ResultSet) {
         t.error = e.message.clone()
         if e.sqlstate == "25006" && t.guarded() { t.error.push(". This WHERE was not typed now, so it ran read-only: press Filter to run it as it is") }
         t.fall_back()
+        if t.columns_result is .None { t.refresh() }
         return
     }
     t.error = ""
@@ -381,7 +400,7 @@ pub fn next_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let key = key_of(w.tabs[i].table, last - 1)
     w.tabs[i].table.query.after.push(move key)
     w.tabs[i].table.query.page += 1
-    w.tabs[i].grid.rewind()
+    app.rewind_rows(mut w, i)
     app.load_page(mut x, mut w, i)
 }
 
@@ -389,7 +408,7 @@ pub fn prev_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
     if w.tabs[i].table.query.page == 0 || w.tabs[i].table.loading { return }
     let _ = try w.tabs[i].table.query.after.pop()
     w.tabs[i].table.query.page -= 1
-    w.tabs[i].grid.rewind()
+    app.rewind_rows(mut w, i)
     app.load_page(mut x, mut w, i)
 }
 
@@ -429,6 +448,12 @@ priv fn put_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
     }
 }
 
+/// The type of a column as the catalog writes it; empty before it is known.
+pub fn TableTab.type_name_of(t: app.TableTab, column: str) -> str {
+    if t.meta is .Some(m) { for info in m.columns { if info.name == column { return info.type_name.clone() } } }
+    ""
+}
+
 /// Records a committed cell edit.
 pub fn stage_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
     if cell_refusal(t, row, col) is .Some(reason) {
@@ -439,6 +464,31 @@ pub fn stage_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
     put_cell(mut t, row, col, value)
     t.notice = ""
     t.refresh()
+}
+
+/// Records what a field holds after each key. All that is typed in it is one change, and
+/// only its own cell is put on screen again: there may be a thousand rows around it.
+pub fn type_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
+    if cell_refusal(t, row, col) is .Some(reason) {
+        t.notice = reason.clone()
+        return
+    }
+    t.staged.remember_typing("${row_id(t, row)} $col")
+    put_cell(mut t, row, col, value)
+    t.notice = ""
+    if row >= t.data.rows.len() || col >= t.data.rows[row].len() || !t.conflict.is_empty() {
+        t.refresh()
+        return
+    }
+    if t.columns_result is .Some(r) { t.staged.bind(t.rel.oid, r.columns) }
+    let at = grid.CellRef { row, col }
+    if row < t.base.len() {
+        if value != t.base[row][col] { let _ = t.data.cell_marks.insert(at, .Edited) } else { let _ = t.data.cell_marks.remove(at) }
+    } else {
+        let _ = t.data.unset.remove(at)
+    }
+    t.data.rows[row][col] = value.clone()
+    t.data.rev += 1
 }
 
 /// Puts one value in the cells as one change, leaving out those that cannot be.
@@ -747,6 +797,13 @@ pub fn TableTab.json_columns(t: app.TableTab) -> Vec<str> {
         for c in r.columns { if app.column_kind(c.type_oid) is .Json { out.push(c.name.clone()) } }
     }
     out
+}
+
+/// Whether empty text is a value of the type. `kind_of_oid` calls everything text that is
+/// copied as text, dates and enums too. An extension's type has only its name to go by.
+pub fn holds_text(type_oid: u32, type_name: str) -> bool {
+    // text, varchar, char(n), name, "char"
+    type_oid == 25 || type_oid == 1043 || type_oid == 1042 || type_oid == 19 || type_oid == 18 || type_name == "citext"
 }
 
 pub fn column_kind(type_oid: u32) -> sqltext.ColumnKind { sqltext.kind_of_oid(type_oid) }

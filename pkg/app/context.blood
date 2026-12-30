@@ -40,6 +40,8 @@ pub struct Context {
     pub sub_at: Option<str> = .None
     /// Where the pointer was last, to tell a way towards the submenu from one past it.
     pub seen_x: f32 = 0.0
+    /// The rows it is about, for a menu in a table: it does nothing to any others.
+    pub rows: Vec<str> = []
 }
 
 pub struct Entry {
@@ -512,7 +514,47 @@ priv fn step(list: Vec<app.Entry>, at: Option<str>, down: bool) -> Option<str> {
 }
 
 pub fn open_context(mut w: app.Win, move target: app.Target, x: f32, y: f32) {
-    w.context = .Some(app.Context { target: move target, x, y })
+    let rows = rows_meant(w, target)
+    w.context = .Some(app.Context { target: move target, x, y, rows: move rows })
+}
+
+/// The rows a menu in a table is about, by what tells them apart rather than where they
+/// stand. Empty for any other menu.
+priv fn rows_meant(w: app.Win, target: app.Target) -> Vec<str> {
+    let at: Option<(u64, u64)> = match target {
+        .Row { tab, row, .. } => .Some((tab, row))
+        .Keys { tab, row, .. } => .Some((tab, row))
+        .Back { tab, row, .. } => .Some((tab, row))
+        _ => .None
+    }
+    let .Some(found) = at else { return [] }
+    let .Some(i) = w.find_tab(found.0) else { return [] }
+    if !(w.tabs[i].kind is .Table) { return [] }
+    let out: Vec<str> = [w.tabs[i].table.data.id_of(found.1)]
+    if app.context_selection(w.tabs[i], true) is .Some(sel) { for r in sel.rows() { out.push(w.tabs[i].table.data.id_of(r)) } }
+    out
+}
+
+/// Closes a menu on the rows or columns of the tab, which are about to be others.
+pub fn close_row_menu(mut w: app.Win, tab: u64) {
+    let ours = match w.context {
+        .Some(c) => match c.target {
+            .Row { tab: t, .. } => t == tab
+            .Keys { tab: t, .. } => t == tab
+            .Back { tab: t, .. } => t == tab
+            .Header { tab: t, .. } => t == tab
+            _ => false
+        }
+        .None => false
+    }
+    if ours { w.context = .None }
+}
+
+/// Back to the first row, for another page, sort or filter. A menu open on the rows goes:
+/// what it was opened on is no longer what is selected.
+pub fn rewind_rows(mut w: app.Win, i: u64) {
+    app.close_row_menu(mut w, w.tabs[i].id)
+    w.tabs[i].grid.rewind()
 }
 
 /// An arrow key; Return is answered with the entry that was lit.
@@ -601,7 +643,12 @@ pub fn context_pick(mut s: app.App, i: u64, level: u64, key: str) -> Option<app.
         }
         return .None
     }
+    let moved = if s.windows[i].context is .Some(c) { rows_meant(s.windows[i], c.target) != c.rows } else { false }
     s.windows[i].context = .None
+    if moved {
+        s.windows[i].status = "Other rows are selected now: open the menu again"
+        return .None
+    }
     let .Ok(chosen) = try list.remove(row) else { return .None }
     match move chosen { app.Entry { act, .. } => .Some(move act) }
 }

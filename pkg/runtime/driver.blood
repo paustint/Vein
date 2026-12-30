@@ -203,6 +203,10 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
             continue
         }
         let tx = l.conn.tx_state()
+        if job.statement.begins && !(tx is .Idle) {
+            events.push(dbcore.Event.Finished { key: l.key, job: job.job, results: [], tx, notices: "", ms: 0 })
+            continue
+        }
         if job.statement.in_tx && tx is .Idle {
             unsent(l.key, job.job, "Not sent: the transaction it was to run in is not open, so it would have been committed at once", "25P01", tx, mut events)
             continue
@@ -270,6 +274,9 @@ pub fn Driver.execute(mut d: runtime.Driver, move command: dbcore.Command, mut e
         .Cancel { key } => {
             if find(d, key) is .Some(i) { cancel_link(mut d.links[i], d.cancel_delay_ms, mut events) }
         }
+        .Stop { key, jobs } => {
+            if find(d, key) is .Some(i) { stop_jobs(mut d.links[i], jobs, d.cancel_delay_ms, mut events) }
+        }
     }
     d.tick(mut events)
 }
@@ -277,15 +284,29 @@ pub fn Driver.execute(mut d: runtime.Driver, move command: dbcore.Command, mut e
 /// Stops the running statement and drops the queued ones, which are still reported.
 priv fn cancel_link(mut l: Link, delay_ms: i32, mut events: Vec<dbcore.Event>) needs { pq.Libpq } {
     let dropped = std.mem.replace(mut l.queue, [])
-    let .Some(running) = std.mem.replace(mut l.current, .None) else {
+    if l.current.is_none() {
         for job in dropped { unsent(l.key, job.job, "Cancelled before it ran", "57014", l.conn.tx_state(), mut events) }
         return
     }
-    let job = move running
-    while !dropped.is_empty() {
-        let .Ok(next) = try dropped.remove(0) else { break }
-        l.dropped.push(move next)
+    for next in move dropped { l.dropped.push(move next) }
+    stop_current(mut l, delay_ms)
+}
+
+/// Takes these out of the queue, and stops the running one when it is among them.
+priv fn stop_jobs(mut l: Link, jobs: Vec<u64>, delay_ms: i32, mut events: Vec<dbcore.Event>) needs { pq.Libpq } {
+    let mine = match l.current { .Some(job) => !job.silent && jobs.contains(job.job), .None => false }
+    let tx: dbcore.TxState = if l.current.is_some() { .Active } else { l.conn.tx_state() }
+    let waiting = std.mem.replace(mut l.queue, [])
+    for job in move waiting {
+        if !job.silent && jobs.contains(job.job) { unsent(l.key, job.job, "Cancelled before it ran", "57014", tx, mut events) }
+        else { l.queue.push(move job) }
     }
+    if mine { stop_current(mut l, delay_ms) }
+}
+
+priv fn stop_current(mut l: Link, delay_ms: i32) needs { pq.Libpq } {
+    let .Some(running) = std.mem.replace(mut l.current, .None) else { return }
+    let job = move running
     // Asked again, it is told again.
     l.told = false
     if job.phase == 1 {
@@ -335,7 +356,10 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
             if !d.links[i].ready { continue }
         }
         start_next(mut d.links[i], mut events)
-        if d.links[i].current.is_none() { continue }
+        if d.links[i].current.is_none() {
+            watch_idle(mut d.links[i], mut events, mut dead)
+            continue
+        }
         // An export takes many small answers: read what is there before yielding.
         for round in 0..64 {
             if d.links[i].held.is_some() {
@@ -377,6 +401,23 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
         check_cancel(mut d.links[i], d.cancel_again_ms, d.cancel_timeout_ms, mut events)
     }
     for k in dead { d.close_link(k) }
+}
+
+/// Notices that a session with nothing running has ended: the server says so, or the system
+/// does once its keepalives go unanswered. Nothing is asked of the server for it. The
+/// metadata connection is left alone: it holds nothing, and is opened again when needed.
+priv fn watch_idle(mut l: Link, mut events: Vec<dbcore.Event>, mut dead: Vec<dbcore.ConnKey>) needs { pq.Libpq } {
+    if l.key.meta || !l.queue.is_empty() { return }
+    // A few times: the server's last words come before the end.
+    for _ in 0..8 {
+        if !l.conn.wait(false, 0) { return }
+        if l.conn.idle_input() { continue }
+        let words = l.conn.take_notices().trim().clone()
+        let why = if words.contains("FATAL") { move words } else { l.conn.last_error().trim().clone() }
+        events.push(dbcore.Event.Lost { key: l.key, message: move why })
+        dead.push(l.key)
+        return
+    }
 }
 
 /// Repeats a cancel while the statement goes on, and says so when that has not helped:
@@ -555,7 +596,7 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
         rows
         sqlstate: match failure { .Some(e) => e.sqlstate.clone(), .None => "" }
         error: match failure {
-            .Some(e) => if runtime.sensitive(job.statement.sql) { "(hidden: the statement may hold a password)" } else { e.message.clone() }
+            .Some(e) => if runtime.sensitive(job.statement.sql) { "(hidden: the statement may hold a password)" } else if runtime.sensitive(e.report()) { e.message.clone() } else { e.report() }
             .None => ""
         }
     }
@@ -575,11 +616,12 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
     }
 }
 
-/// Sockets to watch: those waiting to read, whether connecting or running a query.
+/// Sockets to watch: those waiting to read, whether connecting or running a query, and
+/// those of idle sessions, which become readable when the connection ends.
 pub fn Driver.watched(d: runtime.Driver) -> Vec<i32> needs { pq.Libpq } {
     let out: Vec<i32> = []
     for l in d.links {
-        let waiting = if l.ready { l.current.is_some() && l.held.is_none() } else { !l.for_write && !l.conn.resolving() }
+        let waiting = if l.ready { l.held.is_none() && (l.current.is_some() || !l.key.meta) } else { !l.for_write && !l.conn.resolving() }
         if waiting { out.push(l.conn.socket()) }
     }
     out
@@ -604,6 +646,7 @@ pub fn Driver.idle(d: runtime.Driver) -> bool {
 /// Blocks until nothing is connecting or running. For tests and tools.
 pub fn Driver.run_until_idle(mut d: runtime.Driver, mut events: Vec<dbcore.Event>, timeout_ms: u64 = 20000) needs { pq.Libpq, std.sys.Fs, std.sys.Clock } {
     let started = std.perf.now_ns()
+    d.tick(mut events)
     while !d.idle() && elapsed_ms(started) < timeout_ms {
         d.tick(mut events)
         for i in 0..d.links.len() {

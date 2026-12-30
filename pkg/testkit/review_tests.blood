@@ -338,11 +338,12 @@ test "[SQL-03] R6 the scratch list arrives without window 1, and a new tab never
         std.sys.write_text("$root/scratch/query-1.sql", "select 'keep me'")?
         std.sys.write_text("$root/scratch/later.sql", "select 1")?
         t.paint()
-        t.cmd('r')
+        rv_act(mut t, .Refresh)
+        t.pump()
         assert t.s.app.ctx.scratch_files.contains("later.sql")
         // A file that appears after the last listing is not overwritten either.
         std.sys.write_text("$root/scratch/query-2.sql", "select 'also mine'")?
-        t.cmd('t')
+        t.run_command("new query")
         t.type_text("select ")
         t.type_text("3")
         assert rv_read("$root/scratch/query-1.sql") == "select 'keep me'"
@@ -520,7 +521,7 @@ test "[SQL-07] R12 COPY to or from the client ends with an error instead of loop
     }
 }
 
-test "[SQL-06] R14 cancelling also answers the statements that were still queued" {
+test "[SQL-06] R14 stopping a statement that was still queued answers it" {
     provide { pq.Libpq, std.sys.Host } {
         rv_seed("dbx_rv_queue")
         let dir = std.r#test.TempDir.with_prefix("dbx")?
@@ -535,6 +536,10 @@ test "[SQL-06] R14 cancelling also answers the statements that were still queued
         t.cmd('t')
         t.type_text("select 2")
         t.key(.Enter, ui.Mods { cmd: true })
+        // Its own Stop reaches the one that waits, and only that; the other has its own.
+        t.cmd('.')
+        assert t.s.app.windows[0].tabs[0].query.running && !t.s.app.windows[0].tabs[1].query.running
+        t.cmd('1')
         t.hold = false
         t.cmd('.')
         for tab in t.s.app.windows[0].tabs { assert !tab.query.running }
@@ -1140,7 +1145,7 @@ test "[SQL-09] R34 completing beside a quoted name still being typed" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.cmd('t')
+        t.run_command("new query")
         rv_text(mut t, "select  from \"Café")
         rv_act(mut t, .Complete)
         t.pump()
@@ -1233,7 +1238,7 @@ test "[SQL-05] R39 formatting a selection inside a string leaves the string alon
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)
         defer t.close()
-        t.cmd('t')
+        t.run_command("new query")
         let sql = "select 'a from b where c' as x"
         rv_text(mut t, sql)
         let tab = t.active_tab()

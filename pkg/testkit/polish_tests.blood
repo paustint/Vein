@@ -218,7 +218,7 @@ test "[WIN-04] a press outside closes a list, the columns and the palette, and d
         let cursor = t.s.app.windows[0].tabs[0].grid.cursor
         let (x, y) = t.cell(2, 1)
         t.click(testkit.action("columns"))
-        t.click(testkit.sheet().child("list").child("col3"))
+        t.click(testkit.sheet().child("list").child("rows").child("col3"))
         assert t.s.app.windows[0].tabs[0].column_hidden(3) && t.s.app.windows[0].dialog is .Columns { .. }
         t.click_at(x, y)
         assert t.s.app.windows[0].dialog is .Closed && t.s.app.windows[0].tabs[0].grid.cursor == cursor

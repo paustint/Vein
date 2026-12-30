@@ -119,7 +119,7 @@ pub fn save_profile(mut s: app.App, i: u64) {
     let empty = s.windows[i].form.password.is_empty()
     // A password that was only loaded here is not written back: it may be an old one.
     let writes = !empty && (s.windows[i].form.password_typed || s.windows[i].form.kept_for != account || password_dropped(s.ctx, account))
-    let clears = empty && s.windows[i].form.password_typed && s.windows[i].form.kept_for == account
+    let clears = empty && !s.windows[i].form.password_lost && s.windows[i].form.password_typed && s.windows[i].form.kept_for == account
     if refusal.is_empty() && (writes || clears) { refusal = password_clash(s.ctx, mut s.windows[i].form, account) }
     if !refusal.is_empty() {
         s.windows[i].form.error = refusal.clone()
@@ -158,6 +158,7 @@ pub fn save_profile(mut s: app.App, i: u64) {
             s.windows[i].form.kept_for = ""
         }
     }
+    if s.windows[i].form.password_lost && s.windows[i].form.kept_for == account { said = "Saved. The keychain keeps the password it had: none was typed in its place" }
     if writes || clears { s.windows[i].form.password_seen = s.ctx.password_at }
     s.windows[i].form.password_typed = false
     s.windows[i].form.replacing = ""

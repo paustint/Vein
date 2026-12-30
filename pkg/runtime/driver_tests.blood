@@ -229,7 +229,7 @@ test "[PERF-01] R29 a connecting socket that waits to read is watched" {
             if !d.watched().is_empty() { watched = true }
             d.tick(mut events)
         }
-        assert watched && d.watched().is_empty()
+        assert watched && d.watched().len() == 1 && !d.needs_timer()
         d.shutdown()
     }
 }
@@ -577,6 +577,72 @@ test "[DDL-02] G6 a statement that is to keep the transaction does, and says so 
         let said = ""
         for e in events { if e is .Finished { job, results, .. } && job == 6 { said = match dbcore.first_error(results) { .Some(x) => x.message.clone(), .None => "" } } }
         assert said.contains("division by zero") && said.contains("could not be kept") && outcome(events, 6).1 is .Failed
+        d.shutdown()
+    }
+}
+
+test "[SQL-06] A9 stopping some jobs leaves the others, running or queued, and a second BEGIN is left out" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.run_until_idle(mut events)
+        d.execute(run(1, 1, "select pg_sleep(0.4)"), mut events)
+        d.execute(run(1, 2, "select 2"), mut events)
+        d.execute(run(1, 3, "select 3"), mut events)
+        d.execute(dbcore.Command.Stop { key: key(1), jobs: [2] }, mut events)
+        // Answered at once, and not with a state of the transaction, which is not known.
+        assert finished(events).len() == 1 && outcome(events, 2).0 == "57014"
+        for e in events { if e is .Finished { tx, .. } { assert tx is .Active } }
+        d.run_until_idle(mut events)
+        assert outcome(events, 1).0 == "" && outcome(events, 3).0 == ""
+        d.execute(run(1, 4, "select pg_sleep(30)"), mut events)
+        d.execute(run(1, 5, "select 5"), mut events)
+        d.execute(dbcore.Command.Stop { key: key(1), jobs: [4] }, mut events)
+        d.run_until_idle(mut events)
+        assert outcome(events, 4).0 == "57014" && outcome(events, 5).0 == ""
+        let logged: u64 = 0
+        for job in 6..8 {
+            d.execute(dbcore.Command.Run { key: key(1), job, origin: .User, statement: dbcore.Statement { sql: "begin", begins: true } }, mut events)
+        }
+        d.run_until_idle(mut events)
+        for e in events { if e is .Logged { entry } && entry.sql == "begin" { logged += 1 } }
+        assert logged == 1 && outcome(events, 7).0 == ""
+        d.shutdown()
+    }
+}
+
+test "[CONN-07] A2 a session that ends while nothing runs is noticed from its socket" {
+    provide { pq.Libpq, std.sys.Host } {
+        let d = runtime.Driver {}
+        let events: Vec<dbcore.Event> = []
+        d.execute(connect(1), mut events)
+        d.execute(run(1, 1, "listen dbx_hh; select pg_backend_pid()"), mut events)
+        d.execute(run(1, 2, "begin"), mut events)
+        d.run_until_idle(mut events)
+        let pid = ""
+        for e in events { if e is .Finished { job: 1, results, .. } && results[1].rows[0][0] is .Some(x) { pid = x.clone() } }
+        // Watched, not asked: no timer runs for it.
+        assert d.idle() && d.watched().len() == 1 && !d.needs_timer()
+        let other = pq.connect_blocking("host=127.0.0.1 port=54329 user=postgres password=testpw dbname=postgres")
+        defer other.close()
+        // What a live server sends by itself is taken in, or the loop would never rest.
+        d.execute(run(1, 3, "commit"), mut events)
+        d.run_until_idle(mut events)
+        let _ = other.run("notify dbx_hh, 'hello'")
+        std.time.sleep(std.time.millis(100))
+        d.tick(mut events)
+        for e in events { assert !(e is .Lost { .. }) }
+        assert !d.links[0].conn.wait(false, 0)
+        let _ = other.run("select pg_terminate_backend($pid)")
+        let why = ""
+        for _ in 0..200 {
+            d.tick(mut events)
+            for e in events { if e is .Lost { message, .. } { why = message.clone() } }
+            if !why.is_empty() { break }
+            std.time.sleep(std.time.millis(10))
+        }
+        assert why.contains("terminating connection") && d.watched().is_empty()
         d.shutdown()
     }
 }

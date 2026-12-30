@@ -1,0 +1,736 @@
+/// The findings of docs/reviews/2026-12-30-codex-batch-two-review.md (C1..C8) and
+/// docs/reviews/2026-12-30-antigravity-daily-hunt.md (A1..A10).
+namespace testkit
+
+priv const HH_ITEMS: str = "create table item(id int primary key, name text); insert into item select g, 'n' || g from generate_series(1, 700) g"
+
+priv fn hh_win(t: testkit.Harness) -> view app.Win from t { t.s.app.windows[t.window()] }
+
+priv fn hh_tab(t: testkit.Harness) -> view app.Tab from t {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active]
+}
+
+/// Goes to another of the open windows.
+priv fn hh_go(mut t: testkit.Harness, win: u64) {
+    t.s.win = win
+    t.paint()
+}
+
+priv fn hh_open(mut t: testkit.Harness, db: str, table: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.connect(db)
+    t.click_schema("public")
+    t.click_table(table)
+}
+
+priv fn hh_names(t: testkit.Harness) -> Vec<str> { [e.label.clone() for e in app.context_entries(t.s.app, t.window())] }
+
+test "[WIN-08] C1 a file's menu does not outlive the folder it is about, and deletes nothing in the new one" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("postgres")
+        t.cmd('t')
+        t.type_text("select 'old'")
+        std.sys.Fs.make_dir_all("$root/mine")?
+        std.sys.write_text("$root/mine/query-1.sql", "select 'theirs'")?
+        t.cmd('n')
+        hh_go(mut t, 1)
+        t.show_queries()
+        t.right_click(testkit.side("frquery-1.sql"))
+        assert hh_win(t).context.is_some()
+        hh_go(mut t, 2)
+        t.cmd(',')
+        t.fill(app.dialog_id().child("folder"), "$root/mine")
+        t.click(app.dialog_id().child("actions").child("use"))
+        assert t.s.app.ctx.scratch_dir == "$root/mine"
+        hh_go(mut t, 1)
+        assert hh_win(t).context is .None
+        if t.w.rect_of(testkit.context("delete")).is_some() {
+            t.click(testkit.context("delete"))
+            t.key(.Enter)
+        }
+        assert hh_win(t).dialog is .Closed && (std.sys.Fs.exists("$root/mine/query-1.sql") ?? false)
+    }
+}
+
+test "[WIN-08] C2 a row's menu goes when another window changes the rows on a page, and deletes no other row" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        dl_seed("dbx_hh_menu", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_menu", "item")
+        t.cmd('n')
+        hh_go(mut t, 1)
+        let (x, y) = t.cell(4, 1)
+        t.press_with(x, y, testkit.RIGHT_BUTTON)
+        assert hh_win(t).context.is_some()
+        hh_go(mut t, 2)
+        t.hold = true
+        t.cmd(',')
+        t.click(app.dialog_id().child("rows").child("rows100"))
+        hh_go(mut t, 1)
+        if t.w.rect_of(testkit.context("delete")).is_some() { t.click(testkit.context("delete")) }
+        assert hh_tab(t).table.staged.is_empty() && hh_win(t).context is .None
+        t.hold = false
+        t.pump()
+        assert hh_tab(t).table.base.len() == 100
+        // The same for a menu whose rows are not the ones selected any more.
+        t.press_with(x, y, testkit.RIGHT_BUTTON)
+        t.s.app.windows[0].tabs[0].grid.cursor = grid.CellRef { row: 0, col: 1 }
+        t.s.app.windows[0].tabs[0].grid.anchor = grid.CellRef { row: 0, col: 1 }
+        t.paint()
+        t.click(testkit.context("delete"))
+        assert hh_tab(t).table.staged.is_empty() && t.shows("Other rows are selected now")
+        // And it still does what it says.
+        t.press_with(x, y + 1.0, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("delete"))
+        assert hh_tab(t).table.staged.rows.len() == 1 && hh_tab(t).table.staged.rows[0].row.key[0] == "5"
+        dl_drop("dbx_hh_menu")
+    }
+}
+
+test "[EDIT-02] C3 redo does not bring back a new row that was discarded in the place of another" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_redo", "create table item(id int primary key, name text)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_redo", "item")
+        t.run_command("insert row")
+        t.key(.Escape)
+        t.edit_cell(0, 1, "discarded")
+        assert hh_tab(t).table.staged.inserts[0].len() == 1
+        t.cmd('z')
+        assert hh_tab(t).table.staged.inserts[0].is_empty()
+        t.run_command("revert the selected rows")
+        assert hh_tab(t).table.staged.is_empty()
+        t.run_command("insert row")
+        t.key(.Escape)
+        t.chord('z')
+        assert hh_tab(t).table.staged.inserts.len() == 1 && hh_tab(t).table.staged.inserts[0].is_empty() && !t.shows("discarded")
+        // Undo and redo still go both ways after it.
+        t.edit_cell(0, 1, "kept")
+        t.cmd('z')
+        t.chord('z')
+        assert hh_tab(t).table.staged.inserts[0].len() == 1 && t.shows("kept")
+        dl_drop("dbx_hh_redo")
+    }
+}
+
+test "[WIN-08] C4 what is typed in a cell stays there when another window changes the rows on a page" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_draft", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_draft", "item")
+        t.cmd('n')
+        hh_go(mut t, 1)
+        let (x, y) = t.cell(4, 1)
+        t.click_at(x, y)
+        t.key(.Enter)
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("half a na")
+        hh_go(mut t, 2)
+        t.cmd(',')
+        t.click(app.dialog_id().child("rows").child("rows100"))
+        hh_go(mut t, 1)
+        assert hh_tab(t).grid.editing.is_some()
+        // Both windows are drawn in one scene here, so the keyboard is given back by a press.
+        t.click_at(x, y)
+        t.key(.End)
+        t.type_text("me")
+        t.key(.Enter)
+        assert hh_tab(t).table.staged.rows.len() == 1 && hh_tab(t).table.staged.rows[0].row.key[0] == "5"
+        assert hh_tab(t).table.staged.rows[0].cells[0].value == .Some("half a name")
+        dl_drop("dbx_hh_draft")
+    }
+}
+
+/// Runs `sql` in a new query tab.
+priv fn hh_run(mut t: testkit.Harness, sql: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.cmd('t')
+    t.type_text(sql)
+    t.key(.Escape)
+    t.key(.Enter, ui.Mods { cmd: true })
+}
+
+test "[SQL-06] A9 a statement behind another is shown as queued, and stopping it leaves the other running" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_queue", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_queue", "item")
+        t.hold = true
+        hh_run(mut t, "select pg_sleep(20)")
+        hh_run(mut t, "select 2")
+        hh_run(mut t, "select 3")
+        t.wait(3000)
+        assert hh_tab(t).query.waiting && t.shows("Queued: it runs when") && !t.shows("Running…") && hh_win(t).run_age(hh_tab(t).query) == ""
+        // Neither the one before it nor the one it was behind.
+        t.cmd('3')
+        assert t.shows("Queued: it runs when")
+        t.click(testkit.in_body("actions").child("cancel"))
+        assert !hh_tab(t).query.running && t.shows("Cancelled before it ran")
+        assert hh_win(t).tabs[1].query.running && !hh_win(t).tabs[1].query.waiting && hh_win(t).tabs[3].query.waiting
+        // The page of a table waits there too, and is taken back by itself.
+        t.cmd('1')
+        t.cmd('r')
+        assert hh_tab(t).table.loading
+        t.cmd('.')
+        assert hh_win(t).tabs[1].query.running
+        while !t.s.app.ctx.pending.any({ p => p.purpose is .Page { .. } }) { t.wait(1) }
+        t.cmd('.')
+        assert !hh_tab(t).table.loading && hh_win(t).tabs[1].query.running
+        t.cmd('2')
+        assert t.shows("Running…") && hh_win(t).run_age(hh_tab(t).query) != ""
+        t.hold = false
+        t.cmd('.')
+        assert t.shows("canceling statement due to user request")
+        // The one that was not stopped ran when its turn came.
+        assert !hh_win(t).tabs[3].query.running && hh_win(t).tabs[3].query.data.rows.len() == 1
+        dl_drop("dbx_hh_queue")
+    }
+}
+
+test "[SAFE-02] A9 manual commit sends one BEGIN however many statements wait, and none for a plain EXPLAIN" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_begin", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_begin", "item")
+        t.run_command("manual commit")
+        assert hh_win(t).manual
+        t.cmd('t')
+        t.type_text("select * from item")
+        t.key(.Escape)
+        t.click(testkit.in_body("actions").child("explain"))
+        assert app.is_plan(hh_tab(t).query) && hh_win(t).tx is .Idle
+        t.run_command("explain analyze")
+        assert hh_win(t).tx is .InTransaction
+        t.run_command("rollback")
+        assert hh_win(t).tx is .Idle
+        let from = t.s.app.log.len()
+        t.hold = true
+        hh_run(mut t, "select pg_sleep(0.3)")
+        hh_run(mut t, "select 2")
+        hh_run(mut t, "select 3")
+        // Its own BEGIN goes with it.
+        t.cmd('.')
+        assert !hh_tab(t).query.running && hh_win(t).tabs[2].query.running
+        t.hold = false
+        t.pump()
+        let begins: u64 = 0
+        for n in from..t.s.app.log.len() { if t.s.app.log[n].sql == "begin" { begins += 1 } }
+        assert begins == 1 && hh_win(t).tx is .InTransaction && hh_win(t).tabs[3].query.data.rows.len() == 1
+        // After a failure the next one is not given a transaction of its own by mistake.
+        t.hold = true
+        hh_run(mut t, "select 1/0")
+        hh_run(mut t, "delete from item")
+        t.hold = false
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.pump()
+        if hh_win(t).dialog is .Confirm { .. } { t.key(.Enter) }
+        assert hh_win(t).tx is .Failed
+        t.run_command("rollback")
+        assert ff_value("dbx_hh_begin", "select count(*)::text from item") == "700"
+        dl_drop("dbx_hh_begin")
+    }
+}
+
+test "[EDIT-02] A5 nothing can be staged before the first rows are there, and what is staged after can be applied" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_first", "create table item(id int primary key, name text); insert into item values (1, 'one')")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_hh_first")
+        t.click_schema("public")
+        let other = pq.connect_blocking(testkit.conninfo("dbx_hh_first"))
+        defer other.close()
+        let _ = other.run("begin; lock table item in access exclusive mode")
+        t.hold = true
+        t.click_table("item")
+        while hh_tab(t).table.meta is .None { t.wait(1) }
+        assert hh_tab(t).table.loading
+        t.click(testkit.in_body("actions").child("insert"))
+        assert hh_tab(t).table.staged.is_empty() && t.shows("Nothing can be changed before the rows are here")
+        t.run_command("import")
+        assert hh_win(t).dialog is .Closed && t.shows("Nothing can be imported here")
+        // Stopped, it still has none to go by, and says so.
+        t.cmd('.')
+        while hh_tab(t).table.loading { t.wait(1) }
+        t.run_command("insert row")
+        assert hh_tab(t).table.staged.is_empty() && t.shows("Try again")
+        let _ = other.run("rollback")
+        t.hold = false
+        t.cmd('r')
+        t.click(testkit.in_body("actions").child("insert"))
+        t.key(.Escape)
+        t.edit_cell(1, 0, "9001")
+        t.cmd('s')
+        assert hh_win(t).dialog is .Review { .. }
+        t.cmd('s')
+        assert hh_tab(t).table.staged.is_empty()
+        assert ff_value("dbx_hh_first", "select count(*)::text from item where id = 9001") == "1"
+        dl_drop("dbx_hh_first")
+    }
+}
+
+test "[CONN-07] A2 a connection that ends while idle is shown at once, with the transaction it took, and nothing is run again" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_idle", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_idle", "item")
+        t.run_command("begin")
+        hh_run(mut t, "delete from item where id = 1")
+        assert hh_win(t).tx is .InTransaction
+        let logged = t.s.app.log.len()
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_hh_idle'")
+        for _ in 0..200 {
+            if !(hh_win(t).conn is .Connected) { break }
+            t.wait(10)
+        }
+        assert hh_win(t).conn is .Disconnected && !hh_win(t).in_transaction()
+        assert t.shows("Connection lost") && t.shows("terminating connection") && t.shows("what was not committed is rolled back")
+        // Only when it is asked for, and then without what was lost.
+        assert t.s.app.log.len() == logged && !t.s.app.ctx.pending.any({ p => !p.meta })
+        t.click(testkit.banner("reconnect"))
+        assert hh_win(t).conn is .Connected && !t.shows("Connection lost")
+        for n in logged..t.s.app.log.len() { assert !t.s.app.log[n].sql.contains("delete") }
+        assert ff_value("dbx_hh_idle", "select count(*)::text from item") == "700"
+        dl_drop("dbx_hh_idle")
+    }
+}
+
+test "[CONN-03] A7 deleting one hidden character says that the password is cleared, and saving leaves the keychain alone" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(t.form("name"), "alpha")
+        t.fill(t.form("password"), "secret")
+        t.click(t.form("actions").child("save"))
+        assert t.keychain.len() == 1
+        t.run_command("new connection form")
+        t.run_command("edit connection alpha")
+        assert hh_win(t).form.password == "secret"
+        t.click(t.form("password"))
+        t.key(.End)
+        t.key(.Backspace)
+        assert hh_win(t).form.password.is_empty() && t.shows("The password was cleared")
+        t.click(t.form("actions").child("save"))
+        assert t.keychain.len() == 1 && t.shows("keeps the password it had")
+        t.click(t.form("password"))
+        t.type_text("n")
+        assert !t.shows("The password was cleared")
+        // Taking all of it out is a wish to have none.
+        t.fill(t.form("password"), "")
+        assert !t.shows("The password was cleared")
+        t.click(t.form("actions").child("save"))
+        assert t.keychain.len() == 0
+    }
+}
+
+test "[CONN-05] A2 ssh is told to notice that the other end is gone" {
+    let args = std.text.join(host.tunnel_args("me@bastion", 20001, "db", 5432), " ")
+    assert args.contains("-o ServerAliveInterval=15 -o ServerAliveCountMax=3") && args.ends_with("-- me@bastion")
+}
+
+test "[DATA-12] C5 of two filters that ask for the same, the one that was pressed is changed, joined and removed" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_twice", "create table item (id int primary key, a text, b text); insert into item values (1, 'x', 'p'), (2, 'y', 'p'), (3, 'x', 'q'), (4, 'z', 'x')")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_twice", "item")
+        fl_add(mut t, "a", .Eq, "x")
+        fl_add(mut t, "b", .Eq, "p")
+        fl_add(mut t, "a", .Eq, "x")
+        t.click(fl_chip(2))
+        t.fill(t.filter_value(), "y")
+        t.key(.Enter)
+        let said = [f.value.clone() for f in fl_table(t).query.filters]
+        assert said == ["x", "p", "y"]
+        // The same again, and the last of them joined and taken away.
+        t.click(fl_chip(2))
+        t.fill(t.filter_value(), "x")
+        t.key(.Enter)
+        t.click(fl_join(2))
+        assert !fl_table(t).query.filters[1].or_ && fl_table(t).query.filters[2].or_ && fl_ids(t) == "1,3"
+        t.click(fl_chip(2))
+        t.click(fl_chip(0).child("x"))
+        // The one being changed is still there, and still the one that changes.
+        assert fl_table(t).filter_edit.is_some() && fl_table(t).query.filters.len() == 2
+        t.fill(t.filter_value(), "z")
+        t.key(.Enter)
+        let left = [f.value.clone() for f in fl_table(t).query.filters]
+        assert left == ["p", "z"] && fl_ids(t) == "1,2,4"
+        dl_drop("dbx_hh_twice")
+    }
+}
+
+test "[DATA-15] C6 Referenced by looks for the key the database has, not the one typed over it" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        dl_seed("dbx_hh_back", "create table item (id int primary key, name text); create table line (id int primary key, item int references item); insert into item values (1, 'a'), (2, 'b'); insert into line values (11, 1), (12, 2)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_back", "item")
+        t.edit_cell(0, 0, "2")
+        let (x, y) = t.cell(0, 1)
+        t.press_with(x, y, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("back"))
+        t.click(testkit.submenu("back0"))
+        assert hh_tab(t).title.ends_with("line") && fl_ids(t) == "11"
+        dl_drop("dbx_hh_back")
+    }
+}
+
+test "[DATA-12] C7 a column whose name has spaces around it can be filtered" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_space", "create table item (id int primary key, \" city \" text); insert into item values (1, 'x'), (2, 'y')")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_space", "item")
+        fl_add(mut t, "city", .Eq, "y")
+        assert fl_table(t).notice.is_empty() && fl_ids(t) == "2"
+        dl_drop("dbx_hh_space")
+    }
+}
+
+test "[WIN-04] A1 the page's shortcuts do nothing on the connect screen, and cmd-E nothing without a table" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_keys", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        let keys: Vec<u32> = ['t', 'e', 'o', 'y', 'j', 'f', 'k', 's', 'i', 'r', 'g', 'l', 'b', '1']
+        for ch in keys { t.cmd(ch) }
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert hh_win(t).tabs.is_empty() && hh_win(t).dialog is .Closed && t.w.rect_of(t.form("host")).is_some()
+        // No tab at all, and a query's.
+        t.connect("dbx_hh_keys")
+        t.cmd('e')
+        assert hh_win(t).tabs.is_empty()
+        t.cmd('t')
+        t.type_text("select 1")
+        t.cmd('e')
+        t.type_text("2")
+        assert hh_tab(t).query.editor.text_lf() == "select 12"
+        dl_drop("dbx_hh_keys")
+    }
+}
+
+test "[WIN-02] A6 closing a tab that is not in front asks about that one, by its name" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_close", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_close", "item")
+        t.edit_cell(0, 1, "changed")
+        let title = hh_tab(t).title.clone()
+        t.cmd('t')
+        t.click(testkit.root().child("cols").child("main").child("tabs").child("tab${hh_win(t).tabs[0].id}").child("close").child("x"))
+        assert t.shows("Close $title without applying?") && t.shows("It has changes that have not been applied.") && !t.shows("could not be saved")
+        t.key(.Escape)
+        assert hh_win(t).tabs.len() == 2
+        dl_drop("dbx_hh_close")
+    }
+}
+
+test "[SQL-09] A3 Return breaks the line unless the arrows chose a name; Tab takes it; longer names go on being offered" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_names", "create table item (id int, id_card text); create table item_log (id int); create schema \"My Shop\"; create table \"My Shop\".crate (\"Crate Id\" int, weight int)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_hh_names")
+        t.cmd('t')
+        t.type_text("select * from public.it")
+        assert dl_suggested(t) == "item|item_log" && t.shows("⇥ takes it")
+        t.key(.Enter)
+        assert dl_text(t) == "select * from public.it\n" && dl_suggested(t) == ""
+        t.key(.Backspace)
+        t.key(.Down)
+        assert t.shows("↩ or ⇥ takes it")
+        t.key(.Enter)
+        assert dl_text(t) == "select * from public.item_log"
+        // A name typed in full may be the start of another.
+        t.cmd('a')
+        t.type_text("select * from public.item")
+        assert dl_suggested(t) == "item_log"
+        t.key(.Enter)
+        assert dl_text(t) == "select * from public.item\n"
+        t.type_text("where item.id")
+        assert dl_suggested(t) == "id_card"
+        // Behind a schema and an alias that are written in quotes.
+        t.cmd('a')
+        t.type_text("select * from \"My Shop\".")
+        assert dl_suggested(t) == "crate"
+        t.key(.Tab)
+        t.type_text(" \"The C\" where \"The C\".")
+        assert dl_suggested(t) == "\"Crate Id\"|weight"
+        dl_drop("dbx_hh_names")
+    }
+}
+
+priv fn hh_field(t: testkit.Harness, col: u64) -> ui.Id {
+    let tab = hh_tab(t)
+    ui.key("win").child("all").child("page").child("cols").child("record").child("fields").child(app.record_field_key(col, tab.table.loaded, tab.table.data.id_of(tab.grid.cursor.row)))
+}
+
+test "[DATA-08] A4 all that is typed in a field of the record is one step to undo, and shows in the grid" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_typed", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_typed", "item")
+        let was = hh_tab(t).table.data.value(0, 1)
+        t.edit_cell(3, 1, "first")
+        let (x, y) = t.cell(0, 1)
+        t.click_at(x, y)
+        t.run_command("record sidebar")
+        t.click(hh_field(t, 1))
+        t.cmd('a')
+        for _ in 0..120 { t.type_text("w") }
+        assert hh_tab(t).table.data.value(0, 1) is .Some(v) && v.len() == 120
+        assert hh_tab(t).table.data.cell_marks.lookup(grid.CellRef { row: 0, col: 1 }) == .Some(.Edited)
+        t.click_at(x, y)
+        t.cmd('z')
+        assert hh_tab(t).table.data.value(0, 1) == was && hh_tab(t).table.data.cell_marks.lookup(grid.CellRef { row: 0, col: 1 }) is .None
+        // What was staged before all that typing can still be taken back.
+        assert hh_tab(t).table.data.value(3, 1) == .Some("first")
+        t.cmd('z')
+        assert hh_tab(t).table.staged.is_empty()
+        dl_drop("dbx_hh_typed")
+    }
+}
+
+test "[DATA-08] A4 only a column that holds text can be made empty text" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_empty", "create type mood as enum ('ok'); create domain label as text; create table item (id int primary key, a text, b uuid, c timestamptz, d mood, e text[], f label, g varchar(5), h inet); insert into item (id) values (1)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_empty", "item")
+        let (x, y) = t.cell(0, 1)
+        t.click_at(x, y)
+        t.run_command("record sidebar")
+        let fields = ui.key("win").child("all").child("page").child("cols").child("record").child("fields")
+        let can = ""
+        for c in 1..9 { if t.w.rect_of(fields.child("n$c").child("empty")).is_some() { can.push("$c") } }
+        assert can == "167"
+        dl_drop("dbx_hh_empty")
+    }
+}
+
+test "[DATA-08] A4 pressing the bar beside a value edited in the record keeps the keyboard in it" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_beside", "create table item (id int primary key, note text); insert into item select 1, string_agg('line ' || n, chr(10)) from generate_series(1, 60) n")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_beside", "item")
+        let (x, y) = t.cell(0, 1)
+        t.click_at(x, y)
+        t.run_command("record sidebar")
+        let fields = ui.key("win").child("all").child("page").child("cols").child("record").child("fields")
+        t.click(fields.child("f1"))
+        assert ui.Scene.focused(t.w) == app.beside_editor_id()
+        let .Some(bar) = t.w.rect_of(fields.child("beside").child("text").child("hold")) else { assert false; return }
+        t.click_at(bar.x + bar.w / 2.0, bar.y + bar.h - 4.0)
+        assert hh_win(t).dialog is .Cell { cell } && cell.editor.top > 0
+        assert ui.Scene.focused(t.w) == app.beside_editor_id()
+        dl_drop("dbx_hh_beside")
+    }
+}
+
+test "[SQL-08] A8 all of an error, with where it happened, and every notice can be read and copied" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_said", "create function deep() returns int language plpgsql as $$$$ begin raise exception 'no luck' using detail = 'the long story', hint = 'try later'; end $$$$; create function talk() returns void language plpgsql as $$$$ begin for n in 1..40 loop raise notice 'line % of a long account of what happened', n; end loop; end $$$$")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_hh_said")
+        t.cmd('t')
+        hh_run(mut t, "select deep()")
+        assert t.shows("ERROR [P0001]: no luck")
+        t.click(testkit.in_body("head").child("details"))
+        assert t.shows("DETAIL: the long story") && t.shows("HINT: try later") && t.shows("CONTEXT: PL/pgSQL function deep() line 1 at RAISE")
+        t.cmd('c')
+        assert t.clipboard.starts_with("ERROR [P0001]: no luck\nDETAIL: the long story\nHINT: try later\nCONTEXT: PL/pgSQL")
+        t.key(.Escape)
+        // The log says as much.
+        assert t.s.app.log[t.s.app.log.len() - 1].error.contains("CONTEXT: PL/pgSQL function deep()")
+        hh_run(mut t, "select talk()")
+        assert !t.shows("line 40 of a long") && t.w.rect_of(testkit.in_body("head").child("details")).is_none()
+        t.click(testkit.in_body("notices").child("details"))
+        t.cmd('c')
+        assert t.clipboard.contains("line 1 of a long") && t.clipboard.contains("line 40 of a long")
+        dl_drop("dbx_hh_said")
+    }
+}
+
+priv fn hh_listed(key: str, n: u64) -> ui.Id { testkit.sheet().child("list").child("rows").child("$key$n") }
+priv fn hh_named(n: u64) -> ui.Id { ui.key("win").child("all").child("float").child("middle").child("complete").child("list").child("rows").child("c$n") }
+
+priv fn hh_wheel(mut t: testkit.Harness, id: ui.Id, rows: f32) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let .Some(r) = t.w.rect_of(id) else { assert false; return }
+    t.send(.Wheel { x: r.x + 60.0, y: r.y + 40.0, dy: rows * (app.LINE_H + 1.0), dx: 0.0, precise: true })
+}
+
+test "[WIN-04] A10 the long lists of columns, earlier filters, past queries and names scroll with the wheel and the bar" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_lists", "do $$$$ begin execute (select 'create table wide (id int primary key, ' || string_agg('c' || lpad(n::text, 2, '0') || ' int', ', ') || ')' from generate_series(1, 60) n); end $$$$")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_lists", "wide")
+        t.click(testkit.action("columns"))
+        let list = testkit.sheet().child("list")
+        assert t.w.rect_of(hh_listed("col", 0)).is_some() && t.w.rect_of(hh_listed("col", 30)).is_none()
+        hh_wheel(mut t, list, 20.0)
+        assert t.w.rect_of(hh_listed("col", 0)).is_none() && t.w.rect_of(hh_listed("col", 30)).is_some()
+        // The bar, all the way, and the field still has the keyboard.
+        let .Some(bar) = t.w.rect_of(list) else { assert false; return }
+        t.send(.Down { x: bar.x + bar.w - 4.0, y: bar.y + bar.h - 3.0 })
+        t.send(.Up { x: bar.x + bar.w - 4.0, y: bar.y + bar.h - 3.0 })
+        assert t.w.rect_of(hh_listed("col", 60)).is_some()
+        // The arrows go on from the one that was lit, and bring it into view.
+        t.key(.Down)
+        assert t.w.rect_of(hh_listed("col", 1)).is_some()
+        t.type_text("c5")
+        assert t.w.rect_of(hh_listed("col", 50)).is_some() && t.w.rect_of(hh_listed("col", 1)).is_none()
+        t.key(.Escape)
+
+        // Queries that ran, and names for the editor.
+        t.cmd('t')
+        for n in 0..25 { hh_run(mut t, "select $n as past") }
+        t.cmd('y')
+        assert t.shows("select 24 as past") && !t.shows("select 2 as past")
+        hh_wheel(mut t, list, 30.0)
+        assert !t.shows("select 24 as past") && t.shows("select 2 as past")
+        t.key(.Escape)
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.cmd('a')
+        t.type_text("select  from wide")
+        for _ in 0..10 { t.key(.Left) }
+        t.cmd('j')
+        let names = ui.key("win").child("all").child("float").child("middle").child("complete").child("list")
+        assert t.w.rect_of(hh_named(0)).is_some() && t.w.rect_of(hh_named(20)).is_none()
+        hh_wheel(mut t, names, 15.0)
+        assert t.w.rect_of(hh_named(0)).is_none() && t.w.rect_of(hh_named(20)).is_some()
+        t.key(.Escape)
+
+        // Earlier filters.
+        t.click_table("wide")
+        for n in 0..25 {
+            t.cmd('e')
+            t.cmd('a')
+            t.type_text("id < $n")
+            t.key(.Enter)
+        }
+        t.run_command("where history")
+        assert t.w.rect_of(hh_listed("h", 0)).is_some() && t.w.rect_of(hh_listed("h", 20)).is_none()
+        hh_wheel(mut t, list, 30.0)
+        assert t.w.rect_of(hh_listed("h", 0)).is_none() && t.w.rect_of(hh_listed("h", 20)).is_some()
+        dl_drop("dbx_hh_lists")
+    }
+}
+
+test "[WIN-04] A10 a table found in the sidebar is chosen with the arrows and opened with Enter" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_find", "create table order_a (id int primary key); create table order_b (id int primary key); create table order_c (id int primary key)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_hh_find")
+        t.chord('f')
+        t.type_text("order")
+        t.key(.Down)
+        t.key(.Down)
+        t.key(.Down)
+        t.key(.Up)
+        t.key(.Enter)
+        assert hh_tab(t).title.ends_with("order_b") && ui.Scene.focused(t.w) == t.grid_id()
+        // Without the arrows the first; and what is typed starts over.
+        t.chord('f')
+        t.cmd('a')
+        t.type_text("order_")
+        t.key(.Enter)
+        assert hh_tab(t).title.ends_with("order_a")
+        t.chord('f')
+        t.cmd('a')
+        t.type_text("nothing like it")
+        t.key(.Down)
+        t.key(.Enter)
+        assert hh_win(t).tabs.len() == 2
+        dl_drop("dbx_hh_find")
+    }
+}
+
+priv fn hh_asked(t: testkit.Harness) -> u64 {
+    let n: u64 = 0
+    for e in t.s.app.log { if e.sql.contains("transaction_read_only") { n += 1 } }
+    n
+}
+
+test "[CONN-07] A2 when only the catalog's connection went, the session is asked whether it is there, and keeps its transaction" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_hh_meta", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_hh_meta", "item")
+        t.run_command("begin")
+        hh_run(mut t, "delete from item where id = 1 returning pg_backend_pid()")
+        let own = hh_tab(t).query.data.value(0, 0) ?? "0"
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_hh_meta' and pid <> $own")
+        let before = hh_asked(t)
+        t.click_schema("public")
+        t.cmd('r')
+        for _ in 0..100 {
+            if hh_asked(t) > before { break }
+            t.wait(10)
+        }
+        assert hh_asked(t) == before + 1
+        assert hh_win(t).conn is .Connected && hh_win(t).tx is .InTransaction
+        hh_run(mut t, "select count(*)::text from item")
+        assert hh_tab(t).query.data.value(0, 0) == .Some("699")
+        dl_drop("dbx_hh_meta")
+    }
+}

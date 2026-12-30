@@ -27,42 +27,10 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
     }
     v.key(.Char { ch: 'n' }, cmd, .NewWindow)
     v.key(.Char { ch: ',' }, cmd, .OpenSettings)
-    v.key(.Char { ch: 't' }, cmd, .NewQueryTab)
-    v.key(.Char { ch: 'j' }, cmd, .Complete)
-    v.key(.Char { ch: 'y' }, cmd, .QueryHistory)
-    v.key(.Char { ch: 'w' }, cmd, .CloseActiveTab)
     v.key(.Char { ch: 'p' }, cmd, .OpenPalette)
-    v.key(.Char { ch: 'r' }, cmd, .Refresh)
-    v.key(.Char { ch: 's' }, cmd, .Primary)
-    v.key(.Char { ch: 'l' }, cmd, .FocusSchemaFilter)
-    v.key(.Char { ch: 'l' }, cmd_shift, .ToggleLog)
-    v.key(.Char { ch: 'L' }, cmd_shift, .ToggleLog)
-    v.key(.Char { ch: 'f' }, cmd, .Find)
-    v.key(.Char { ch: 'g' }, cmd, .FindStep { delta: 1 })
-    v.key(.Char { ch: 'g' }, cmd_shift, .FindStep { delta: -1 })
-    v.key(.Char { ch: 'G' }, cmd_shift, .FindStep { delta: -1 })
-    v.key(.Char { ch: 'f' }, cmd_shift, .FocusSearch)
-    v.key(.Char { ch: 'F' }, cmd_shift, .FocusSearch)
-    v.key(.Char { ch: 'e' }, cmd, .FocusWhere)
-    v.key(.Char { ch: 'k' }, cmd, .FilterByCell { exclude: false })
-    v.key(.Char { ch: 'k' }, cmd_shift, .FilterByCell { exclude: true })
-    v.key(.Char { ch: 'K' }, cmd_shift, .FilterByCell { exclude: true })
-    v.key(.Char { ch: 'b' }, cmd, .FollowKey)
-    v.key(.Char { ch: 'b' }, cmd_shift, .ShowContext { of: .Back })
-    v.key(.Char { ch: 'B' }, cmd_shift, .ShowContext { of: .Back })
-    v.key(.Char { ch: 'i' }, cmd, .ToggleRecord)
-    v.key(.Char { ch: '\\' }, cmd, .ToggleSide)
-    v.key(.Char { ch: 'o' }, cmd, .OpenFileDialog)
-    v.key(.Char { ch: 'c' }, cmd_shift, .CopySpecial)
-    v.key(.Char { ch: 'C' }, cmd_shift, .CopySpecial)
-    v.key(.Char { ch: ']' }, cmd_shift, .NextTab)
-    v.key(.Char { ch: '[' }, cmd_shift, .PrevTab)
-    v.key(.Char { ch: '}' }, cmd_shift, .NextTab)
-    v.key(.Char { ch: '{' }, cmd_shift, .PrevTab)
-    for n in 1..10 { v.key(.Char { ch: '0' + n.to_u32() }, cmd, .TabAt { n }) }
     v.key(.Char { ch: '.' }, cmd, .Cancel)
-    v.key(.Enter, cmd, .RunStatement)
-    v.key(.Enter, cmd_shift, .RunAll)
+    // On the connect screen the tabs are out of sight, and nothing acts on them from there.
+    if in_workspace(w) { page_shortcuts(mut v) } else { v.key(.Char { ch: 'w' }, cmd, .CloseWindow) }
     if w.menu != .Closed {
         v.key(.Escape, ui.Mods {}, .Menu { menu: .Closed })
     } else if w.form_menu != .Closed {
@@ -93,6 +61,46 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
         v.key(.Char { ch: '7' }, ui.Mods {}, .CopyAs { format: .Where })
         v.key(.Char { ch: '8' }, ui.Mods {}, .CopyAs { format: .Markdown })
     }
+}
+
+/// What acts on the tabs and the sidebar.
+priv fn page_shortcuts(mut v: ui.View<app.Act>) {
+    let cmd = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+    v.key(.Char { ch: 't' }, cmd, .NewQueryTab)
+    v.key(.Char { ch: 'j' }, cmd, .Complete)
+    v.key(.Char { ch: 'y' }, cmd, .QueryHistory)
+    v.key(.Char { ch: 'w' }, cmd, .CloseActiveTab)
+    v.key(.Char { ch: 'r' }, cmd, .Refresh)
+    v.key(.Char { ch: 's' }, cmd, .Primary)
+    v.key(.Char { ch: 'l' }, cmd, .FocusSchemaFilter)
+    v.key(.Char { ch: 'l' }, cmd_shift, .ToggleLog)
+    v.key(.Char { ch: 'L' }, cmd_shift, .ToggleLog)
+    v.key(.Char { ch: 'f' }, cmd, .Find)
+    v.key(.Char { ch: 'g' }, cmd, .FindStep { delta: 1 })
+    v.key(.Char { ch: 'g' }, cmd_shift, .FindStep { delta: -1 })
+    v.key(.Char { ch: 'G' }, cmd_shift, .FindStep { delta: -1 })
+    v.key(.Char { ch: 'f' }, cmd_shift, .FocusSearch)
+    v.key(.Char { ch: 'F' }, cmd_shift, .FocusSearch)
+    v.key(.Char { ch: 'e' }, cmd, .FocusWhere)
+    v.key(.Char { ch: 'k' }, cmd, .FilterByCell { exclude: false })
+    v.key(.Char { ch: 'k' }, cmd_shift, .FilterByCell { exclude: true })
+    v.key(.Char { ch: 'K' }, cmd_shift, .FilterByCell { exclude: true })
+    v.key(.Char { ch: 'b' }, cmd, .FollowKey)
+    v.key(.Char { ch: 'b' }, cmd_shift, .ShowContext { of: .Back })
+    v.key(.Char { ch: 'B' }, cmd_shift, .ShowContext { of: .Back })
+    v.key(.Char { ch: 'i' }, cmd, .ToggleRecord)
+    v.key(.Char { ch: '\\' }, cmd, .ToggleSide)
+    v.key(.Char { ch: 'o' }, cmd, .OpenFileDialog)
+    v.key(.Char { ch: 'c' }, cmd_shift, .CopySpecial)
+    v.key(.Char { ch: 'C' }, cmd_shift, .CopySpecial)
+    v.key(.Char { ch: ']' }, cmd_shift, .NextTab)
+    v.key(.Char { ch: '[' }, cmd_shift, .PrevTab)
+    v.key(.Char { ch: '}' }, cmd_shift, .NextTab)
+    v.key(.Char { ch: '{' }, cmd_shift, .PrevTab)
+    for n in 1..10 { v.key(.Char { ch: '0' + n.to_u32() }, cmd, .TabAt { n }) }
+    v.key(.Enter, cmd, .RunStatement)
+    v.key(.Enter, cmd_shift, .RunAll)
 }
 
 pub fn dialog_id() -> ui.Id { ui.key("win").child("all").child("sheet").child("middle").child("dialog") }
@@ -611,7 +619,7 @@ priv fn tab_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                         let rests = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true })
                         v.row("mark", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: rests }) { mut v =>
                             if alert { app.dot(mut v, "alert", theme.ACCENT, 7.0) }
-                            else if running { theme.icon(mut v, "running", .RefreshCw, theme.WARNING, 12.0) }
+                            else if running { theme.icon(mut v, "running", if t.query.waiting { .History } else { .RefreshCw }, theme.WARNING, 12.0) }
                             else { app.dot(mut v, "staged", theme.WARNING, 7.0) }
                         }
                     }

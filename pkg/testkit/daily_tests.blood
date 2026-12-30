@@ -117,7 +117,7 @@ test "[SQL-09] typing reads what is missing: tables of a schema never opened, ta
         assert dl_suggested(t) == "id|name|colour" && dl_asked(t, asked) == 2
         t.type_text("co")
         assert dl_suggested(t) == "colour" && dl_asked(t, asked) == 2
-        t.key(.Enter)
+        t.key(.Tab)
         assert dl_text(t) == "select * from shop.item i where i.colour"
         // A table by its own name, wherever it is; a longer start asks nothing more.
         t.cmd('a')
@@ -125,7 +125,7 @@ test "[SQL-09] typing reads what is missing: tables of a schema never opened, ta
         assert dl_suggested(t).starts_with("depot.crate") && dl_asked(t, asked) == 3
         t.type_text("a")
         assert dl_suggested(t) == "depot.crate" && dl_asked(t, asked) == 3
-        t.key(.Enter)
+        t.key(.Tab)
         assert dl_text(t) == "select * from depot.crate"
         // A bare table is the one the search path finds, and its columns come with the word.
         t.cmd('a')

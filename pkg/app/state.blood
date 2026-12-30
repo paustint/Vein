@@ -50,6 +50,8 @@ pub struct Sidebar {
     /// Server-side table matches for `search`.
     pub matches: Vec<model.Relation> = []
     pub search_job: u64 = 0
+    /// The match the arrows went to; none until they are used, and then Enter opens the first.
+    pub match_at: Option<u64> = .None
     pub show_system: bool = false
     /// The Queries library is shown instead of the database.
     pub queries: bool = false
@@ -114,6 +116,7 @@ pub struct TableTab {
     pub filter_everywhere: bool = false
     /// The filter that is being changed; nothing while a new one is put together.
     pub filter_edit: Option<model.Filter> = .None
+    pub last_filter: u64 = 0
     pub filter_menu: app.FilterMenu = app.FilterMenu.Closed
     /// The filter row is showing, and whether it takes SQL instead of a column.
     pub filter_open: bool = false
@@ -203,6 +206,8 @@ pub struct QueryTab {
     /// Counts the times they were arranged.
     pub rows_rev: u64 = 0
     pub running: bool = false
+    /// It has not been sent yet: another statement of the window has the session.
+    pub waiting: bool = false
     /// When the statement now running was sent, in ms; 0 until the clock is read.
     pub since: u64 = 0
     /// The part of the window's height the editor has over its results, and where its
@@ -223,6 +228,8 @@ pub struct QueryTab {
     pub results_sql: str = ""
     pub message: str = ""
     pub notices: str = ""
+    /// All that the server said of an error, which `message` puts on one line.
+    pub report: str = ""
     /// Scratch folder a new file is made in, ending in `/`; empty for the top.
     pub folder: str = ""
     /// The file changed on disk and so did the text here; neither is overwritten.
@@ -277,6 +284,9 @@ pub struct ConnForm {
     /// The password was typed here, or came with a URL: only such a one replaces, or
     /// when empty removes, what the keychain holds.
     pub password_typed: bool = false
+    /// Part of it was deleted, and which part cannot be told from the bullets: all of it was
+    /// dropped. That is no wish to have none, so the keychain keeps what it holds.
+    pub password_lost: bool = false
     /// `Ctx.password_at` when the password shown here was asked for.
     pub password_seen: u64 = 0
     /// Another account of the same role on the same server, whose password this uses.
@@ -414,6 +424,8 @@ pub struct Win {
     pub import_run: u64 = 0
     /// What the query history dialog lists.
     pub query_log: Option<app.QueryLog> = .None
+    /// Where the long list of the open sheet, or of cmd-J, is.
+    pub list_scroll: app.Scroller = app.Scroller {}
     /// The ssh tunnel of this window: its number, and its local port once open.
     pub tunnel: u64 = 0
     pub tunnel_port: u64 = 0
@@ -522,6 +534,8 @@ pub struct Pending {
     /// It opens a transaction, alone or among others: one may be open by now, though the
     /// window cannot tell yet.
     pub opens_inside: bool = false
+    /// The `begin` of manual commit, there for the job numbered next.
+    pub ahead: bool = false
     /// It may change whether the session can write.
     pub settings: bool = false
 }
@@ -755,6 +769,8 @@ pub enum Act {
     TogglePinnedOnly
     // Sidebar
     SearchText { text: str }
+    SearchMove { delta: i64 }
+    SearchOpen
     FocusSearch
     ToggleSchema { oid: str }
     OpenRelation { rel: model.Relation }
@@ -851,7 +867,9 @@ pub enum Act {
     LogScroll { back: f32, grab: Option<f32> }
     /// One statement of the log in full.
     ShowStatement { title: str, sql: str }
+    ShowText { title: str, text: str }
     PaletteScroll { to: app.Scroller }
+    ListScroll { to: app.Scroller }
     /// The edge between the editor and its results, dragged to `y` in a window `h` tall.
     SplitDrag { phase: grid.Phase, y: f32, h: f32 }
     /// The same from the keyboard: more for the editor, or less. 0 puts it back.
@@ -1171,13 +1189,13 @@ pub fn Win.tx_age(w: app.Win) -> str {
 /// Something is on screen that counts the seconds.
 pub fn Win.timing(w: app.Win) -> bool {
     if w.in_transaction() { return true }
-    for t in w.tabs { if t.kind is .Query && t.query.running { return true } }
+    for t in w.tabs { if t.kind is .Query && t.query.running && !t.query.waiting { return true } }
     false
 }
 
 /// How long the tab's statement has been running, once that is a second (SQL-06).
 pub fn Win.run_age(w: app.Win, q: app.QueryTab) -> str {
-    if !q.running || q.since == 0 || w.now < q.since + 1000 { return "" }
+    if !q.running || q.waiting || q.since == 0 || w.now < q.since + 1000 { return "" }
     app.lasted((w.now - q.since) / 1000)
 }
 

@@ -5,7 +5,7 @@ priv enum Item {
     Title { text: str }
     Note { text: str, depth: u64 }
     Schema { oid: str, name: str, open: bool, pinned: bool, hidden: bool, selected: bool }
-    Table { rel: model.Relation, label: str, depth: u64 }
+    Table { rel: model.Relation, label: str, depth: u64, selected: bool }
     Folder { name: str, label: str, open: bool, depth: u64 }
     File { name: str, label: str, depth: u64 }
     Group { schema: str, kind: str, open: bool, depth: u64 }
@@ -58,7 +58,12 @@ priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
     let term = side.search.trim().clone()
     if !term.is_empty() {
         out.push(.Title { text: "TABLES" })
-        for r in side.matches { out.push(.Table { rel: app.copy_relation(r), label: "${r.schema}.${r.name}", depth: 0 }) }
+        for k in 0..side.matches.len() {
+            let r = side.matches[k]
+            let selected = side.match_at == .Some(k)
+            if selected { at = .Some(out.len()) }
+            out.push(.Table { rel: app.copy_relation(r), label: "${r.schema}.${r.name}", depth: 0, selected })
+        }
         if side.search_job != 0 { out.push(.Note { text: "Searching…", depth: 0 }) }
         else if side.matches.is_empty() { out.push(.Note { text: "No table matches", depth: 0 }) }
         else if side.matches.len() >= model.SEARCH_MAX { out.push(.Note { text: "Only the first ${model.SEARCH_MAX} are listed", depth: 0 }) }
@@ -76,7 +81,7 @@ priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
         out.push(.Schema { oid: schema.oid.clone(), name: schema.name.clone(), open: node.is_some(), pinned: rows[k].pinned, hidden: rows[k].hidden, selected })
         if node is .Some(n) {
             if side.open[n].loading && side.open[n].relations.is_empty() { out.push(.Note { text: "loading…", depth: 1 }) }
-            for r in side.open[n].relations { out.push(.Table { rel: app.copy_relation(r), label: r.name.clone(), depth: 1 }) }
+            for r in side.open[n].relations { out.push(.Table { rel: app.copy_relation(r), label: r.name.clone(), depth: 1, selected: false }) }
             for kind in model.OBJECT_KINDS { object_group(side, schema.oid, kind, 1, mut out) }
         }
     }
@@ -241,6 +246,7 @@ pub fn scroll_sidebar(mut s: app.App, i: u64, dy: f32, view_h: f32) {
     let next = std.f32.min(std.f32.max(std.f32.min(offset, most) + dy, 0.0), most)
     s.windows[i].sidebar.view_h = view_h
     s.windows[i].sidebar.cursor = .None
+    s.windows[i].sidebar.match_at = .None
     store_offset(mut s, i, next)
 }
 
@@ -270,6 +276,7 @@ pub fn drag_sidebar(mut s: app.App, i: u64, phase: grid.Phase, y: f32, view_h: f
     let .Some(at) = s.windows[i].sidebar.drag else { return }
     s.windows[i].sidebar.view_h = view_h
     s.windows[i].sidebar.cursor = .None
+    s.windows[i].sidebar.match_at = .None
     store_offset(mut s, i, grid.thumb_pos(total, view, y - at, view_h) * app.LINE_H)
 }
 
@@ -314,10 +321,10 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
             v.describe_label(if hidden { "$schema (hidden)" } else { schema.clone() })
             if open { v.describe(ui.EXPANDED, "") }
         }
-        .Table { rel, label, depth } => {
+        .Table { rel, label, depth, selected } => {
             let active = w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && w.tabs[w.active].table.rel.oid == rel.oid
             let mark = kind_mark(rel.kind)
-            v.row("r${rel.oid}", row_box(depth, depth > 0, if active || (w.context is .Some(c) && c.target is .Relation { rel: r } && r.oid == rel.oid) { l.on } else { l.item })) { mut v =>
+            v.row("r${rel.oid}", row_box(depth, depth > 0, if active || selected || (w.context is .Some(c) && c.target is .Relation { rel: r } && r.oid == rel.oid) { l.on } else { l.item })) { mut v =>
                 theme.icon(mut v, "icon", if rel.kind == "v" || rel.kind == "m" { .Eye } else { .Table2 }, if active { theme.ACCENT_TEXT } else { theme.MUTED }, 14.0)
                 name(mut v, "name", label, if active { l.text } else { l.soft })
                 if !mark.is_empty() { v.text("kind", mark, l.note) }
@@ -396,6 +403,9 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                 v.on_key(.PageUp, ui.Mods {}, app.Act.PageSidebar { pages: -1 })
                 v.on_key(.PageDown, ui.Mods {}, app.Act.PageSidebar { pages: 1 })
                 v.on_key(.Escape, ui.Mods {}, app.Act.SearchText { text: "" })
+                v.on_key(.Up, ui.Mods {}, app.Act.SearchMove { delta: -1 })
+                v.on_key(.Down, ui.Mods {}, app.Act.SearchMove { delta: 1 })
+                v.on_key(.Enter, ui.Mods {}, app.Act.SearchOpen)
             }
             v.row("schemas", ui.Box { h: .Fixed(SCHEMAS_H), gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
                 v.text("title", if w.sidebar.stale { "CACHED" } else { "SCHEMAS" }, l.section)

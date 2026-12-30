@@ -647,7 +647,7 @@ test "[LOG-03] statements run before are searched and reopened in a new tab with
         assert sp_read("$root/scratch/${w.tabs[0].query.file}") == "insert into shop.ran values (7)"
         t.run_command("query history")
         t.type_text("name")
-        t.click(testkit.sheet().child("q0"))
+        t.click(testkit.sheet().child("list").child("rows").child("q0"))
         assert t.s.app.windows[0].tabs.len() == 2 && t.s.app.windows[0].tabs[1].query.editor.text_lf() == "select name from shop.item order by 1"
         sp_drop("dbx_sp_log3")
     }

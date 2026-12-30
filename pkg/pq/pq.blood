@@ -21,6 +21,7 @@ pub extern service Libpq {
     fn single_row(h: u64) -> i32 = "dbx_single_row"
     fn flush(h: u64) -> i32 = "dbx_flush"
     fn consume(h: u64) -> i32 = "dbx_consume"
+    fn idle_input(h: u64) -> i32 = "dbx_idle_input"
     fn busy(h: u64) -> i32 = "dbx_busy"
     fn next_result(h: u64) -> u64 = "dbx_next_result"
     fn tx_status(h: u64) -> i32 = "dbx_tx_status"
@@ -158,6 +159,10 @@ pub fn Conn.take_notices(c: pq.Conn) -> str needs { pq.Libpq } {
     let h = c.handle
     read_text({ mut b => Libpq.take_notices(h, mut b) })
 }
+
+/// Takes in what the server sent while nothing was running; false when the connection has
+/// ended. Only for a connection with something to read.
+pub fn Conn.idle_input(c: pq.Conn) -> bool needs { pq.Libpq } { Libpq.idle_input(c.handle) == 1 }
 
 pub fn Conn.is_ok(c: pq.Conn) -> bool needs { pq.Libpq } { Libpq.status_ok(c.handle) == 1 }
 
@@ -322,6 +327,7 @@ priv fn error_of(r: u64) -> dbcore.PgError needs { pq.Libpq } {
         position: std.num.parse_u64(error_field(r, 80)) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
         detail: error_field(r, 68)
         hint: error_field(r, 72)
+        context: error_field(r, 87)
     }
 }
 

@@ -121,7 +121,7 @@ pub fn open_cell(mut w: app.Win, i: u64, row: u64, col: u64, beside: bool, mut c
     let clean = state.revision()
     let spans = if json { json_spans(state.text_lf()) } else { [] }
     let cell = app.CellText {
-        tab: w.tabs[i].id, row: t.data.ids[row].clone(), column: name, type_name, json, loose, texty: app.column_kind(oid) is .Text
+        tab: w.tabs[i].id, row: t.data.ids[row].clone(), column: name, type_name, json, loose, texty: app.holds_text(oid, w.tabs[i].table.type_name_of(name))
         required: t.data.is_required(col), original: value.clone(), by_default: t.data.by_default(row, col)
         editor: move state, spans: move spans, clean, beside
     }

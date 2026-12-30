@@ -52,7 +52,8 @@ pub fn settle_text(mut s: app.App) {
 }
 
 /// Changes how many rows a page has. The table in front of each window starts over with
-/// it; another keeps the page it is on until it next goes to its first.
+/// it; another, and one with a value being edited in it, keeps the page it is on until it
+/// next goes to its first.
 pub fn change_rows(mut s: app.App, rows: u64) {
     if !offered(rows) || rows == app.rows_a_page(s.ctx.prefs) { return }
     s.ctx.prefs.page_rows = rows
@@ -61,6 +62,7 @@ pub fn change_rows(mut s: app.App, rows: u64) {
         let t = s.windows[k].active
         if t >= s.windows[k].tabs.len() || !(s.windows[k].tabs[t].kind is .Table) || !(s.windows[k].conn is .Connected) { continue }
         if s.windows[k].tabs[t].table.meta is .None || s.windows[k].tabs[t].table.base.is_empty() { continue }
+        if s.windows[k].tabs[t].grid.editing.is_some() || s.windows[k].dialog is .Cell { .. } { continue }
         app.restart(mut s.ctx, mut s.windows[k], t)
     }
 }
@@ -100,6 +102,8 @@ pub fn folder_ready(mut s: app.App, i: u64, path: str, standard: bool, error: st
     let old = "${s.ctx.scratch_dir}/"
     let new = "$path/"
     for k in 0..s.windows.len() {
+        // Names are the old folder's: the same one here is another file.
+        if s.windows[k].context is .Some(c) && c.target is .File { .. } | .Folder { .. } { s.windows[k].context = .None }
         if s.windows[k].dialog is .DeleteFile { .. } | .FileName { .. } | .FolderName { .. } { s.windows[k].dialog = .Closed }
         for t in 0..s.windows[k].tabs.len() {
             if !(s.windows[k].tabs[t].kind is .Query) { continue }

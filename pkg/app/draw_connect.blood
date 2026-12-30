@@ -168,6 +168,7 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                     app.labelled_field(mut v, "user", "User", "postgres", f.user, l, .Connect, .Fill, { move t => app.Act.FormUser { text: t } })
                     app.labelled_field(mut v, "password", "Password", "", model.mask(f.password), l, .Connect, .Fill, { move t => app.Act.FormPassword { text: t } })
                 }
+                if f.password_lost { app.text_line(mut v, "password_note", "The password was cleared: which of the hidden characters you deleted cannot be told. Type it again.", l.caution) }
                 v.row("r_dbname", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
                     app.labelled_field(mut v, "dbname", "Database", "postgres", f.dbname, l, .Connect, .Fill, { move t => app.Act.FormDbname { text: t } })
                     v.col("c_sslmode", ui.Box { h: .Hug }) { mut v =>

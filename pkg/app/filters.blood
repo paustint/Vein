@@ -154,7 +154,7 @@ pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
 /// Adds what is in the filter row, or changes the filter that was put there.
 pub fn add_filter(mut x: app.Ctx, mut w: app.Win, i: u64, or_: bool) {
     let everywhere = w.tabs[i].table.filter_everywhere
-    let name = if everywhere { "" } else { w.tabs[i].table.filter_column.trim().clone() }
+    let name = if everywhere { "" } else { w.tabs[i].table.filter_column.clone() }
     if !everywhere && !w.tabs[i].table.data.columns.contains(name) {
         w.tabs[i].table.notice = "No column named $name"
         return
@@ -168,14 +168,13 @@ pub fn add_filter(mut x: app.Ctx, mut w: app.Win, i: u64, or_: bool) {
     }
     let next = model.Filter { column: move name, op, value: move value, everywhere, or_ }
     if w.tabs[i].table.filter_edit is .Some(old) {
-        let at: Option<u64> = .None
-        for n in 0..w.tabs[i].table.query.filters.len() { if at.is_none() && w.tabs[i].table.query.filters[n].asks_same(old) { at = .Some(n) } }
-        let .Some(n) = at else {
+        let .Some(n) = w.tabs[i].table.filter_numbered(old.id) else {
             w.tabs[i].table.filter_edit = .None
             w.tabs[i].table.notice = "The filter that was being changed is gone. Add filter adds this one"
             return
         }
         next.or_ = w.tabs[i].table.query.filters[n].or_
+        next.id = old.id
         w.tabs[i].table.query.filters[n] = move next
     } else {
         w.tabs[i].table.query.filters.push(move next)
@@ -349,7 +348,8 @@ pub fn follow_back(mut x: app.Ctx, mut w: app.Win, i: u64, row: u64, nth: u64) {
         let value: Option<str> = .None
         for c in 0..t.data.columns.len() {
             if t.data.columns[c] != fk.targets[k] { continue }
-            value = t.data.value(row, c)
+            // As the server has it: what is staged on this row is nothing the others know of.
+            value = if row < t.base.len() && c < t.base[row].len() { t.base[row][c].clone() } else { .None }
             if app.bad_at(t.bad, row, c) { refused = "Cannot look for a value that is ${app.NOT_TEXT}" }
         }
         match value {
@@ -375,5 +375,5 @@ pub fn record_field(mut t: app.TableTab, row: u64, id: str, col: u64, page: u64,
     if t.data.value(row, col) is .Some(v) && ui.field_single_line(v) != v { return }
     // The field shows NULL as nothing, so nothing is what a NULL erased again is.
     let was_null = row < t.base.len() && t.base[row][col] is .None
-    app.stage_cell(mut t, row, col, if was_null && text.is_empty() { .None } else { .Some(text.clone()) })
+    app.type_cell(mut t, row, col, if was_null && text.is_empty() { .None } else { .Some(text.clone()) })
 }

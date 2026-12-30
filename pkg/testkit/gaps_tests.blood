@@ -103,7 +103,9 @@ test "[SQL-09] names are offered while typing: Tab or Enter takes one, and both 
         assert !t.shows("⌘J")
         gp_type(mut t, "el")
         assert t.shows("⌘J") && t.shows("select") && ui.Scene.focused(t.w) == editor
-        // Enter and Tab take a name, and break the line and indent when none is offered.
+        // Tab takes a name, Enter one gone to with the arrows; with none offered they are keys.
+        t.key(.Down)
+        t.key(.Up)
         t.key(.Enter)
         assert gp_text(t) == "select" && !t.shows("⌘J")
         t.key(.Enter)
@@ -308,7 +310,7 @@ EditProfile=Edit connection ;DuplicateProfile=Duplicate connection;CopyProfileUr
 EditConnection=Edit connection;SwitchDatabase=Switch to database;OpenDatabase=Open database;ConnectProfileIn=Open connection;MoreDatabases=key;MoreConnections=key;Disconnect=Disconnect;NewWindow=New window;NewQueryTab=New query tab
 CloseTab=Close tab;CloseActiveTab=Close tab;SelectTab=Next tab;TabAt=key;FollowNth=Follow foreign key;NextTab=Next tab;PrevTab=Previous tab
 OpenPalette=key;PaletteText=field;PaletteMove=key;PaletteAccept=key;PalettePick=key;PalettePin=key;PaletteHide=key;ClosePalette=key
-SearchText=field;FilterSchemas=field;SchemaCursor=key;ToggleCursorSchema=key;PinCursor=key;HideCursor=key
+SearchText=field;SearchMove=key;SearchOpen=key;FilterSchemas=field;SchemaCursor=key;ToggleCursorSchema=key;PinCursor=key;HideCursor=key
 FocusSearch=Search tables;FocusSchemaFilter=Filter schemas;ToggleSchema=key;OpenRelation=key;PinSchema=key;HideSchema=key
 HideMatching=Schemas: hide all;ToggleShowHidden=Schemas: show or conceal;TogglePinnedOnly=Schemas: only pinned
 PageSidebar=Scroll the sidebar;ScrollSidebar=Scroll the sidebar;SidebarBar=Scroll the sidebar
@@ -324,10 +326,10 @@ HistoryStep=key;HistoryDialog=WHERE history;RemoveFilter=Remove filter;EditFilte
 Editor=Focus editor;RunStatement=Run statement;RunAll=Run all;Cancel=Cancel running;ReloadScratch=Reload file;ShowResult=Show result
 SuggestPick=key;SuggestClose=key;Complete=Complete name;QueryHistory=Query history;FocusWhere=Edit WHERE
 FilterByCell=Filter by this cell;FilterFromMenu=Filter by this cell;FollowKey=Follow foreign;ToggleRecord=Record sidebar;ToggleSide=Sidebar: show;OverwriteScratch=tab;DumpCopy=tab
-ToggleLog=Show or hide the statement log;LogFilter=Log: show;EditorBar=key;EditorSide=key;SortResult=Results: sort;UnsortResult=Results: clear;FindRows=Results: filter;FindRowsText=field;FindRowsClose=Results: show every;LogScroll=Log: older;ShowStatement=tab;PaletteScroll=key;Refresh=Refresh;Begin=Begin transaction;Commit=Commit;Rollback=Rollback;ToggleManual=Switch to
+ToggleLog=Show or hide the statement log;LogFilter=Log: show;EditorBar=key;EditorSide=key;SortResult=Results: sort;UnsortResult=Results: clear;FindRows=Results: filter;FindRowsText=field;FindRowsClose=Results: show every;LogScroll=Log: older;ShowStatement=tab;PaletteScroll=key;ListScroll=key;Refresh=Refresh;Begin=Begin transaction;Commit=Commit;Rollback=Rollback;ToggleManual=Switch to
 CopySpecial=Copy special;CopyAs=key;CopyDialog=tab;ScrollDialog=key;CloseDialog=key;Primary=key
 HistoryMove=key;HistoryAccept=key;UseHistory=key;ColumnsText=field;ColumnsMove=key;ColumnsAccept=key;ColumnsToggle=key;ColumnsToggleCursor=key
-ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab;ConfirmDelete=tab
+CloseWindow=key;ShowText=tab;ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab;ConfirmDelete=tab
 OpenCell=View cell value;SwapValue=tab;CellSave=key;CellNull=tab;CellEmpty=tab;CellFormat=tab;CellEscape=key;Find=Find and replace;FindText=field;FindStep=key;FindExact=tab;FindClose=key;ReplaceText=field;ReplaceOne=key;ReplaceAll=tab;ReadTheirs=tab;KeepTheirs=tab;KeepMine=tab
 NameText=field;NameAccept=key;FolderText=field;FolderAccept=key
 DumpPath=field;DumpCycleFormat=tab;DumpCycleContent=tab;DumpRun=tab;DumpStop=tab

@@ -19,6 +19,8 @@ pub struct Completion {
     pub caret: u64 = 0
     pub find: str = ""
     pub cursor: u64 = 0
+    /// The arrows chose it: until then Return is a line break.
+    pub moved: bool = false
     pub all: Vec<app.Candidate> = []
 }
 
@@ -172,6 +174,15 @@ priv fn tables_around(text: str, caret: u64, from: u64) -> (Vec<Named>, bool) {
     (move out, table)
 }
 
+/// The name, quoted or not, that ends where the dot at `dot` is; empty when there is none.
+priv fn qualifier_before(text: str, dot: u64) -> str {
+    for t in sqltext.tokenize(text) {
+        if t.end > dot { break }
+        if t.end == dot && (text.byte(t.start) == '"' || word_byte(text.byte(t.start))) { return unwritten(text[t.start..t.end].clone()) }
+    }
+    ""
+}
+
 /// Something to ask of the catalog for the sake of a name being typed.
 pub enum Lookup {
     Schema { oid: str, name: str }
@@ -201,9 +212,7 @@ pub fn lookups(side: app.Sidebar, text: str, caret: u64, typed: str, anywhere: b
     let (tables, table) = tables_around(text, caret, from)
     let wanted: Vec<app.Lookup> = []
     if from > 0 && text.byte(from - 1) == '.' {
-        let start = word_start(text, from - 1)
-        let written: str = text[start..from - 1].clone()
-        let qualifier = unwritten(written)
+        let qualifier = qualifier_before(text, from - 1)
         if !table {
             for t in tables { if t.alias == qualifier || (t.alias.is_empty() && t.name == qualifier) { wanted.push(.Columns { schema: t.schema.clone(), name: t.name.clone() }) } }
         }
@@ -251,9 +260,7 @@ pub fn completions(side: app.Sidebar, text: str, caret: u64, begun: bool = false
     let typed = text[from..caret].clone()
     let qualifier = ""
     if from > 0 && std.bytes.of_str(text)[from - 1] == 46u8 {
-        let start = word_start(text, from - 1)
-        let written: str = text[start..from - 1].clone()
-        qualifier = unwritten(written)
+        qualifier = qualifier_before(text, from - 1)
     }
     let (tables, table) = tables_around(text, caret, from)
     let term = if begun { std.text.ascii_lower_str(typed.clone()) } else { "" }
@@ -295,7 +302,7 @@ pub const SUGGESTIONS_SHOWN: u64 = 6
 priv const SUGGESTIONS_KEPT: u64 = 60
 
 /// The names to offer under the editor as it is typed in: none inside a string,
-/// a comment or a quoted name, after a single letter, or when the word is done.
+/// a comment or a quoted name, after a single letter, or when no longer one starts so.
 pub fn suggestions(side: app.Sidebar, text: str, caret: u64) -> Option<app.Completion> {
     if caret == 0 || caret > text.len() { return .None }
     if in_quotes(text, caret) { return .None }
@@ -311,7 +318,8 @@ pub fn suggestions(side: app.Sidebar, text: str, caret: u64) -> Option<app.Compl
     let seen: Set<str> = Set.new()
     for c in found.2 {
         let name = std.text.ascii_lower_str(c.text.clone())
-        if name == term || name.ends_with(".$term") { return .None }
+        // Typed in full already; longer ones that start so may still be meant.
+        if name == term || name.ends_with(".$term") { continue }
         let starts = name.starts_with(term) || name.contains(".$term")
         if starts && out.len() < SUGGESTIONS_KEPT && seen.insert(c.text.clone()) { out.push(app.Candidate { text: c.text.clone(), kind: c.kind.clone() }) }
     }
@@ -350,7 +358,7 @@ pub fn suggestion_list(w: app.Win, x: f32, y: f32, l: app.Look, mut v: ui.View<a
             for n in first..first + shown {
                 app.list_row(mut v, "s$n", kind_icon(c.all[n].kind), c.all[n].text, c.all[n].kind, n == c.cursor, l, .SuggestPick { index: n })
             }
-            v.row("keys", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("key", "↑↓ choose, ↩ or ⇥ takes it, esc closes, ⌘J lists all", l.note) }
+            v.row("keys", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("key", if c.moved { "↩ or ⇥ takes it, esc closes, ⌘J lists all" } else { "⇥ takes it, ↑↓ choose, esc closes, ⌘J lists all" }, l.note) }
         }
     }
 }
@@ -362,7 +370,6 @@ priv fn kind_icon(kind: str) -> theme.Icon {
 pub fn completion_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(c) = w.completion else { return }
     let found = app.found_completions(c)
-    let first = if c.cursor >= COMPLETIONS_SHOWN { c.cursor - COMPLETIONS_SHOWN + 1 } else { 0 }
     v.col("complete", ui.Box { w: .Fixed(app.FLOAT_W), h: .Hug, gap: 1.0, style: l.popup }) { mut v =>
         app.list_field(mut v, "find", "Complete a name from the catalog", c.find, l, { move x => app.Act.CompleteText { text: x } })
         v.on_key(.Up, ui.Mods {}, app.Act.CompleteMove { delta: -1 })
@@ -370,9 +377,11 @@ pub fn completion_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         v.on_key(.Enter, ui.Mods {}, app.Act.CompleteAccept)
         v.on_key(.Escape, ui.Mods {}, app.Act.CompleteClose)
         v.spacer("space", .Fill, .Fixed(4.0))
-        for n in first..std.num.min(found.len(), first + COMPLETIONS_SHOWN) {
-            let item = c.all[found[n]]
-            app.list_row(mut v, "c$n", kind_icon(item.kind), item.text, item.kind, n == c.cursor, l, .CompletePick { index: n })
+        app.long_list(mut v, "list", w.list_scroll, found.len(), COMPLETIONS_SHOWN, theme.RAISED) { mut v, first, end =>
+            for n in first..end {
+                let item = c.all[found[n]]
+                app.list_row(mut v, "c$n", kind_icon(item.kind), item.text, item.kind, n == c.cursor, l, .CompletePick { index: n })
+            }
         }
         if found.is_empty() { app.text_line(mut v, "none", "Nothing matches", l.note) }
     }

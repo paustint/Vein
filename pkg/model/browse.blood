@@ -57,6 +57,9 @@ pub struct Filter {
     /// Joined to the one before it with OR. Filters joined so stand together: `a or b and c`
     /// is `(a or b) and c`.
     pub or_: bool = false
+    /// Tells it from another of the same table that asks for the same; 0 until it is given.
+    /// It stays through a change of what the filter asks.
+    pub id: u64 = 0
 }
 
 pub const ANY_COLUMN: str = "Any column"
@@ -116,7 +119,7 @@ pub struct Sql {
     pub params: Vec<Option<str>> = []
 }
 
-pub fn copy_filter(f: model.Filter) -> model.Filter { model.Filter { column: f.column.clone(), op: f.op, value: f.value.clone(), everywhere: f.everywhere, or_: f.or_ } }
+pub fn copy_filter(f: model.Filter) -> model.Filter { model.Filter { column: f.column.clone(), op: f.op, value: f.value.clone(), everywhere: f.everywhere, or_: f.or_, id: f.id } }
 
 pub fn copy_query(q: model.Query) -> model.Query {
     model.Query {

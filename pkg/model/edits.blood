@@ -49,6 +49,8 @@ pub struct Staged {
     /// as the last undo or redo left them, which is kept in `left`.
     pub future: Vec<model.Snapshot> = []
     pub left: Option<model.Snapshot> = .None
+    /// The field that is being typed in, all of whose letters are one change; empty between.
+    pub typing: str = ""
 }
 
 priv fn copy_edit(r: model.RowEdit) -> model.RowEdit {
@@ -71,7 +73,8 @@ priv fn Staged.matches(s: model.Staged, past: model.Snapshot) -> bool {
         if s.rows[i].delete != past.rows[i].delete || !same(s.rows[i].row.key, past.rows[i].row.key) || !same_cells(s.rows[i].cells, past.rows[i].cells) { return false }
     }
     for i in 0..s.inserts.len() { if !same_cells(s.inserts[i], past.inserts[i]) { return false } }
-    true
+    // Two new rows that hold the same are still two rows.
+    s.insert_ids == past.insert_ids
 }
 
 priv fn Staged.snapshot(s: model.Staged) -> model.Snapshot {
@@ -88,16 +91,33 @@ priv fn Staged.restore(mut s: model.Staged, move past: model.Snapshot) {
         s.insert_ids = move insert_ids
     } }
     s.left = .Some(s.snapshot())
+    s.typing = ""
 }
 
 /// Notes the present state, to come back to it with `undo`. Call before a change.
 pub fn Staged.remember(mut s: model.Staged) {
+    s.typing = ""
+    // A change was made since the last undo, and this is the next: what was undone is gone
+    // for good, even if this one brings back what undo left.
+    if !s.untouched() { s.future.clear() }
     if s.history.len() >= model.UNDO_KEEP { let _ = try s.history.remove(0) }
     s.history.push(s.snapshot())
 }
 
+/// The same before a letter typed in `field`, which the ones typed there before it cover.
+pub fn Staged.remember_typing(mut s: model.Staged, field: str) {
+    if s.typing == field { return }
+    s.remember()
+    s.typing = field.clone()
+}
+
 /// Whether nothing was changed since the last undo or redo.
-priv fn Staged.untouched(s: model.Staged) -> bool { match s.left { .Some(at) => s.matches(at), .None => false } }
+priv fn Staged.untouched(s: model.Staged) -> bool {
+    let .Some(at) = s.left else { return false }
+    if !s.matches(at) { return false }
+    for i in 0..s.rows.len() { if s.rows[i].row.xmin != at.rows[i].row.xmin { return false } }
+    true
+}
 
 /// Goes back to the last state that differs; false when there is none.
 pub fn Staged.undo(mut s: model.Staged) -> bool {
@@ -131,6 +151,7 @@ pub fn Staged.forget(mut s: model.Staged) {
     s.history.clear()
     s.future.clear()
     s.left = .None
+    s.typing = ""
 }
 
 /// Gives up the edit of one cell of a row.
@@ -184,7 +205,10 @@ pub fn Staged.set(mut s: model.Staged, row: model.RowRef, column: str, value: Op
 }
 
 /// Gives up the edits of one row.
-pub fn Staged.drop_row(mut s: model.Staged, i: u64) { if i < s.rows.len() { let _ = try s.rows.remove(i) } }
+pub fn Staged.drop_row(mut s: model.Staged, i: u64) {
+    s.typing = ""
+    if i < s.rows.len() { let _ = try s.rows.remove(i) }
+}
 
 /// Ties the edits of one row to a newer version of it, which the user has been shown.
 pub fn Staged.rebase(mut s: model.Staged, i: u64, xmin: str) { if i < s.rows.len() && !xmin.is_empty() { s.rows[i].row.xmin = xmin.clone() } }

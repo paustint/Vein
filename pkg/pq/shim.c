@@ -191,6 +191,14 @@ int32_t dbx_send(uint64_t p, const uint8_t *q, size_t qn, const uint8_t *params,
 int32_t dbx_single_row(uint64_t p) { CONN; return PQsetSingleRowMode(h->c); }
 int32_t dbx_flush(uint64_t p) { CONN; return flush(h); }
 int32_t dbx_consume(uint64_t p) { CONN; return PQconsumeInput(h->c); }
+/* Reads what came while nothing was asked: 0 when the connection turns out to be gone. */
+int32_t dbx_idle_input(uint64_t p) {
+    CONN;
+    PGnotify *n;
+    int ok = PQconsumeInput(h->c);
+    while ((n = PQnotifies(h->c))) PQfreemem(n);
+    return ok && !h->broken && PQstatus(h->c) == CONNECTION_OK;
+}
 int32_t dbx_busy(uint64_t p) { CONN; return PQisBusy(h->c); }
 uint64_t dbx_next_result(uint64_t p) { CONN; return (uint64_t)(uintptr_t)PQgetResult(h->c); }
 int32_t dbx_tx_status(uint64_t p) { CONN; return PQtransactionStatus(h->c); }

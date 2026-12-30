@@ -288,20 +288,21 @@ pub fn palette_items(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     let w = s.windows[i]
     let .Some(p) = w.palette else { return [] }
     let term = p.query.trim().clone()
-    let found: Vec<app.PaletteItem> = []
+    // Each can be moved out from its place, once the order is known.
+    let found: Vec<Option<app.PaletteItem>> = []
     let ranks: Vec<app.Ranked> = []
     let order: u64 = 0
 
     for r in p.matches {
         let full = "${r.schema}.${r.name}"
         let rank = model.match_rank(r.name, term) ?? (model.match_rank(full, term) ?? 1)
-        found.push(app.PaletteItem { label: move full, hint: "table", act: .OpenRelation { rel: app.copy_relation(r) } })
+        found.push(.Some(app.PaletteItem { label: move full, hint: "table", act: .OpenRelation { rel: app.copy_relation(r) } }))
         ranks.push(app.Ranked { rank, group: if term.is_empty() { 3 } else { 0 }, order })
         order += 1
     }
     for f in s.ctx.scratch_files {
         if model.match_rank(f, term) is .Some(rank) {
-            found.push(app.PaletteItem { label: f.clone(), hint: "scratch file", act: .OpenScratch { file: f.clone() } })
+            found.push(.Some(app.PaletteItem { label: f.clone(), hint: "scratch file", act: .OpenScratch { file: f.clone() } }))
             ranks.push(app.Ranked { rank, group: 1, order })
             order += 1
         }
@@ -310,18 +311,17 @@ pub fn palette_items(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         for schema in w.sidebar.schemas {
             if schema.system && !w.sidebar.show_system { continue }
             if model.match_rank(schema.name, term) is .Some(rank) {
-                found.push(app.PaletteItem { label: schema.name.clone(), hint: "schema", act: .RevealSchema { name: schema.name.clone() }, schema: schema.name.clone() })
+                found.push(.Some(app.PaletteItem { label: schema.name.clone(), hint: "schema", act: .RevealSchema { name: schema.name.clone() }, schema: schema.name.clone() }))
                 ranks.push(app.Ranked { rank, group: 2, order })
                 order += 1
             }
         }
     }
     let all = app.commands(s, i)
-    while !all.is_empty() {
-        let .Ok(c) = try all.remove(0) else { break }
+    for c in move all {
         if model.match_rank(c.label, term) is .Some(rank) {
             ranks.push(app.Ranked { rank, group: if term.is_empty() { 0 } else { 3 }, order })
-            found.push(move c)
+            found.push(.Some(move c))
             order += 1
         }
     }
@@ -335,15 +335,10 @@ pub fn palette_items(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     let at: Map<u64, u64> = []
     for k in 0..keys.len() { let _ = at.insert(keys[k], k) }
     let out: Vec<app.PaletteItem> = []
-    let taken: Vec<Option<app.PaletteItem>> = []
-    while !found.is_empty() {
-        let .Ok(one) = try found.remove(0) else { break }
-        taken.push(.Some(move one))
-    }
     for n in 0..std.num.min(sorted.len(), 200) {
         if good && sorted[n] >= 3_000_000_000 { break }
         if at.lookup(sorted[n]) is .Some(k) {
-            if std.mem.replace(mut taken[k], .None) is .Some(one) { out.push(one) }
+            if std.mem.replace(mut found[k], .None) is .Some(one) { out.push(one) }
         }
     }
     out

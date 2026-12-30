@@ -35,7 +35,7 @@ what Run sends and has the accent's colour; the statement it begins in keeps the
 line is marked in the gutter only. The log's upper edge drags like the split; a double-click puts
 either back.
 
-The inline list of names takes up, down, Return, Tab and Escape only while it is on screen; its foot says so.
+The inline list of names takes up, down, Tab and Escape only while it is on screen, and Return only after up or down; its foot says so.
 A foreign key's cell ends in an arrow in the accent's colour, and a NULL has none. With several keys the choice opens as a
 menu at the arrow. A selection count appears in the status bar from two rows on.
 

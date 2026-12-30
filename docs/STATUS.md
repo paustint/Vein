@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 575 tests, trace ok)
+## Works (`scripts/check.sh`: 601 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -20,12 +20,15 @@ and the three of the sixth (`reviews/2026-12-29-codex-sixth.md`, tests in `testk
 and so are the ten of the review of those fixes (`reviews/2026-12-30-codex-fix-review.md`, tests in `testkit/review11_tests.blood`).
 The six of the guard review are fixed as well (`reviews/2026-12-30-codex-guard-review.md`, tests in `testkit/review13_tests.blood`).
 The eight of the review of the Postico batch are fixed too (`reviews/2026-12-30-codex-features-review.md`, tests in `testkit/review14_tests.blood`).
+Both reviews of the batch after that, 18 findings, are fixed (`reviews/2026-12-30-codex-batch-two-review.md`, `reviews/2026-12-30-antigravity-daily-hunt.md`, tests in `testkit/review15_tests.blood`).
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 
 ## Not proven
 - On macOS (window buttons, sidebar scrolling, repaint on resize, Browse… and saved passwords are confirmed): the renamed Find… menu item, IME, clipboard, native quit/close,
   finding Homebrew `pg_dump`, `cmd-/`, `cmd-,`, `cmd-+` and `cmd-1`…`cmd-9` past the native menu, sideways trackpad scrolling in the editor. `shim.c` uses pthreads and `poll`. See `MAC.md`.
+- After sleep, or on another network: that a dead session is noticed (within about 70 seconds), and that `ssh` ends a dead tunnel (within about 45).
+- Trackpad scrolling in the lists of columns, history and names.
 - The right-click menus on a real Mac: two-finger and ctrl-click are tested as the events macOS is documented to send.
 - `pkg/dbx/main.blood`: only delivery, launch and quitting have tests; Keychain and clipboard do not.
 - TLS and SSH are tested against local throwaway servers only (`pg-test.sh start-tls`, `ssh-test.sh`).
@@ -48,6 +51,7 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - `cmd-P` does not find tables in system schemas.
 - `cmd-S` in a query tab whose save failed or conflicts says nothing: the bar over the editor has the buttons.
 - In manual commit every query opens a transaction, a plain SELECT too, and it stays open until Commit or Roll back (DECISIONS 42).
+- In **Filter schemas** the arrows go from schema to schema, not into an open one's tables: use the table search or `cmd-P`.
 - A conflict cannot say whether the row at the key is the same one updated or another one (DECISIONS 43).
 - Find marks and steps through the first 10,000 matches; Replace all takes every one.
 - A restore stopped at the very moment it commits may have been saved; the message says so.
