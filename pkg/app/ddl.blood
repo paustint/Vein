@@ -29,6 +29,13 @@ pub struct Ddl {
     pub signature: str = ""
     /// Opened on one object from its menu, so there are no names to fill in.
     pub fixed: bool = false
+    /// Filled in from a tab whose table is still being looked up: which one is not known.
+    pub unknown: bool = false
+    /// What inherits from the table or is a partition of it, once read, and whether all of it
+    /// was agreed to.
+    pub tree: Option<app.Tree> = .None
+    pub tree_job: u64 = 0
+    pub all: bool = false
     pub schema: str = ""
     pub table: str = ""
     /// The schema, table, column or index being made or changed.
@@ -128,6 +135,9 @@ pub fn Ddl.labels(d: app.Ddl) -> (str, str, str, str, str) {
     }
 }
 
+/// Whether TRUNCATE is to empty the tables below too. A partitioned table has no other way.
+pub fn Ddl.whole_tree(d: app.Ddl) -> bool { d.all || d.kind == "p" }
+
 priv fn q(name: str) -> str { sqltext.quote_ident(name) ?? "" }
 
 /// Why SQL typed into a field would be more than the one thing asked for, or empty. The
@@ -191,7 +201,7 @@ pub fn Ddl.sql(d: app.Ddl) -> (str, str) {
         }
         .RenameIndex => "ALTER INDEX $named RENAME TO ${q(value)}"
         .DropIndex => "DROP INDEX $named$cascade"
-        .Truncate => "TRUNCATE TABLE $named$cascade"
+        .Truncate => if d.whole_tree() { "TRUNCATE TABLE $named$cascade" } else { "TRUNCATE TABLE ONLY $named$cascade" }
         .DropRoutine => "DROP $routine ${d.signature}$cascade"
         .RenameRoutine => "ALTER $routine ${d.signature} RENAME TO ${q(value)}"
         .Analyze => "ANALYZE $named"
@@ -220,9 +230,10 @@ pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
         let t = w.tabs[w.active]
         d.schema = t.table.rel.schema.clone()
         d.table = t.table.rel.name.clone()
-        if op is .RenameTable || op is .DropTable {
+        if op.needs_identity() && !(op is .RenameSchema | .DropSchema) {
             d.oid = t.table.rel.oid.clone()
             d.kind = t.table.rel.kind.clone()
+            d.unknown = d.oid.is_empty()
         }
         let col = t.grid.cursor.col
         if col < t.table.data.columns.len() && (op is .RenameColumn || op is .ColumnType || op is .ColumnDefault || op is .ColumnNull || op is .DropColumn) {
@@ -232,16 +243,53 @@ pub fn open_ddl(mut s: app.App, i: u64, op: app.DdlOp) {
         let rows = app.listed_schemas(s, i)
         if c < rows.len() { d.schema = w.sidebar.schemas[rows[c].at].name.clone() }
     }
-    if op is .RenameSchema || op is .DropSchema { d.name = d.schema.clone() }
+    if op is .RenameSchema || op is .DropSchema {
+        d.name = d.schema.clone()
+        for n in w.sidebar.schemas { if n.name == d.name { d.oid = n.oid.clone() } }
+    }
     if op is .RenameTable || op is .DropTable { d.name = d.table.clone() }
     s.windows[i].dialog = .Ddl { ddl: move d }
 }
 
 /// The dialog for one object picked from a menu: nothing to fill in but a new name.
-pub fn ask_ddl(mut w: app.Win, op: app.DdlOp, on: app.DdlOn) {
+pub fn ask_ddl(mut x: app.Ctx, mut w: app.Win, op: app.DdlOp, on: app.DdlOn) {
     let d = app.Ddl { op, fixed: true, oid: on.oid.clone(), schema: on.schema.clone(), name: on.name.clone(), kind: on.kind.clone(), signature: on.signature.clone() }
     if op is .Vacuum { d.flag = true }
+    // On the session, which may have made some of them in its open transaction.
+    if (op is .Truncate || (op is .DropTable && d.kind == "p")) && w.conn is .Connected && app.is_oid(d.oid) {
+        let statement = dbcore.Statement { sql: app.TREE_SQL, params: .Some([.Some(d.oid.clone())]) }
+        d.tree_job = app.send(mut x, w, w.session_key(), .Catalog, move statement, .DdlTree)
+    }
     w.dialog = .Ddl { ddl: move d }
+}
+
+pub fn tree_arrived(mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, message: str) {
+    if !(w.dialog is .Ddl { ddl } && ddl.tree_job == job) { return }
+    let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
+    let d = move ddl
+    if !message.is_empty() || results.is_empty() || results[0].rows.is_empty() { d.message = "What is below this table could not be read: $message" }
+    else {
+        let row = results[0].rows[0].clone()
+        let count: Option<u64> = try std.num.parse_u64(model.cell(row, 0))
+        let names = model.cell(row, 2)
+        d.tree = .Some(app.Tree { count: count ?? 0, oids: model.cell(row, 1), names: if names.is_empty() { [] } else { [n.clone() for n in std.text.split(names, "\n")] } })
+    }
+    w.dialog = .Ddl { ddl: move d }
+}
+
+/// Stop, pressed while the name is being looked up. The answer may be on its way already, so
+/// it is not enough to stop the server: whatever comes now is not acted on.
+pub fn call_off(mut w: app.Win) -> bool {
+    if !(w.dialog is .Ddl { ddl } && ddl.checking) { return false }
+    let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return false }
+    let d = move ddl
+    d.running = false
+    d.checking = false
+    d.confirmed = false
+    d.job = 0
+    d.message = "Stopped: nothing was run"
+    w.dialog = .Ddl { ddl: move d }
+    true
 }
 
 /// The server refuses it inside a transaction, so none is opened for it. Reindexing a
@@ -253,7 +301,12 @@ priv fn Ddl.refusal(d: app.Ddl, x: app.Ctx, w: app.Win) -> str {
     let made = d.sql()
     if !made.1.is_empty() { return made.1.clone() }
     if !(w.conn is .Connected) { return "Not connected" }
-    if w.profile.read_only { return "This connection is read-only" }
+    if w.locked() { return "This connection is read-only" }
+    if d.unknown || (d.fixed && !app.is_oid(d.oid)) { return "Which object this is was not known yet when this was opened: close it and open it again" }
+    if d.op is .Truncate && d.fixed {
+        let .Some(t) = d.tree else { return if d.message.is_empty() { "Still looking for the tables below this one: try again" } else { d.message.clone() } }
+        if d.kind == "p" && t.count > 0 && !d.all { return "Tick the box: its partitions are emptied with it" }
+    }
     if w.apply.is_some() { return "Wait for the changes being applied" }
     if w.tabs.any({ t => t.kind is .Table && !t.table.staged.is_empty() && d.touches(t.table.rel) }) { return "Apply or discard the staged changes of the table first" }
     // The server would refuse it, and the open transaction would be lost with it.
@@ -262,11 +315,11 @@ priv fn Ddl.refusal(d: app.Ddl, x: app.Ctx, w: app.Win) -> str {
 }
 
 /// What the object is called in the statement, for the server to look up.
-priv fn Ddl.reference(d: app.Ddl) -> (str, str) {
+pub fn Ddl.reference(d: app.Ddl) -> (str, str) {
     match d.op {
         .RenameSchema | .DropSchema => ("to_regnamespace", q(d.name))
         .DropRoutine | .RenameRoutine => ("to_regprocedure", d.signature.clone())
-        _ => ("to_regclass", "${q(d.schema)}.${q(d.name)}")
+        op => ("to_regclass", "${q(d.schema)}.${q(if op.on_column() { d.table } else { d.name })}")
     }
 }
 
@@ -304,18 +357,21 @@ priv fn send_ddl(mut x: app.Ctx, mut w: app.Win, mut d: app.Ddl) {
     let made = d.sql()
     if !d.stands_alone(made.0) { app.begin_if_manual(mut x, mut w, made.0) }
     // Parameters or not, this protocol takes one statement and no more.
-    let statement = dbcore.Statement { sql: made.0.clone(), params: .Some([]) }
-    let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone(), kind: d.kind.clone() }
+    let guard = d.op.needs_identity() && app.is_oid(d.oid)
+    let statement = dbcore.Statement { sql: if guard { d.guarded(made.0) } else { made.0.clone() }, params: .Some([]) }
+    let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone(), kind: d.kind.clone(), oid: d.oid.clone() }
     d.job = app.send(mut x, w, w.session_key(), .User, move statement, move purpose)
     d.running = true
     d.message = "Running…"
 }
 
-/// Which object the statement's name means. Only for the one that was picked does it run.
+/// Which object the statement's name means. Only for the one that was picked is it sent. This
+/// saves the open transaction, which a refusal of the statement itself would cost; it is the
+/// statement that makes sure (see ddl_guard.blood).
 /// A dialog closed meanwhile has answered for itself: nothing runs.
 pub fn ddl_checked(mut x: app.Ctx, mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, message: str) {
     if !(w.dialog is .Ddl { ddl } && ddl.running && ddl.job == job) {
-        w.status = "Nothing was run: its window was closed before the check was done"
+        w.status = "Nothing was run: it was called off while it was being checked"
         return
     }
     let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
@@ -433,6 +489,7 @@ pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
         app.check(mut v, "flag", labels.4, d.flag, l, .DdlFlag)
     }
     v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
+    if d.op is .Truncate || d.tree is .Some(_) { tree_lines(d, l, mut v) }
     let made = d.sql()
     let preview = if made.1.is_empty() { made.0.clone() } else { "" }
     let lines = std.text.split(preview, "\n")
@@ -443,4 +500,20 @@ pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
         if d.running { app.button(mut v, "stop", "Stop  ⌘.", l.outline, .Cancel) }
         else { app.button(mut v, "run", d.run_label(), if d.drops() { l.danger } else { l.primary }, .DdlRun) }
     }
+}
+
+/// What is below the table, by name, and the box to agree to emptying it.
+priv fn tree_lines(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
+    let .Some(t) = d.tree else {
+        if d.fixed { app.text_line(mut v, "tree", "Looking for tables below this one…", l.note) }
+        return
+    }
+    if t.count == 0 { return }
+    let parts = d.kind == "p"
+    let what = if parts { if t.count == 1 { "1 partition" } else { "${t.count} partitions" } } else if t.count == 1 { "1 table that inherits from it" } else { "${t.count} tables that inherit from it" }
+    let head = if d.op is .DropTable { "Dropped with it: $what" } else if parts { "Emptied with it: $what" } else if d.all { "Emptied too: $what" } else { "Left as it is: $what" }
+    app.text_line(mut v, "tree", head, l.soft)
+    for n in 0..t.names.len() { app.text_line(mut v, "tree$n", t.names[n].clone(), l.note) }
+    if t.count > t.names.len() { app.text_line(mut v, "tree_more", "and ${t.count - t.names.len()} more", l.note) }
+    if d.op is .Truncate { app.check(mut v, "all", if parts { "Empty every partition" } else { "Empty those tables too" }, d.all, l, .DdlTree) }
 }

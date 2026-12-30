@@ -304,7 +304,7 @@ priv fn settle(mut h: host.Host, mut s: app.App) needs { pq.Libpq, std.sys.Fs, s
 }
 
 /// The right-click menu of a `row`, `header`, `table`, `schema` or `function`, or of the
-/// schema list's `more` button; `drop` is the question a table's Drop asks.
+/// schema list's `more` button; `drop` and `truncate` are the questions a table's own ask.
 priv fn demo_menu(mut h: host.Host, mut s: app.App, of: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     if of == "more" {
         apply(mut s, .Menu { menu: .Schemas })
@@ -337,8 +337,8 @@ priv fn demo_menu(mut h: host.Host, mut s: app.App, of: str) needs { pq.Libpq, s
             apply(mut s, .OpenContext { target: .Object { schema: oid.clone(), kind: "Functions", oid: move first }, x: 150.0, y: 420.0 })
             break
         }
-    } else if of == "drop" {
-        apply(mut s, .AskDdl { op: .DropTable, on: app.DdlOn { oid: rel.oid.clone(), schema: rel.schema.clone(), name: rel.name.clone(), kind: rel.kind.clone() } })
+    } else if of == "drop" || of == "truncate" {
+        apply(mut s, .AskDdl { op: if of == "drop" { .DropTable } else { .Truncate }, on: app.DdlOn { oid: rel.oid.clone(), schema: rel.schema.clone(), name: rel.name.clone(), kind: rel.kind.clone() } })
     }
 }
 

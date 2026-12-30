@@ -1,0 +1,95 @@
+/// A statement that destroys or renames, sent so that it can only do so to the object that
+/// was picked (DDL-02, DECISIONS 62). DDL goes by name, and a name may come to mean another
+/// object at any moment, so one block does it all in one transaction: hold what the name
+/// means, see that it is the oid that was picked, act, and see that it was that one.
+namespace app
+
+/// `text` as a dollar-quoted string, whatever it holds.
+priv fn dollar(text: str) -> str {
+    let n: u64 = 0
+    loop {
+        let tag = "$$vein$n$$"
+        let parts = std.text.split("$text$tag", tag)
+        // The first mark in it must be the one that ends it.
+        if parts.len() == 2 && parts[0] == text { return "$tag$text$tag" }
+        n += 1
+    }
+}
+
+pub fn is_oid(text: str) -> bool {
+    if text.is_empty() { return false }
+    for n in 0..text.len() { if text.byte(n) < '0' || text.byte(n) > '9' { return false } }
+    true
+}
+
+/// Which operations change the columns of an existing table, named by `table`.
+pub fn DdlOp.on_column(op: app.DdlOp) -> bool { op is .AddColumn | .RenameColumn | .ColumnType | .ColumnDefault | .ColumnNull | .DropColumn }
+
+/// Whether it must hit the picked object or nothing. What is left only tidies up, and does
+/// no harm to another; most of it cannot run inside a block either.
+pub fn DdlOp.needs_identity(op: app.DdlOp) -> bool {
+    op.on_column() || op is .RenameSchema | .DropSchema | .RenameTable | .DropTable | .Truncate | .DropRoutine | .RenameRoutine
+}
+
+/// The tables below one, all the way down, with their oids and the names of the first few.
+pub const TREE_SQL: str = "with recursive t(oid) as (select inhrelid from pg_catalog.pg_inherits where inhparent = $1::oid union select i.inhrelid from pg_catalog.pg_inherits i join t on i.inhparent = t.oid) select pg_catalog.count(*)::text, coalesce(pg_catalog.string_agg(t.oid::text, ',' order by t.oid), ''), coalesce((select pg_catalog.string_agg(s.name, E'\\n' order by s.name) from (select pg_catalog.format('%I.%I', n.nspname, c.relname) as name from t join pg_catalog.pg_class c on c.oid = t.oid join pg_catalog.pg_namespace n on n.oid = c.relnamespace order by 1 limit 6) s), '') from t"
+
+pub struct Tree {
+    pub count: u64 = 0
+    pub oids: str = ""
+    pub names: Vec<str> = []
+}
+
+/// `sql` in a block that does it to `oid` or fails, leaving everything as it was.
+pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
+    let it = "${d.oid}::pg_catalog.oid"
+    let (look, name) = d.reference()
+    let moved = "raise exception using message = ${dollar("Nothing was done: $name was renamed, dropped or replaced since this was opened. Refresh and look again")};"
+    let act = "execute ${dollar(sql)};"
+    let means = "if pg_catalog.$look(${dollar(name)})::pg_catalog.oid is distinct from $it then $moved end if;"
+    let lines: Vec<str> = []
+    if d.op is .RenameSchema | .RenameTable | .RenameRoutine {
+        // It takes one object only, and holds it: the one with the new name must be ours.
+        let (list, column) = if d.op is .RenameSchema { ("pg_namespace", "nspname") } else if d.op is .RenameTable { ("pg_class", "relname") } else { ("pg_proc", "proname") }
+        lines.push(move act)
+        lines.push("if not exists (select from pg_catalog.$list where oid = $it and $column = ${dollar(d.value.trim())}::pg_catalog.name) then $moved end if;")
+    } else {
+        if d.op is .DropSchema {
+            // No lock is to be had on a schema or a routine. A change to its catalog row that
+            // changes nothing holds the row: whoever renames or drops it meanwhile fails.
+            lines.push("select pg_catalog.pg_get_userbyid(nspowner) into who from pg_catalog.pg_namespace where oid = $it;")
+            lines.push("if not found then $moved end if;")
+            lines.push("execute pg_catalog.format(${dollar("GRANT USAGE ON SCHEMA %s TO %I")}, ${dollar(name)}, who);")
+        } else if d.op is .DropRoutine {
+            let what = if d.kind == "p" { "PROCEDURE" } else { "FUNCTION" }
+            lines.push("select case when prosecdef then 'DEFINER' else 'INVOKER' end into who from pg_catalog.pg_proc where oid = $it;")
+            lines.push("if not found then $moved end if;")
+            lines.push("execute pg_catalog.format(${dollar("ALTER $what %s SECURITY %s")}, ${dollar(name)}, who);")
+        } else if d.kind == "v" || d.kind == "m" || d.kind == "f" {
+            // LOCK TABLE takes no such thing, or the tables under it too. Giving it to its owner does.
+            let what = if d.kind == "v" { "VIEW" } else if d.kind == "m" { "MATERIALIZED VIEW" } else { "FOREIGN TABLE" }
+            lines.push("select pg_catalog.pg_get_userbyid(relowner) into who from pg_catalog.pg_class where oid = $it;")
+            lines.push("if not found then $moved end if;")
+            lines.push("execute pg_catalog.format(${dollar("ALTER $what %s OWNER TO %I")}, ${dollar(name)}, who);")
+        } else {
+            let only = if d.op is .Truncate && d.whole_tree() { "" } else { "ONLY " }
+            lines.push("execute ${dollar("LOCK TABLE $only$name IN ACCESS EXCLUSIVE MODE")};")
+        }
+        lines.push(means.clone())
+        if d.op is .Truncate && d.whole_tree() {
+            let below = std.text.split(app.TREE_SQL.replace("$$1::oid", it), " select pg_catalog.count(*)")[0].clone()
+            let said = if d.tree is .Some(t) { t.oids.clone() } else { "" }
+            // An older snapshot would not show a table that was added since.
+            lines.push("if pg_catalog.current_setting('transaction_isolation') not in ('read committed', 'read uncommitted') then raise exception using message = 'Nothing was done: emptying a table with those below it needs a READ COMMITTED transaction'; end if;")
+            lines.push("if ($below select coalesce(pg_catalog.string_agg(t.oid::text, ',' order by t.oid), '') from t) is distinct from '$said' then raise exception using message = 'Nothing was done: the tables below this one changed since this was opened. Open it again'; end if;")
+        }
+        lines.push(move act)
+        if d.op is .DropTable | .DropSchema | .DropRoutine {
+            // An oid without an object is written as the number it is.
+            let type_: str = if d.op is .DropTable { "regclass" } else if d.op is .DropSchema { "regnamespace" } else { "regprocedure" }
+            lines.push("if $it::pg_catalog.$type_::text <> '${d.oid}' then $moved end if;")
+        } else { lines.push(move means) }
+    }
+    let body = std.text.join(lines, "\n  ")
+    "DO ${dollar("\ndeclare who text;\nbegin\n  $body\nend\n")}"
+}

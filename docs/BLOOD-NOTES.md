@@ -109,3 +109,5 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `Scene` test inputs carry no button or modifiers: go through `ui.Window.headless` and `route_event_with` (`Harness.press_with`).
 - A closure that captures cannot be kept in a `let`: make it a method on a small `@derive(Copy)` struct.
 - `cmds` go to the window a message is delivered to. An answer sent to window 0 sets focus in whichever is first, so `host` addresses it by its connection.
+- Postgres: `LOCK TABLE` refuses materialized views and foreign tables, and on a view locks the tables under it. `ALTER … OWNER TO` the present owner takes the lock and changes nothing.
+- Postgres: a simple-protocol message of several statements is one transaction, so `set_config(…, true)` at its start holds for the rest and is gone after it, on an error too.

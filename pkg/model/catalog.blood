@@ -180,6 +180,19 @@ pub fn parse_structure(r: dbcore.ResultSet) -> Vec<model.StructurePart> {
 /// The columns that take a value only with OVERRIDING SYSTEM VALUE.
 pub fn TableMeta.always(m: model.TableMeta) -> Vec<str> { [c.name.clone() for c in m.columns if c.always] }
 
+/// Reads `parts`, which ask for `$1::oid`, so that every name in what the server writes comes
+/// with its schema: it leaves out the schema of whatever the reader's own search path finds,
+/// and the text is to be run on another connection, with another path. One message without
+/// BEGIN is one transaction, which the setting does not outlive. The first result is its own.
+pub fn spelled_out(parts: Vec<str>, oid: str) -> str {
+    let digits = !oid.is_empty()
+    for n in 0..oid.len() { if oid.byte(n) < '0' || oid.byte(n) > '9' { digits = false } }
+    let id = if digits { oid.clone() } else { "0" }
+    let out = "select pg_catalog.set_config('search_path', '', true)"
+    for p in parts { out.push("; ${p.replace("$$1::oid", "'$id'::oid")}") }
+    out
+}
+
 /// What a relation is called now, its kind, and the options it was created with.
 pub const NAME_SQL: str = "select n.nspname, c.relname, c.relkind::text, coalesce(pg_catalog.array_to_string(c.reloptions, ', '), '') from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.oid = $1::oid"
 

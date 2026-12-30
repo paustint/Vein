@@ -128,7 +128,7 @@ test "[WIN-06] the arrows, Return and the pointer move through a menu and its su
         t.right_click(cx_table(t, "item"))
         // Up from nothing is the last entry; lines are passed over.
         t.key(.Up)
-        assert cx_win(t).context is .Some(c) && app.context_entries(t.s.app, 0)[c.at ?? 99].key == "drop"
+        assert cx_win(t).context is .Some(c) && c.at == .Some("drop")
         t.key(.Down)
         t.key(.Down)
         t.key(.Down)
@@ -437,7 +437,7 @@ test "[DDL-02] dropping and truncating show the statement, ask, and leave CASCAD
         t.click_table("sale")
         t.right_click(cx_table(t, "item"))
         t.click(testkit.context("truncate"))
-        assert t.shows("TRUNCATE TABLE \"shop\".\"item\"") && !t.shows("\"item\" CASCADE") && t.shows("Every row is removed")
+        assert t.shows("TRUNCATE TABLE ONLY \"shop\".\"item\"") && !t.shows("\"item\" CASCADE") && t.shows("Every row is removed")
         // Return and Space do not find the button by themselves.
         t.key(.Enter)
         t.key(.Space)

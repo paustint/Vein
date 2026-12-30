@@ -211,6 +211,8 @@ pub fn TableTab.filtered(t: app.TableTab) -> bool {
 /// asked is kept for `RetryPage`, and a filter just added as a draft.
 pub fn TableTab.fall_back(mut t: app.TableTab) {
     t.loading = false
+    // What it was opened for is asked for again, by whoever still wants it.
+    t.wanted = .Data
     t.failed = .Some(app.Asked { query: model.copy_query(t.query), guard: t.restored_where.clone() })
     let .Some(was) = t.shown else { return }
     let n = t.query.filters.len()

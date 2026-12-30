@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 502 tests, trace ok)
+## Works (`scripts/check.sh`: 515 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -47,7 +47,9 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
   one through a view that writes is not, since the text does not show it (DECISIONS 50).
 - Stop on `…; commit` in one batch can still reach it while it commits; the server then says which of the two happened.
 - The record sidebar does not resize.
-- Between the look at which object a name means and the DROP itself, someone else could still rename it (DECISIONS 62).
+- Vacuum, analyze, reindex and refresh check which table a name means before they are sent, not under a lock (DECISIONS 62).
+- Dropping and truncating by oid needs PL/pgSQL. Whoever may drop a table only as the owner of its schema, or an owner who took
+  their own rights away, is refused the lock: type the statement in a query tab. Indexes are dropped and renamed by the typed name.
 - An aggregate's definition does not open, nor is there a menu entry to drop one, a sequence or a type.
 - Choosing a menu entry by dragging with the button held from the first press does not work: release, then click.
 - Left from the usability audit: the same scratch file open in two windows is only checked when its tab is switched to or on cmd-R.

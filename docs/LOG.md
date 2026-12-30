@@ -106,3 +106,9 @@ worst: a label named `case` sent the next statement along with a function, an ol
 back. Found on the way: the question about replacing an export had no keyboard, so Enter did nothing; a password the keychain refused was not offered again;
 a connection deleted in one window and kept by another would have lost its password. The test harness now applies the focus that comes with an answer.
 Tests in `testkit/review11_tests.blood`; each fix was taken out again to see its test fail.
+
+## 2026-12-30 the review of the menus
+All nine findings of `reviews/2026-12-30-codex-menu-review.md` were real; its Outcome section lists each. The worst: a table put in the place of the clicked
+one between the check and the DROP was dropped, a tab still being looked up skipped the check, and TRUNCATE emptied inheriting tables unasked. Statements that
+destroy or rename now go in a block that locks, compares the oid and undoes itself (`app/ddl_guard.blood`). `VEIN_SHOW=menu-truncate` draws its question.
+Tests in `testkit/review12_tests.blood`; each fix was taken out again to see a test fail.

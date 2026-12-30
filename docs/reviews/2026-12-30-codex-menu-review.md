@@ -71,3 +71,19 @@ Store the requested OID with the deferred action. Clear the request on load fail
 `model/objects.blood:29`, `app/context.blood:239–241`
 
 For a routine named `"total(net)"`, Copy name returns `total` because the code splits the display signature at the first opening parenthesis. Return `proname` separately from the catalog and copy that field directly.
+
+## Outcome
+
+All nine were real and are fixed, with tests M1..M9 in `testkit/review12_tests.blood`. Each fix was taken out again to see a test of its finding fail.
+
+1. Rename, drop, truncate and column changes go as one `DO` block (`app/ddl_guard.blood`): hold the object, compare the oid, act, compare again. Tables are locked with `LOCK TABLE`; views, materialized views and foreign tables by `ALTER … OWNER TO` their present owner. A schema or routine has no lock to take, so its catalog row is updated without changing anything, which makes any other rename or drop wait and fail. After a drop the picked oid must be gone; after a rename it must have the new name. Tested with a replacement made after the check, and with one committed while the statement waits for the lock. Vacuum, analyze, reindex and refresh keep the earlier check only: they do another table no harm, and most cannot run in a block.
+2. A menu on a table without an oid offers no writes, a fixed dialog without one is refused, and so is a palette dialog filled in from such a tab. Column changes and schema drops from the palette carry the oid too; editing a name makes it the name that is meant.
+3. `TRUNCATE TABLE ONLY` by default. The tables below are counted and named, and need a tick; partitions as well. If others joined since, nothing happens. Dropping a partitioned table names its partitions.
+4. Stop ends the check at once in the app, and a late answer is ignored.
+5. Definitions (views, tables, routines) are read with an empty search path for that one message on the catalog connection. The user's session is not touched.
+6. The lit entry, the open submenu and a click go by the entry's key. One that is gone is no longer lit, and Return does nothing.
+7. Menus, palette, dialogs and the grid ask the same question, `Win.locked`, which includes what the session reports. It is asked again after typed SQL that names such a setting, and when that transaction ends.
+8. New row, Import and Export remember the oid they were chosen for. On another table, or after a failed read, they are dropped, with a word about it.
+9. The routine's name comes from the catalog by itself.
+
+Left as it is: an index is still dropped or renamed by the name typed in the palette's dialog.

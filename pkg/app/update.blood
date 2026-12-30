@@ -72,7 +72,7 @@ pub fn add_relation(mut x: app.Ctx, mut w: app.Win, move rel: model.Relation) {
     let id = x.new_tab_id()
     let title = "${rel.schema}.${rel.name}"
     let table = blank_table(move rel)
-    table.locked = w.profile.read_only
+    table.locked = w.locked()
     add_tab(mut w, app.Tab { id, kind: .Table, title, table: move table, query: blank_query(""), grid: grid.State.new(grid_id(id)) })
     app.apply_layout(x, w.profile.account(), mut w.tabs[w.tabs.len() - 1])
     load_table(mut x, mut w, w.tabs.len() - 1)
@@ -84,7 +84,7 @@ pub fn restore_table_tab(mut x: app.Ctx, mut w: app.Win, move rel: model.Relatio
     let title = "${rel.schema}.${rel.name}"
     let table = blank_table(move rel)
     table.loading = false
-    table.locked = w.profile.read_only
+    table.locked = w.locked()
     add_tab(mut w, app.Tab { id, kind: .Table, title, table: move table, query: blank_query(""), grid: grid.State.new(grid_id(id)) })
     app.apply_layout(x, w.profile.account(), mut w.tabs[w.tabs.len() - 1])
 }
@@ -351,7 +351,7 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
     w.manual = w.profile.production()
     if other { forget_database(mut w) }
     for t in 0..w.tabs.len() {
-        w.tabs[t].table.locked = w.profile.read_only
+        w.tabs[t].table.locked = w.locked()
         w.tabs[t].table.refresh()
     }
     w.sidebar.cursor = .None
@@ -473,6 +473,8 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
     w.context = .None
     w.to_open = []
     w.catalog_changed = false
+    w.session_locked = false
+    w.settings_touched = false
     let dialog = std.mem.replace(mut w.dialog, .Closed)
     match move dialog {
         .GiveUp | .Confirm { .. } | .Review { .. } | .CopyAs { .. } | .Export { .. } | .Import { .. } | .Ddl { .. } => {}
@@ -674,7 +676,11 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             w.tabs[i].table.loaded = job
             close_copy(mut w, tab)
             let wanted = std.mem.replace(mut w.tabs[i].table.wanted, .Data)
-            if wanted != .Data && w.active == i { open_for(mut x, mut w, i, wanted) }
+            if wanted != .Data && w.active == i {
+                // The name may have come to mean another table while this one was read.
+                if !app.is_oid(w.tabs[i].table.wanted_oid) || w.tabs[i].table.rel.oid != w.tabs[i].table.wanted_oid { w.tabs[i].table.notice = "Another table has this name now. Nothing was started: choose it again if this is the one you mean" }
+                else { open_for(mut x, mut w, i, wanted) }
+            }
         }
         .Count { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
@@ -721,27 +727,23 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             }
         }
         .DdlCheck => app.ddl_checked(mut x, mut w, job, results, message)
-        .Definition { rel, got } => {
-            if !message.is_empty() || results.is_empty() {
-                w.status = "Its definition could not be read: $message"
-                return
-            }
-            let parts = move got
-            let .Ok(last) = try results.remove(0) else { return }
-            parts.push(move last)
-            read_definition(mut x, mut w, move rel, move parts)
+        .DdlTree => app.tree_arrived(mut w, job, results, message)
+        .WriteState => { if message.is_empty() && !results.is_empty() && !results[0].rows.is_empty() { session_lock(mut w, model.cell(results[0].rows[0], 0) == "on") } }
+        .Definition { rel } => {
+            if !message.is_empty() || results.len() != 5 { w.status = "Its definition could not be read: $message" }
+            else { definition_arrived(mut w, rel, results) }
         }
         .FunctionSource { name, edit } => {
-            if edit && message.is_empty() && !results.is_empty() && !results[0].rows.is_empty() {
-                w.to_open.push("${model.cell(results[0].rows[0], 0).trim_end()};\n")
-            } else if !message.is_empty() || results.is_empty() || results[0].rows.is_empty() {
+            if edit && message.is_empty() && results.len() == 2 && !results[1].rows.is_empty() {
+                w.to_open.push("${model.cell(results[1].rows[0], 0).trim_end()};\n")
+            } else if !message.is_empty() || results.len() != 2 || results[1].rows.is_empty() {
                 w.status = if message.is_empty() { "That function no longer exists" } else { move message }
             } else if w.dialog is .Closed {
-                w.dialog = .Value { title: name.clone(), text: model.cell(results[0].rows[0], 0), sql: true }
+                w.dialog = .Value { title: name.clone(), text: model.cell(results[1].rows[0], 0), sql: true }
             }
         }
-        .Ddl { op, schema, table, name, kind } => {
-            let done = app.Ddl { op, schema: schema.clone(), table: table.clone(), name: name.clone(), kind: kind.clone() }
+        .Ddl { op, schema, table, name, kind, oid } => {
+            let done = app.Ddl { op, schema: schema.clone(), table: table.clone(), name: name.clone(), kind: kind.clone(), oid: oid.clone() }
             app.ddl_done(mut x, mut w, done, job, message, unknown, notices)
         }
         .Tx => w.status = move message
@@ -757,6 +759,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         .Identity => {
             let said = if message.is_empty() && results.len() == 2 && !results[1].rows.is_empty() { model.cell(results[1].rows[0], 0) } else { "" }
             let enforced = !results.is_empty() && !results[0].rows.is_empty() && model.cell(results[0].rows[0], 0) == "on"
+            if !results.is_empty() && !results[0].rows.is_empty() { session_lock(mut w, model.cell(results[0].rows[0], 1) == "on") }
             if w.profile.read_only && !enforced { w.status = app.NOT_ENFORCED }
             w.server = if said.is_empty() { "?$job" } else { move said }
         }
@@ -799,24 +802,38 @@ priv fn close_copy(mut w: app.Win, tab: u64) {
     if w.context is .Some(c) && (c.target is .Row { tab: t, .. } && t == tab || c.target is .Header { tab: h, .. } && h == tab) { w.context = .None }
 }
 
-/// The next thing to read for a relation's definition, or the definition once all is
-/// there. It is asked for by oid throughout, and written with the name it has now.
-priv fn read_definition(mut x: app.Ctx, mut w: app.Win, move rel: model.Relation, move got: Vec<dbcore.ResultSet>) {
-    if got.len() == 1 && got[0].rows.is_empty() {
+/// Takes what the server says about writing, and lets the open tables follow.
+priv fn session_lock(mut w: app.Win, on: bool) {
+    if w.session_locked == on { return }
+    w.session_locked = on
+    for t in 0..w.tabs.len() {
+        w.tabs[t].table.locked = w.locked()
+        if w.tabs[t].kind is .Table { w.tabs[t].table.refresh() }
+    }
+}
+
+/// Asks for a relation's definition by oid; it is written with the name it has by then.
+priv fn read_definition(mut x: app.Ctx, w: app.Win, move rel: model.Relation) {
+    if !app.is_oid(rel.oid) { return }
+    let sql = model.spelled_out([model.NAME_SQL, model.STRUCTURE_SQL, model.COLUMNS_SQL, model.KEYS_SQL], rel.oid)
+    let _ = app.send(mut x, w, w.meta_key(), .Catalog, dbcore.Statement { sql }, .Definition { rel: move rel })
+}
+
+priv fn read_routine(mut x: app.Ctx, w: app.Win, oid: str, name: str, edit: bool) {
+    let sql = model.spelled_out([model.FUNCTION_SQL], oid)
+    let _ = app.send(mut x, w, w.meta_key(), .Catalog, dbcore.Statement { sql }, .FunctionSource { name: name.clone(), edit })
+}
+
+priv fn definition_arrived(mut w: app.Win, rel: model.Relation, got: Vec<dbcore.ResultSet>) {
+    if got[1].rows.is_empty() {
         w.status = "${rel.schema}.${rel.name} no longer exists"
         return
     }
-    if got.len() < 4 {
-        let sql: str = if got.is_empty() { model.NAME_SQL } else if got.len() == 1 { model.STRUCTURE_SQL } else if got.len() == 2 { model.COLUMNS_SQL } else { model.KEYS_SQL }
-        let oid = rel.oid.clone()
-        let _ = app.catalog(mut x, w, sql, [.Some(move oid)], .Definition { rel: move rel, got: move got })
-        return
-    }
-    let row = got[0].rows[0].clone()
+    let row = got[1].rows[0].clone()
     let now = model.Relation { oid: rel.oid.clone(), schema: model.cell(row, 0), name: model.cell(row, 1), kind: model.cell(row, 2) }
-    let parts = model.parse_structure(got[1])
+    let parts = model.parse_structure(got[2])
     if now.kind == "v" || now.kind == "m" { w.to_open.push(model.view_source(now, model.cell(row, 3), parts)) }
-    else { w.to_open.push("-- Rebuilt from the catalog, to be read or copied. Running it makes a new table.\n${model.ddl(now, model.parse_meta(got[2], got[3]), parts)}") }
+    else { w.to_open.push("-- Rebuilt from the catalog, to be read or copied. Running it makes a new table.\n${model.ddl(now, model.parse_meta(got[3], got[4]), parts)}") }
 }
 
 /// What the table in tab `i` was opened for. Its columns must have been read.
@@ -833,12 +850,16 @@ priv fn open_for(mut x: app.Ctx, mut w: app.Win, i: u64, to: app.OpenFor) {
 }
 
 priv fn open_table(mut x: app.Ctx, mut w: app.Win, move rel: model.Relation, to: app.OpenFor) {
+    let meant = rel.oid.clone()
     open_relation(mut x, mut w, move rel)
     let i = w.active
     if i >= w.tabs.len() { return }
     table_act(mut x, mut w, .ShowStructure { on: to == .Structure })
     if to == .Data || to == .Structure { return }
-    if w.tabs[i].table.loading || w.tabs[i].table.meta is .None { w.tabs[i].table.wanted = to }
+    if w.tabs[i].table.loading || w.tabs[i].table.meta is .None {
+        w.tabs[i].table.wanted = to
+        w.tabs[i].table.wanted_oid = meant
+    }
     else { open_for(mut x, mut w, i, to) }
 }
 
@@ -988,7 +1009,10 @@ priv fn open_arrived(mut x: app.Ctx, mut w: app.Win, mut cmds: ui.Cmds<app.Msg>)
 /// Tells servers apart, and databases on one.
 /// Whether the server took the read-only setting: a pooler may drop it. Asked
 /// first, since the other question may be refused.
-priv const READ_ONLY_SQL: str = "select pg_catalog.current_setting('default_transaction_read_only')"
+priv const READ_ONLY_SQL: str = "select pg_catalog.current_setting('default_transaction_read_only'), pg_catalog.current_setting('transaction_read_only')"
+
+/// The same outside a transaction, and of the open one inside. A standby says `on` too.
+priv const WRITE_STATE_SQL: str = "select pg_catalog.current_setting('transaction_read_only')"
 
 pub const NOT_ENFORCED: str = "The server does not enforce read-only here (a pooler may drop the setting): only what plainly writes is refused, not what a function does"
 
@@ -1154,8 +1178,15 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             // What a transaction showed may be gone with it (an apply reloads for itself).
             let stale = !key.meta && !(p.purpose is .Apply) && ((was_open && tx is .Idle) || rolled_back)
             let unknown = if key.meta { "" } else { app.unknown_outcome_of(p, results) }
+            let touched = p.settings
             match move p { app.Pending { purpose, .. } => finished(mut s.ctx, mut s.windows[i], move purpose, job, move results, notices, ms, unknown) }
             if stale { reload_tables(mut s.ctx, mut s.windows[i]) }
+            // Whether it can write may have changed, or be changed back by the transaction's end.
+            if !key.meta && s.windows[i].conn is .Connected {
+                let over = was_open && tx is .Idle && (s.windows[i].settings_touched || s.windows[i].session_locked)
+                if (touched || over) && !(tx is .Failed) { let _ = app.command(mut s.ctx, s.windows[i], .Catalog, WRITE_STATE_SQL, .WriteState) }
+                s.windows[i].settings_touched = (touched || s.windows[i].settings_touched) && !(tx is .Idle)
+            }
             // The lists are read on another connection, which sees what is saved.
             if !key.meta && s.windows[i].catalog_changed && tx is .Idle { refresh_catalog(mut s.ctx, mut s.windows[i]) }
         }
@@ -2096,11 +2127,11 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             open_table(mut s.ctx, mut s.windows[i], move rel, to)
             if s.windows[i].dialog is .Closed { focus_active(s.windows[i], mut cmds) } else { cmds.focus(app.path_field_id()) }
         }
-        .OpenDefinition { rel } => { if s.windows[i].conn is .Connected { read_definition(mut s.ctx, mut s.windows[i], move rel, []) } }
-        .OpenRoutine { oid, name } => { if s.windows[i].conn is .Connected { let _ = app.catalog(mut s.ctx, s.windows[i], model.FUNCTION_SQL, [.Some(oid.clone())], .FunctionSource { name: name.clone(), edit: true }) } }
+        .OpenDefinition { rel } => { if s.windows[i].conn is .Connected { read_definition(mut s.ctx, s.windows[i], move rel) } }
+        .OpenRoutine { oid, name } => { if s.windows[i].conn is .Connected { read_routine(mut s.ctx, s.windows[i], oid, name, true) } }
         .NewObject { kind, schema } => new_query_tab(mut s.ctx, mut s.windows[i], app.template(kind, schema), "", mut cmds)
         .AskDdl { op, on } => {
-            app.ask_ddl(mut s.windows[i], op, on)
+            app.ask_ddl(mut s.ctx, mut s.windows[i], op, on)
             // Never on the button that does it.
             cmds.focus(app.dialog_id().child(if op is .RenameSchema | .RenameTable | .RenameRoutine { "value" } else { "actions" }))
         }
@@ -2580,7 +2611,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .Cancel => {
             // The program in front is what is meant, not a statement behind it.
-            if s.windows[i].dialog is .Dump { dump } && dump.running { app.stop_dump(mut s.ctx, mut s.windows[i]) } else { cancel(mut s.ctx, mut s.windows[i]) }
+            if s.windows[i].dialog is .Dump { dump } && dump.running { app.stop_dump(mut s.ctx, mut s.windows[i]) } else if !app.call_off(mut s.windows[i]) { cancel(mut s.ctx, mut s.windows[i]) }
         }
         .ShowResult { index } => {
             let t = s.windows[i].active
@@ -2904,11 +2935,12 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             app.open_ddl(mut s, i, op)
             if s.windows[i].dialog is .Ddl { .. } { cmds.focus(app.dialog_id().child("name")) }
         }
-        .DdlSchema { text } => edit_ddl(mut s.windows[i], { mut d => { d.schema = text.clone(); d.oid = ""; d.kind = "" } })
-        .DdlTable { text } => edit_ddl(mut s.windows[i], { mut d => d.table = text.clone() })
-        .DdlName { text } => edit_ddl(mut s.windows[i], { mut d => { d.name = text.clone(); d.oid = ""; d.kind = "" } })
+        .DdlSchema { text } => edit_ddl(mut s.windows[i], { mut d => { d.schema = text.clone(); by_name(mut d) } })
+        .DdlTable { text } => edit_ddl(mut s.windows[i], { mut d => { d.table = text.clone(); by_name(mut d) } })
+        .DdlName { text } => edit_ddl(mut s.windows[i], { mut d => { d.name = text.clone(); if !d.op.on_column() { by_name(mut d) } } })
         .DdlValue { text } => edit_ddl(mut s.windows[i], { mut d => d.value = text.clone() })
         .DdlFlag => edit_ddl(mut s.windows[i], { mut d => d.flag = !d.flag })
+        .DdlTree => edit_ddl(mut s.windows[i], { mut d => d.all = !d.all })
         .DdlRun => app.run_ddl(mut s.ctx, mut s.windows[i])
         .ToggleObjects { schema, kind } => toggle_objects(mut s.ctx, mut s.windows[i], schema, kind)
         .ShowObject { schema, kind, oid } => {
@@ -2917,7 +2949,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 for o in s.windows[i].sidebar.objects[n].items {
                     if o.oid != oid { continue }
                     if kind == "Functions" {
-                        let _ = app.catalog(mut s.ctx, s.windows[i], model.FUNCTION_SQL, [.Some(oid.clone())], .FunctionSource { name: o.name.clone() })
+                        read_routine(mut s.ctx, s.windows[i], oid, o.name, false)
                     } else {
                         s.windows[i].dialog = .Value { title: o.name.clone(), text: o.detail.clone() }
                     }
@@ -3163,6 +3195,13 @@ priv fn accept_completion(mut s: app.App, i: u64, index: Option<u64>, mut cmds: 
     let name = c.all[found[n]].text.clone()
     app.editor_message(mut s.ctx, mut s.windows[i], t, editor.Msg { act: .Select { anchor: c.from, caret: c.caret } })
     app.editor_message(mut s.ctx, mut s.windows[i], t, editor.Msg { act: .Insert { text: move name } })
+}
+
+/// A name was typed, so the name is what is meant, and no longer what was in front.
+priv fn by_name(mut d: app.Ddl) {
+    d.oid = ""
+    d.kind = ""
+    d.unknown = false
 }
 
 /// A change to the form: what was agreed to before is no longer what would run.

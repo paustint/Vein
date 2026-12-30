@@ -123,7 +123,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | ID | P | Requirement |
 |---|---|---|
 | DDL-01 | P2 | Create/alter/drop schema, table, column, index with SQL preview |
-| DDL-02 | P1 | Rename, drop and truncate from an object's menu: exact SQL, asked first, CASCADE only when ticked, only on the very object that was picked, nothing on read-only connections |
+| DDL-02 | P1 | Rename, drop and truncate from an object's menu: exact SQL, asked first, CASCADE only when ticked, only on the very object that was picked (checked under a lock, in the statement's own transaction), inheriting tables and partitions named and agreed to, nothing on read-only connections or sessions |
 | DDL-03 | P1 | Analyze, vacuum, reindex, refresh materialized view: stoppable, never inside a transaction that would refuse them |
 
 ## Performance budgets (PERF)

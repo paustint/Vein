@@ -16,7 +16,7 @@ pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
         w.tabs[i].table.notice = "Not connected"
         return
     }
-    if w.profile.read_only {
+    if w.locked() {
         w.tabs[i].table.notice = "Not applied: this connection is read-only"
         return
     }

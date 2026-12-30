@@ -7,6 +7,14 @@ priv fn metadata(w: app.Win) -> dbcore.ConnKey { dbcore.ConnKey { window: w.id, 
 pub fn Win.session_key(w: app.Win) -> dbcore.ConnKey { session(w) }
 pub fn Win.meta_key(w: app.Win) -> dbcore.ConnKey { metadata(w) }
 
+/// Whether running it may change if the session can write. A guess on the safe side: all it
+/// costs is a question to the server.
+priv fn touches_settings(sql: str) -> bool {
+    let text = sql.lower()
+    for word in ["read_only", "read only", "read write", "set_config", "reset", "discard", "characteristics", "authorization"] { if text.contains(word) { return true } }
+    false
+}
+
 /// Queues one statement and returns its job id.
 pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Origin, move statement: dbcore.Statement, move purpose: app.Purpose) -> u64 {
     let job = x.new_job()
@@ -28,7 +36,8 @@ pub fn send(mut x: app.Ctx, w: app.Win, key: dbcore.ConnKey, origin: dbcore.Orig
         statement.in_tx = !(origin is .Data) && !app.leaves_tx_alone(controls) && open
         statement.no_cancel = sqltext.tx_only(controls)
     }
-    x.pending.push(app.Pending { job, win, purpose: move purpose, meta: key.meta, opens, saves, commit, no_cancel: statement.no_cancel, opens_inside })
+    let settings = !key.meta && (origin is .User | .System) && touches_settings(statement.sql)
+    x.pending.push(app.Pending { settings, job, win, purpose: move purpose, meta: key.meta, opens, saves, commit, no_cancel: statement.no_cancel, opens_inside })
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Run { key, job, origin, statement: move statement } })
     job
 }

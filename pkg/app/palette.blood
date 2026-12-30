@@ -73,12 +73,14 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     if table {
         item(mut out, "Apply staged changes…", "cmd-S", .Review)
         item(mut out, "Discard staged changes", "", .Discard)
-        item(mut out, "Insert row", "", .InsertRow)
-        item(mut out, "Duplicate row", "", .DuplicateRow)
-        item(mut out, "Delete rows", "cmd-Backspace", .DeleteRows)
-        item(mut out, "Set cell to NULL", "", .SetNull)
+        if !w.locked() {
+            item(mut out, "Insert row", "", .InsertRow)
+            item(mut out, "Duplicate row", "", .DuplicateRow)
+            item(mut out, "Delete rows", "cmd-Backspace", .DeleteRows)
+            item(mut out, "Set cell to NULL", "", .SetNull)
+            item(mut out, "Import CSV or JSON…", "", .ImportDialog)
+        }
         item(mut out, "Undo the last staged change", "cmd-Z", .Undo)
-        item(mut out, "Import CSV or JSON…", "", .ImportDialog)
         item(mut out, "Next page", "", .NextPage)
         item(mut out, "Previous page", "", .PrevPage)
         item(mut out, "Reload page", "", .Reload)
@@ -200,8 +202,8 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
             item(mut out, "New materialized view in $home", "", .NewObject { kind: .MatView, schema: home.clone() })
             item(mut out, "New function in $home", "", .NewObject { kind: .Function, schema: home.clone() })
             item(mut out, "New procedure in $home", "", .NewObject { kind: .Procedure, schema: home.clone() })
+            for op in app.DDL_OPS { item(mut out, "${app.ddl_title(op)}…", "", .OpenDdl { op }) }
         }
-        for op in app.DDL_OPS { item(mut out, "${app.ddl_title(op)}…", "", .OpenDdl { op }) }
         item(mut out, "Dump with pg_dump…", "", .DumpDialog { restore: false })
         item(mut out, "Restore a dump…", "", .DumpDialog { restore: true })
         item(mut out, "Objects: list ${model.EXTENSIONS}", "", .ToggleObjects { schema: "", kind: model.EXTENSIONS.clone() })

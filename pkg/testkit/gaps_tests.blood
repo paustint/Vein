@@ -330,7 +330,7 @@ OpenCell=View cell value;SwapValue=tab;CellSave=key;CellNull=tab;CellEmpty=tab;C
 NameText=field;NameAccept=key;FolderText=field;FolderAccept=key
 DumpPath=field;DumpCycleFormat=tab;DumpCycleContent=tab;DumpRun=tab;DumpStop=tab
 Browse=tab;ImportDelimiter=tab;ImportTarget=tab;DialogPath=field;Import=key;Export=tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab
-DdlSchema=field;DdlTable=field;DdlName=field;DdlValue=field;DdlFlag=tab;DdlRun=tab
+DdlSchema=field;DdlTable=field;DdlName=field;DdlValue=field;DdlFlag=tab;DdlTree=tab;DdlRun=tab
 QueryLogText=field;QueryLogMove=key;QueryLogAccept=key;UseQuery=key
 CompleteText=field;CompleteMove=key;CompleteAccept=key;CompletePick=key;CompleteClose=key
 """
