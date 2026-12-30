@@ -160,6 +160,9 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     item(mut out, "Scroll the sidebar down", "PageDown", .PageSidebar { pages: 1 })
     item(mut out, "Scroll the sidebar up", "PageUp", .PageSidebar { pages: -1 })
     item(mut out, "Show or hide the statement log", "cmd-shift-L", .ToggleLog)
+    item(mut out, "Log: taller", "", .LogBy { delta: 88.0 })
+    item(mut out, "Log: shorter", "", .LogBy { delta: -88.0 })
+    item(mut out, "Log: put its height back", "", .LogBy { delta: 0.0 })
     if w.show_log {
         let back = std.f32.min(w.log_back + 7.0, s.log.len().to_f32())
         item(mut out, "Log: older statements", "", .LogScroll { back, grab: .None })

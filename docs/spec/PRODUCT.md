@@ -88,6 +88,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | SQL-09 | P1 | Schema-aware autocomplete from loaded catalog |
 | SQL-10 | P1 | EXPLAIN view; formatter |
 | SQL-11 | P1 | Find and replace in the editor |
+| SQL-12 | P1 | What Run would send is highlighted before it runs, and is exactly what is sent; a selection stands out more, with its statement still marked |
 
 ## Logging (LOG)
 | ID | P | Requirement |
@@ -95,6 +96,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | LOG-01 | P0 | Every statement sent is logged: time, connection, origin (user / app catalog / edit), duration, rows, error |
 | LOG-02 | P0 | Log panel with filter by origin; log also written to a JSONL file with rotation |
 | LOG-03 | P1 | Searchable query history; reopen into a scratch tab |
+| LOG-04 | P1 | Log panel can be dragged taller and shorter; the height is remembered |
 
 ## Copy, export, import (IO)
 | ID | P | Requirement |

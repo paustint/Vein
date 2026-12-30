@@ -334,6 +334,14 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
         settle(mut h, mut s)
         // `VEIN_TYPE` is typed after it, which offers names as typing does.
         if setting("TYPE") is .Some(more) { apply(mut s, .Editor { tab, msg: editor.Msg { act: .Insert { text: more.clone() } } }) }
+        // `VEIN_SELECT=5-20` selects those bytes of it; twice the same puts the caret there.
+        if setting("SELECT") is .Some(range) {
+            let ends = std.text.split(range, "-")
+            let from: Option<u64> = try std.num.parse_u64(ends[0])
+            let to: Option<u64> = try std.num.parse_u64(ends[ends.len() - 1])
+            apply(mut s, .Editor { tab, msg: editor.Msg { act: .Focus } })
+            apply(mut s, .Editor { tab, msg: editor.Msg { act: .Select { anchor: from ?? 0, caret: to ?? 0 } } })
+        }
     }
     if setting("PALETTE") is .Some(text) {
         apply(mut s, .OpenPalette)

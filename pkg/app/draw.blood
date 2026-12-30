@@ -240,6 +240,51 @@ priv fn editor_top(w: app.Win) -> f32 {
     bars_end(w) + theme.TABS_H + 1.0 + theme.TOOLBAR_H + 1.0 + find + 6.0
 }
 
+/// The most the editor can have of a window `h` tall and leave its results in sight.
+pub fn editor_room(w: app.Win, h: f32) -> f32 {
+    let log: f32 = if w.show_log { app.SPLIT_H + app.log_height(w) } else { 0.0 }
+    std.f32.max(h - (editor_top(w) - 6.0) - log - theme.STATUS_H - 1.0 - app.SPLIT_H - RESULTS_LEAST, EDITOR_LEAST)
+}
+
+/// The line that says how the statement went, and a row or two.
+priv const RESULTS_LEAST: f32 = 90.0
+priv const EDITOR_LEAST: f32 = 60.0
+
+/// The statement log: its filters, and at first eight lines.
+pub const LOG_H: f32 = theme.TOOLBAR_H + 8.0 * app.TEXT_H + LOG_FOOT
+priv const LOG_FOOT: f32 = 4.0
+priv const LOG_LEAST: f32 = theme.TOOLBAR_H + 3.0 * app.TEXT_H + LOG_FOOT
+/// What the tab above the log keeps of the window's height.
+priv const ABOVE_LOG: f32 = 240.0
+
+pub fn log_height(w: app.Win) -> f32 { app.fit_log(w, w.log_h) }
+
+/// `to`, or the nearest height this window has room for.
+pub fn fit_log(w: app.Win, to: f32) -> f32 {
+    let most = w.height - bars_end(w) - theme.TABS_H - 1.0 - theme.STATUS_H - 1.0 - app.SPLIT_H - ABOVE_LOG
+    std.f32.max(std.f32.min(to, most), LOG_LEAST)
+}
+
+priv fn log_rows(height: f32) -> u64 { ((height - theme.TOOLBAR_H - LOG_FOOT) / app.TEXT_H).to_u64() }
+
+pub fn drag_log(mut x: app.Ctx, mut w: app.Win, phase: grid.Phase, y: f32) {
+    match phase {
+        .Down => w.log_edge = .Some(y + app.log_height(w))
+        .Move => if w.log_edge is .Some(foot) { w.log_h = app.fit_log(w, foot - y) }
+        _ => {
+            if std.mem.replace(mut w.log_edge, .None).is_some() { app.keep_log(mut x, w) }
+        }
+    }
+}
+
+/// Windows opened later, in this run or the next, start as tall.
+pub fn keep_log(mut x: app.Ctx, w: app.Win) {
+    let height = std.f32.round(w.log_h).to_u64()
+    if x.prefs.log_height == height { return }
+    x.prefs.log_height = height
+    app.save_prefs(mut x)
+}
+
 /// From the window's right edge to the table's bar.
 priv fn beside_record(w: app.Win) -> f32 { 8.0 + if w.show_record { app.RECORD_W + 1.0 } else { 0.0 } }
 
@@ -561,8 +606,10 @@ priv fn pending_bar(w: app.Win, t: app.TableTab, l: app.Look, mut v: ui.View<app
 
 priv fn log_panel(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     let chosen = s.windows[i].log_origin.clone()
-    app.rule_h(mut v, "log_rule", l)
-    v.col("log", ui.Box { h: .Fixed(theme.TOOLBAR_H + 8.0 * app.TEXT_H + 4.0), style: l.side }) { mut v =>
+    let height = app.log_height(s.windows[i])
+    let rows = log_rows(height)
+    app.edge_handle(mut v, "log_edge", s.windows[i].log_edge.is_some(), s.windows[i].pointer, true, l)
+    v.col("log", ui.Box { h: .Fixed(height), style: l.side }) { mut v =>
         app.bar(mut v, "filters", l.chrome) { mut v =>
             v.text("title", "STATEMENT LOG", l.section)
             for origin in ["", "user", "data", "edit", "catalog", "system"] {
@@ -575,23 +622,21 @@ priv fn log_panel(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         let shown: Vec<u64> = []
         for k in 0..s.log.len() { if chosen.is_empty() || s.log[k].origin == chosen { shown.push(k) } }
         // Kept from its newest line, so what arrives is seen unless it was scrolled back.
-        let most = if shown.len() > LOG_ROWS { (shown.len() - LOG_ROWS).to_f32() } else { 0.0 }
+        let most = if shown.len() > rows { (shown.len() - rows).to_f32() } else { 0.0 }
         let place = app.Scroller { at: std.f32.max(most - s.windows[i].log_back, 0.0), grab: s.windows[i].log_grab }
-        let first = place.first(shown.len(), LOG_ROWS)
-        let tall = LOG_ROWS.to_f32() * app.TEXT_H
+        let first = place.first(shown.len(), rows)
+        let tall = rows.to_f32() * app.TEXT_H
         v.row("list", ui.Box { h: .Fixed(tall) }) { mut v =>
             v.col("rows", ui.Box { h: .Fill, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                for n in first..std.num.min(shown.len(), first + LOG_ROWS) { log_row(mut v, "e${shown[n]}", s.log[shown[n]], l) }
+                for n in first..std.num.min(shown.len(), first + rows) { log_row(mut v, "e${shown[n]}", s.log[shown[n]], l) }
                 if shown.is_empty() { v.row("none", ui.Box { h: .Fixed(app.TEXT_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", "Nothing yet", l.note) } }
             }
-            app.scroller_bar(mut v, "bar", place, shown.len(), LOG_ROWS, tall, theme.SIDEBAR)
+            app.scroller_bar(mut v, "bar", place, shown.len(), rows, tall, theme.SIDEBAR)
         }
         let count = shown.len()
-        v.on_input({ move e => if place.input(e, count, LOG_ROWS, app.TEXT_H, tall) is .Some(to) { .Send(.LogScroll { back: most - to.at, grab: to.grab }) } else { .Pass } })
+        v.on_input({ move e => if place.input(e, count, rows, app.TEXT_H, tall) is .Some(to) { .Send(.LogScroll { back: most - to.at, grab: to.grab }) } else { .Pass } })
     }
 }
-
-priv const LOG_ROWS: u64 = 8
 
 /// A statement of the log in columns; a click shows it whole.
 priv fn log_row(mut v: ui.View<app.Act>, key: str, e: dbcore.LogEntry, l: app.Look) {

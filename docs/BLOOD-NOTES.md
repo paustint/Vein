@@ -100,3 +100,4 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `v.measure_text` needs `mut v`, so a helper that measures takes `mut v: ui.View<Msg>`.
 - `/bin/sh` gives a program started with `&` an empty stdin and an ignored SIGINT. Pass stdin on as `{ cmd <&3 3<&- & } 3<&0`; psql, pg_dump and pg_restore set their own SIGINT handler.
 - Tests run in parallel against one server: never connect to `template1`, and never run two suites at once (database names are fixed).
+- A faint alpha paints stronger than its number (probably blended in linear light): white at 4 % on near-black shows as a clear grey. Use opaque theme colours for faint grounds, and look at a screenshot.

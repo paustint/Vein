@@ -86,6 +86,22 @@ priv fn column_of(text: str, from: u64, at: u64) -> u64 {
     col
 }
 
+/// The same, but no further than column `most`, however long the line is.
+priv fn column_within(text: str, from: u64, at: u64, most: u64) -> u64 {
+    let i = from
+    let col: u64 = 0
+    while i < at && col < most {
+        col += cell_width(text, i, col)
+        i = step_right(text, i)
+    }
+    std.num.min(col, most)
+}
+
+priv fn is_blank(text: str, from: u64, to: u64) -> bool {
+    for i in from..to { if text.byte(i) != ' ' && text.byte(i) != '\t' { return false } }
+    true
+}
+
 /// Byte offset in `[from, to]` of the last grapheme edge at or before column `goal`.
 priv fn byte_at_column(text: str, from: u64, to: u64, goal: u64) -> u64 {
     let i = from

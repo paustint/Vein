@@ -11,6 +11,8 @@ pub const CHROME: u32 = 0x1a1a1d
 pub const RAISED: u32 = 0x212125
 pub const HOVER: u32 = 0x29292e
 pub const SELECTION: u32 = 0x33333b
+/// Under the statement that Run would send.
+pub const STATEMENT: u32 = 0x2b2b35
 // Lines.
 pub const SEPARATOR: u32 = 0x303034
 pub const GRID_RULE: u32 = 0x242428

@@ -28,6 +28,12 @@ cmd-F columns, cmd-E WHERE, cmd-K filter by cell (cmd-shift-K exclude),
 cmd-B follow foreign key, cmd-I record sidebar, cmd-shift-C copy special,
 cmd-shift-[ and ] previous/next tab.
 
+In the editor the statement that Run would send stands on a faint block: whole lines, but only
+its own characters where a line holds something else too. Nothing to run, no block. A selection is
+what Run sends and has the accent's colour; the statement it begins in keeps the block. The caret's
+line is marked in the gutter only. The log's upper edge drags like the split; a double-click puts
+either back.
+
 In the schema filter: up/down choose, Enter expands, cmd-Enter pins, cmd-Backspace
 hides. The filter takes words (any may match), `*` globs and `-word` exclusions.
 

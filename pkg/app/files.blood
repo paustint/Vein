@@ -58,7 +58,7 @@ pub fn save_over(mut x: app.Ctx, mut w: app.Win, i: u64, disk: str) {
 pub fn reloaded(mut t: app.QueryTab, text: str) {
     let next = editor.State.new(text)
     t.editor = move next
-    t.spans = app.highlight(t.editor.text_lf())
+    t.take_in()
     app.look_again(mut t)
     t.conflicted = false
     t.unsaved = false

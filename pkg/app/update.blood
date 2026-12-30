@@ -3,7 +3,9 @@ namespace app
 priv fn blank_table(move rel: model.Relation) -> app.TableTab { app.TableTab { rel } }
 
 priv fn blank_query(text: str) -> app.QueryTab {
-    app.QueryTab { editor: editor.State.new(text), spans: app.highlight(text) }
+    let q = app.QueryTab { editor: editor.State.new(text) }
+    q.take_in()
+    move q
 }
 
 pub fn body_id() -> ui.Id { ui.key("win").child("all").child("page").child("cols").child("main").child("body") }
@@ -1635,7 +1637,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 /// looking around: an act that is not known here must not cost what was typed.
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
-    let looking = act is .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
+    let looking = act is .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
     let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
@@ -2022,12 +2024,19 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             s.windows[i].status = "Copied the plan"
         }
         .SplitDrag { phase, y, h } => {
-            if active_tab(s.windows[i]) is .Some(t) { app.drag_split(mut s.windows[i].tabs[t].query, phase, y, h) }
+            if active_tab(s.windows[i]) is .Some(t) { app.drag_split(mut s.windows[i].tabs[t].query, phase, y, h, app.editor_room(s.windows[i], h)) }
         }
         .SplitBy { delta } => {
             let .Some(t) = active_tab(s.windows[i]) else { return }
             let at = if delta == 0.0 { app.SPLIT } else { s.windows[i].tabs[t].query.split + delta }
             app.set_split(mut s.windows[i].tabs[t].query, at)
+        }
+        .LogDrag { phase, y } => app.drag_log(mut s.ctx, mut s.windows[i], phase, y)
+        .LogBy { delta } => {
+            s.windows[i].show_log = true
+            s.windows[i].log_edge = .None
+            s.windows[i].log_h = if delta == 0.0 { app.LOG_H } else { app.fit_log(s.windows[i], app.log_height(s.windows[i]) + delta) }
+            app.keep_log(mut s.ctx, s.windows[i])
         }
         .Browse => {
             if app.file_question(s.windows[i]) is .Some(ask) { s.ctx.outbox.push(app.Effect.Pick { ask: app.PickFile { win: ask.win, save: ask.save, title: ask.title.clone(), name: ask.name.clone(), kinds: ask.kinds.clone() } }) }
@@ -2521,7 +2530,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 .Some(body) => {
                     let next = editor.State.new(body)
                     s.windows[i].tabs[t].query.editor = move next
-                    s.windows[i].tabs[t].query.spans = app.highlight(s.windows[i].tabs[t].query.editor.text_lf())
+                    s.windows[i].tabs[t].query.take_in()
                 }
                 // The file is gone: there is nothing to bring back.
                 .None => close_tab(mut s.windows[i], t)

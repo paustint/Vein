@@ -251,3 +251,29 @@ test "[PERF-06] three windows with a table each stay under 200 MB and leave noth
         }
     }
 }
+
+test "[SQL-12] moving about in a big file does not read it all again" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("postgres")
+        t.cmd('t')
+        let text = ""
+        for n in 0..30000 { text.push("select $n as number, 'some text' as words;\n") }
+        let t0 = std.perf.now_ns()
+        t.type_text(text)
+        let edit = perf.since_us(t0)
+        let samples: Vec<u64> = []
+        for _ in 0..60 {
+            let t1 = std.perf.now_ns()
+            t.key(.Up)
+            samples.push(perf.since_us(t1))
+        }
+        let w = t.s.app.windows[0]
+        assert w.tabs[w.active].query.run_block().is_some()
+        perf.note("SQL-12 paste of ${text.len() / 1000} kB: ${perf.ms(edit)} ms")
+        perf.budget("SQL-12 caret moved in it, to a built frame", samples, 4)
+    }
+}

@@ -16,6 +16,15 @@ pub fn highlight(text: str) -> Vec<editor.Span> {
     [editor.Span { start: t.start, end: t.end, kind: span_kind(t.kind) } for t in sqltext.tokenize(text)]
 }
 
+/// Takes in the editor's text after it changed: its colours, and where its statements are.
+/// Whatever changes the text calls this, so that drawing never has to read it all.
+pub fn QueryTab.take_in(mut q: app.QueryTab) {
+    let text = q.editor.text_lf().to_owned()
+    let tokens = sqltext.tokenize(text)
+    q.spans = [editor.Span { start: t.start, end: t.end, kind: span_kind(t.kind) } for t in tokens]
+    q.statements = sqltext.statements_of(text, tokens)
+}
+
 /// The words of the statement, lowercased; strings and comments are not words.
 priv fn words(sql: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -155,21 +164,36 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
 /// The selection is what to run, unless it is only the match the find bar stands on.
 priv fn QueryTab.runs_selection(q: app.QueryTab) -> bool { q.editor.has_selection() && q.at_match().is_none() }
 
+/// What Run sends: the selection, else the statement at the caret. Run, Explain and the
+/// highlight in the editor all ask here, so that they cannot differ.
+pub fn QueryTab.run_target(q: app.QueryTab) -> Option<sqltext.Statement> {
+    if q.runs_selection() {
+        return .Some(sqltext.Statement { start: std.num.min(q.editor.caret(), q.editor.anchor()), end: std.num.max(q.editor.caret(), q.editor.anchor()) })
+    }
+    sqltext.pick_statement(q.statements, q.editor.text_lf(), q.editor.caret())
+}
+
+/// The statement on the faint ground: what Run sends, or the one that a selection, which
+/// has a colour of its own, begins in.
+pub fn QueryTab.run_block(q: app.QueryTab) -> Option<editor.Found> {
+    let .Some(target) = q.run_target() else { return .None }
+    if !q.runs_selection() { return .Some(editor.Found { start: target.start, end: target.end }) }
+    let text = q.editor.text_lf()
+    let at = target.start
+    while at < target.end && (text.byte(at) == ' ' || text.byte(at) == '\n' || text.byte(at) == '\t') { at += 1 }
+    let .Some(s) = sqltext.pick_statement(q.statements, text, at) else { return .None }
+    .Some(editor.Found { start: s.start, end: s.end })
+}
+
 /// Runs, or asks first when the SQL is destructive.
 pub fn request_run(mut x: app.Ctx, mut w: app.Win, i: u64, all: bool) {
-    let text = w.tabs[i].query.editor.text_lf().to_owned()
     let sql = ""
     let at: u64 = 0
-    if w.tabs[i].query.runs_selection() {
-        sql = w.tabs[i].query.editor.selected_text()
-        at = std.num.min(w.tabs[i].query.editor.caret(), w.tabs[i].query.editor.anchor())
-    } else if all {
-        sql = text.clone()
-    } else {
-        if sqltext.statement_at(text, w.tabs[i].query.editor.caret()) is .Some(s) {
-            sql = text[s.start..s.end].clone()
-            at = s.start
-        }
+    if all && !w.tabs[i].query.runs_selection() {
+        sql = w.tabs[i].query.editor.text_lf().to_owned()
+    } else if w.tabs[i].query.run_target() is .Some(s) {
+        sql = w.tabs[i].query.editor.text_lf()[s.start..s.end].clone()
+        at = s.start
     }
     if sql.trim().is_empty() { return }
     let reason = app.hazard_reason(sql, w.profile.production())
@@ -186,14 +210,10 @@ pub const EXPLAIN_ANALYZE: str = "explain (analyze, buffers) "
 /// Shows how the server would run the statement at the cursor. With `analyze` it
 /// is run for real, so one that writes is asked about first.
 pub fn explain(mut x: app.Ctx, mut w: app.Win, i: u64, analyze: bool) {
-    let text = w.tabs[i].query.editor.text_lf().to_owned()
     let sql = ""
     let at: u64 = 0
-    if w.tabs[i].query.runs_selection() {
-        sql = w.tabs[i].query.editor.selected_text()
-        at = std.num.min(w.tabs[i].query.editor.caret(), w.tabs[i].query.editor.anchor())
-    } else if sqltext.statement_at(text, w.tabs[i].query.editor.caret()) is .Some(s) {
-        sql = text[s.start..s.end].clone()
+    if w.tabs[i].query.run_target() is .Some(s) {
+        sql = w.tabs[i].query.editor.text_lf()[s.start..s.end].clone()
         at = s.start
     }
     let statements = sqltext.split_statements(sql)
@@ -295,10 +315,11 @@ pub fn took(ms: u64) -> str {
 /// Moves the edge between the editor and its results, within bounds that leave both of use.
 pub fn set_split(mut q: app.QueryTab, to: f32) { q.split = std.f32.min(std.f32.max(to, app.SPLIT_LEAST), app.SPLIT_MOST) }
 
-pub fn drag_split(mut q: app.QueryTab, phase: grid.Phase, y: f32, h: f32) {
+/// `room` is the most the editor can have of a window `h` tall.
+pub fn drag_split(mut q: app.QueryTab, phase: grid.Phase, y: f32, h: f32, room: f32) {
     if h <= 0.0 { return }
     match phase {
-        .Down => q.split_grab = .Some(y - q.split * h)
+        .Down => q.split_grab = .Some(y - std.f32.min(q.split * h, room))
         .Move => if q.split_grab is .Some(at) { app.set_split(mut q, (y - at) / h) }
         _ => q.split_grab = .None
     }
@@ -326,7 +347,7 @@ pub fn editor_message(mut x: app.Ctx, mut w: app.Win, i: u64, move msg: editor.M
     }
     if w.tabs[i].query.editor.revision() == before { return }
     let _ = editor.update(mut w.tabs[i].query.editor, editor.Msg { act: .ClearError })
-    w.tabs[i].query.spans = app.highlight(w.tabs[i].query.editor.text_lf())
+    w.tabs[i].query.take_in()
     app.look_again(mut w.tabs[i].query)
     let fresh = w.tabs[i].query.file.is_empty()
     if fresh {

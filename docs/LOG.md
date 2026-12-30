@@ -77,3 +77,10 @@ running. Two other findings are kept as limits; see reviews/2026-12-29-codex-sev
 ## 2026-12-30 mac-app.sh stopped on the icon licence
 It looked in `assets/icons/`, which does not exist; the Lucide licence is `pkg/theme/LUCIDE-LICENSE`, and that is what gets bundled now.
 `scripts/mac-app-test.sh` passes and the built app starts. The full `scripts/check.sh` was not run.
+
+## 2026-12-30 feedback: editor and log
+The statement Run would send is highlighted (SQL-12), and the statement log resizes and remembers its height (LOG-04). A test presses every
+column of a text with comments, a dollar-quoted body and several statements on a line, reads the lit text off the paint, runs, and compares.
+Found on the way: the editor could push its results out of sight when the log took the room below; it now gives way. Statement places and
+colours come from one pass over the text; moving the caret in a 1.4 MB file takes 0.5 ms to a built frame (release).
+`VEIN_SELECT=5-20` selects a range for screenshots. Tests in `testkit/target_tests.blood` and `perf/budget_tests.blood`.

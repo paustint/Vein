@@ -39,6 +39,8 @@ pub struct Prefs {
     pub version: u64 = 1
     /// Of the sidebar, in points; 0 until it has been changed.
     pub side_width: u64 = 0
+    /// The same for the height of the statement log.
+    pub log_height: u64 = 0
     pub connections: Vec<model.ConnPrefs> = []
 }
 

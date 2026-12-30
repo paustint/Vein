@@ -340,35 +340,42 @@ priv fn null_pill(mut v: ui.View<app.Act>, on: bool, name: str, move act: app.Ac
 
 /// The edge between the editor and its results: drag it, or press it twice to put it back.
 priv fn split_handle(q: app.QueryTab, shape: ui.PointerCursor, l: app.Look, mut v: ui.View<app.Act>) {
+    app.edge_handle(mut v, "split", q.split_grab.is_some(), shape, false, l)
+}
+
+/// An edge between what is above and below it. `log` says that it is the statement log's
+/// and not the split's.
+pub fn edge_handle(mut v: ui.View<app.Act>, key: str, held: bool, shape: ui.PointerCursor, log: bool, l: app.Look) {
     let h = v.vp().h
-    let held = q.split_grab.is_some()
-    v.col("split", ui.Box { h: .Fixed(SPLIT_H), align: .Center, justify: .Center, style: l.chrome }) { mut v =>
+    v.col(key, ui.Box { h: .Fixed(SPLIT_H), align: .Center, justify: .Center, style: l.chrome }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, v.vp().w + grid.OVERDRAW, 1.0), fill: theme.rgb(theme.SEPARATOR) })
         let grip = v.style(ui.Style { corners: .Capsule, inherit_hover: true, bg: .Some(theme.rgb(if held { theme.MUTED } else { theme.HEADER_RULE })), hover_bg: .Some(theme.rgb(theme.MUTED)) })
         v.rect("grip", ui.Box { w: .Fixed(32.0), h: .Fixed(3.0), style: grip })
     }
-    v.on_input({ move e => split_input(e, held, shape, h) })
+    v.on_input({ move e => split_input(e, held, shape, h, log) })
 }
 
-priv fn split_input(e: ui.InputEvent, held: bool, shape: ui.PointerCursor, h: f32) -> ui.Reply<app.Act> {
+priv fn moved_edge(log: bool, phase: grid.Phase, y: f32, h: f32) -> app.Act { if log { .LogDrag { phase, y } } else { .SplitDrag { phase, y, h } } }
+
+priv fn split_input(e: ui.InputEvent, held: bool, shape: ui.PointerCursor, h: f32, log: bool) -> ui.Reply<app.Act> {
     let y = e.rect.y + e.y
     match e.kind {
         .Down { button, clicks } => {
             if !(button == .Left) { return .Pass }
-            if clicks == 2 { return .Send(.SplitBy { delta: 0.0 }) }
-            .Send(.SplitDrag { phase: .Down, y, h })
+            if clicks == 2 { return .Send(if log { .LogBy { delta: 0.0 } } else { .SplitBy { delta: 0.0 } }) }
+            .Send(moved_edge(log, .Down, y, h))
         }
         .Move => {
-            if held { return .Send(.SplitDrag { phase: .Move, y, h }) }
+            if held { return .Send(moved_edge(log, .Move, y, h)) }
             if shape == ui.PointerCursor.ResizeNS { .Pass } else { .Send(.Pointer { shape: ui.PointerCursor.ResizeNS }) }
         }
-        .Up { .. } | .Cancel => if held { .Send(.SplitDrag { phase: .Up, y, h }) } else { .Pass }
+        .Up { .. } | .Cancel => if held { .Send(moved_edge(log, .Up, y, h)) } else { .Pass }
         .Leave => if held || shape == ui.PointerCursor.Default { .Pass } else { .Send(.Pointer { shape: ui.PointerCursor.Default }) }
         _ => .Pass
     }
 }
 
-priv const SPLIT_H: f32 = 9.0
+pub const SPLIT_H: f32 = 9.0
 /// Longer values than this do not fit their line of the record sidebar.
 priv const LONG_VALUE: u64 = 60
 
@@ -407,11 +414,11 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     app.rule_h(mut v, "actions_rule", l)
     app.find_bar(tab, t.query, l, mut v)
     // The editor takes the top part; with no results yet it takes everything.
-    let editor_h: ui.Sizing = if t.query.data.columns.is_empty() { .Fill } else { .Fixed(v.vp().h * t.query.split) }
+    let editor_h: ui.Sizing = if t.query.data.columns.is_empty() { .Fill } else { .Fixed(std.f32.min(v.vp().h * t.query.split, app.editor_room(w, v.vp().h))) }
     v.row("editor_area", ui.Box { h: editor_h, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
         editor.gutter_rule(t.query.editor, mut v)
         v.scope("e$tab", { move m: editor.Msg => app.Act.Editor { tab, msg: m } }) { mut c =>
-            editor.draw(t.query.editor, t.query.spans.view_of(), mut c)
+            editor.draw(t.query.editor, t.query.spans.view_of(), mut c, t.query.run_block())
         }
         let rows = if editor_h is .Fixed { pt } { ((pt - 12.0) / editor.LINE_H).to_u64() } else { t.query.editor.rows }
         app.editor_scrollbar(mut v, tab, t.query.editor, t.query.bar_grab, rows)

@@ -76,7 +76,7 @@ the grid and following the macOS setting, a draggable scrollbar.
 ## Query view
 Run (selection or statement; menu has Run all), Stop with elapsed time while running, Format,
 Explain. Editor fills the tab until there are results, then a draggable split. Export sits on the
-results header.
+results header. The statement Run would send stands on `STATEMENT` (`#2B2B35`), a selection on the accent at 42 %.
 
 ## Connect screen
 Saved connections grouped on the left; on the right a form with a permanent label above every field,
