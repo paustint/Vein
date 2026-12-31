@@ -92,13 +92,13 @@ priv fn current_cell(t: app.Tab) -> Option<(u64, str, Option<str>)> {
 /// one-column selection (DATA-04).
 pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
     let .Some(cell) = current_cell(w.tabs[i]) else {
-        w.tabs[i].table.notice = "Select a cell first"
+        w.tabs[i].table.refuse("Select a cell first")
         return
     }
     let picked = w.tabs[i].grid.selection(w.tabs[i].table.data)
     let refused = app.bad_at(w.tabs[i].table.bad, w.tabs[i].grid.cursor.row, cell.0) || (picked is .Some(p) && !p.whole_rows && app.bad_within(w.tabs[i].table.bad, p, []))
     if refused {
-        w.tabs[i].table.notice = "Cannot filter by a value that is ${app.NOT_TEXT}"
+        w.tabs[i].table.refuse("Cannot filter by a value that is ${app.NOT_TEXT}")
         return
     }
     let column = cell.1.clone()
@@ -127,7 +127,7 @@ pub fn filter_by_cell(mut x: app.Ctx, mut w: app.Win, i: u64, exclude: bool) {
     // One filter holds a list of plain values or NULL, not both. Taking only the
     // focused value would keep rows that were asked to go.
     if (nulls > 0 && nulls < picked_rows) || (!listable && values.len() > 1) {
-        w.tabs[i].table.notice = "Not filtered: the selected values cannot be listed together (NULL, or a value with a comma or outer spaces). Select one row, or use WHERE"
+        w.tabs[i].table.refuse("Not filtered: the selected values cannot be listed together (NULL, or a value with a comma or outer spaces). Select one row, or use WHERE")
         return
     }
     let filter = if listable && values.len() > 1 {
@@ -156,21 +156,21 @@ pub fn add_filter(mut x: app.Ctx, mut w: app.Win, i: u64, or_: bool) {
     let everywhere = w.tabs[i].table.filter_everywhere
     let name = if everywhere { "" } else { w.tabs[i].table.filter_column.clone() }
     if !everywhere && !w.tabs[i].table.data.columns.contains(name) {
-        w.tabs[i].table.notice = "No column named $name"
+        w.tabs[i].table.refuse("No column named $name")
         return
     }
     let op = w.tabs[i].table.filter_op
     let value = if op.takes_value() { w.tabs[i].table.filter_value.clone() } else { "" }
     // Every text contains nothing at all: such a filter would do nothing and look like one.
     if value.is_empty() && op is .Contains | .NotContains | .StartsWith | .EndsWith | .Regex | .RegexAnyCase | .NotRegex {
-        w.tabs[i].table.notice = "Type what to look for first"
+        w.tabs[i].table.refuse("Enter a value to search for")
         return
     }
     let next = model.Filter { column: move name, op, value: move value, everywhere, or_ }
     if w.tabs[i].table.filter_edit is .Some(old) {
         let .Some(n) = w.tabs[i].table.filter_numbered(old.id) else {
             w.tabs[i].table.filter_edit = .None
-            w.tabs[i].table.notice = "The filter that was being changed is gone. Add filter adds this one"
+            w.tabs[i].table.refuse("The filter being edited was removed. Press Add filter to add this one")
             return
         }
         next.or_ = w.tabs[i].table.query.filters[n].or_
@@ -271,13 +271,13 @@ pub fn keys_of(t: app.TableTab, col: u64) -> Vec<u64> {
 /// those its column is part of.
 pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64 = 0) {
     let .Some(cell) = current_cell(w.tabs[i]) else {
-        w.tabs[i].table.notice = "Select a cell of a foreign key column first"
+        w.tabs[i].table.refuse("Select a cell of a foreign key column first")
         return
     }
     let column = cell.1.clone()
     let row = w.tabs[i].grid.cursor.row
     if w.tabs[i].table.bad.any({ p => p.row == row }) {
-        w.tabs[i].table.notice = "Cannot follow a reference from a row holding values that are ${app.NOT_TEXT}"
+        w.tabs[i].table.refuse("Cannot follow a reference from a row holding values that are ${app.NOT_TEXT}")
         return
     }
     let filters: Vec<model.Filter> = []
@@ -304,11 +304,11 @@ pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64 = 0) {
         break
     }
     let .Some(rel) = target else {
-        w.tabs[i].table.notice = "$column is not part of a foreign key"
+        w.tabs[i].table.refuse("$column is not part of a foreign key")
         return
     }
     if null {
-        w.tabs[i].table.notice = "This reference is NULL"
+        w.tabs[i].table.refuse("This reference is NULL")
         return
     }
     open_rows(mut x, mut w, rel, move filters)
@@ -342,7 +342,7 @@ pub fn follow_back(mut x: app.Ctx, mut w: app.Win, i: u64, row: u64, nth: u64) {
     if nth >= backs.len() || row >= t.data.rows.len() { return }
     let fk = backs[nth]
     let refused = ""
-    if row >= t.base.len() { refused = "This row is not in the database yet: nothing can point at it" }
+    if row >= t.base.len() { refused = "This row is not saved. Nothing references it" }
     let filters: Vec<model.Filter> = []
     for k in 0..fk.columns.len() {
         let value: Option<str> = .None
@@ -350,16 +350,16 @@ pub fn follow_back(mut x: app.Ctx, mut w: app.Win, i: u64, row: u64, nth: u64) {
             if t.data.columns[c] != fk.targets[k] { continue }
             // As the server has it: what is staged on this row is nothing the others know of.
             value = if row < t.base.len() && c < t.base[row].len() { t.base[row][c].clone() } else { .None }
-            if app.bad_at(t.bad, row, c) { refused = "Cannot look for a value that is ${app.NOT_TEXT}" }
+            if app.bad_at(t.bad, row, c) { refused = "Cannot search for a value that is ${app.NOT_TEXT}" }
         }
         match value {
             .Some(v) => filters.push(model.Filter { column: fk.columns[k].clone(), op: .Eq, value: v.clone() })
-            .None => { if refused.is_empty() { refused = "Nothing can point at this row: ${fk.targets[k]} is NULL" } }
+            .None => { if refused.is_empty() { refused = "Nothing references this row: ${fk.targets[k]} is NULL" } }
         }
     }
     let rel = model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: fk.kind.clone() }
     if !refused.is_empty() {
-        w.tabs[i].table.notice = move refused
+        w.tabs[i].table.refuse(refused)
         return
     }
     open_rows(mut x, mut w, rel, move filters)

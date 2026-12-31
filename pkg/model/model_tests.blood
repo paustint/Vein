@@ -68,9 +68,10 @@ test "[EDIT-02] apply statements bind values, check xmin, and preview safely" {
 test "[EDIT-05] tables without a key, and views, are read-only and say why" {
     let keyless = model.TableMeta { columns: [] }
     assert !model.editable(table(), keyless)
-    assert model.read_only_reason(table(), keyless).contains("primary key")
+    assert (model.fixed_reason(table(), keyless) ?? "").contains("primary key") && model.insertable(table())
+    assert model.fixed_reason(table(), meta()) is .None
     let view = model.Relation { oid: "2", schema: "s", name: "v", kind: "v" }
-    assert !model.editable(view, meta()) && model.read_only_reason(view, meta()).contains("views")
+    assert !model.editable(view, meta()) && !model.insertable(view) && model.read_only_reason(view).contains("views")
     assert !model.page_sql(view, meta(), model.Query {}).text.contains("xmin")
 }
 

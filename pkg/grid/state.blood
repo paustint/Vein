@@ -120,7 +120,7 @@ pub fn State.set_text(mut s: grid.State, d: grid.Data, pt: f32) {
     s.widths = move widths
     s.pt = pt
     let page = s.page_rows(d)
-    s.top = std.num.min(s.top, if d.rows.len() > page { d.rows.len() - page } else { 0 })
+    s.top = std.num.min(s.top, if d.lines() > page { d.lines() - page } else { 0 })
     if !s.cleared && s.cursor.row < d.rows.len() && s.cursor.row >= s.top + page { s.top = s.cursor.row + 1 - page }
 }
 
@@ -226,6 +226,8 @@ pub enum Effect {
     /// Escape with nothing left to collapse: the keyboard goes to the controls.
     Leave
     NearEnd { loaded: u64 }
+    /// The line under the last row was pressed (`Data.more`).
+    MoreRequested
     /// Move keyboard focus here (`grid.apply_focus` does it).
     Focus { id: ui.Id }
     ColumnResized { col: u64, width: f32 }
@@ -391,7 +393,7 @@ pub fn State.full_rows(s: grid.State) -> u64 {
 /// The largest `left` still needed to see the last column in full.
 pub fn State.max_left(s: grid.State, d: grid.Data) -> u64 {
     let vis = s.visible_columns(d)
-    let bar: f32 = if d.rows.len() > s.full_rows() { BAR_W } else { 0.0 }
+    let bar: f32 = if d.lines() > s.full_rows() { BAR_W } else { 0.0 }
     let room = s.view_w - s.gutter(d) - bar
     let p = vis.len()
     let used: f32 = 0.0
@@ -410,13 +412,13 @@ pub fn State.page_rows(s: grid.State, d: grid.Data) -> u64 {
     if n < 1 { 1 } else { n }
 }
 
-pub fn State.has_vbar(s: grid.State, d: grid.Data) -> bool { d.rows.len() > s.page_rows(d) }
+pub fn State.has_vbar(s: grid.State, d: grid.Data) -> bool { d.lines() > s.page_rows(d) }
 
 /// Track length, thumb start and thumb length of the vertical bar.
 pub fn State.vthumb(s: grid.State, d: grid.Data) -> (f32, f32, f32) {
     let under: f32 = if s.max_left(d) > 0 { BAR_W } else { 0.0 }
     let track = std.f32.max(s.view_h - s.header_h() - under, MIN_THUMB)
-    let t = grid.thumb(d.rows.len().to_f64().to_f32(), s.page_rows(d).to_f64().to_f32(), s.top.to_f64().to_f32(), track)
+    let t = grid.thumb(d.lines().to_f64().to_f32(), s.page_rows(d).to_f64().to_f32(), s.top.to_f64().to_f32(), track)
     (track, t.0, t.1)
 }
 

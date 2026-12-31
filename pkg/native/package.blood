@@ -1,0 +1,16 @@
+/// What only C can do for the app: watch the main thread for stalls, record a crash, and
+/// show a macOS file panel without waiting for it.
+Package {
+    name: "native"
+    deps: []
+    ffi: Ffi {
+        symbols: ["vein_native_*"]
+        common: Link { include_dirs: ["."] }
+        linux: Link { c_sources: ["watch.c"], c_flags: ["-std=gnu11", "-Wall", "-Wextra"], libs: ["pthread"] }
+        macos: Link {
+            c_sources: ["watch.c", "panel_mac.m"]
+            c_flags: ["-std=gnu11", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Foundation", "UniformTypeIdentifiers"]
+        }
+    }
+}

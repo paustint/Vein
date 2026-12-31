@@ -1,0 +1,662 @@
+/// What the first days of real use asked for: how much there is, what was refused and why,
+/// one outline at a time, passwords, files that cannot be read, the app log, the wording.
+namespace testkit
+
+priv const FB_ITEM: str = "create table shop.item(id int primary key, name text); insert into shop.item select n, 'item-' || n from generate_series(1, 1250) n; analyze shop.item"
+
+priv fn fb_table(t: testkit.Harness) -> view app.TableTab from t {
+    let w = t.s.app.windows[t.window()]
+    w.tabs[w.active].table
+}
+
+priv fn fb_rect(t: testkit.Harness, id: ui.Id) -> ui.Rect {
+    let .Some(r) = t.w.rect_of(id) else {
+        let _ = dbg(t.screen())
+        assert false
+        return ui.Rect.zero()
+    }
+    r
+}
+
+priv fn fb_style(t: testkit.Harness, id: ui.Id) -> ui.Style {
+    let .Some(k) = t.w.slab.v.decl.find(id) else {
+        assert false
+        return ui.Style {}
+    }
+    t.w.slab.v.decl.styles[t.w.slab.v.decl.style[k.to_u64()].to_u64()]
+}
+
+/// Saves the form as `name` for the test server.
+priv fn fb_save(mut t: testkit.Harness, name: str, password: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.fill(t.form("name"), name)
+    t.fill(t.form("host"), testkit.HOST)
+    t.fill(t.form("port"), "54329")
+    t.fill(t.form("password"), password)
+    t.fill(t.form("dbname"), "postgres")
+    t.choose("sslmode", "disable")
+    t.click(t.form("actions").child("save"))
+}
+
+test "[DATA-18] the pager says how many rows there are, as an estimate until they are counted, and the last row says that more follow" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_pager"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, FB_ITEM)
+        assert t.shows("Rows 1–300 of ~1,250") && t.shows("Next page")
+        // The estimate is the planner's: nothing was counted.
+        for e in t.s.app.log { assert !e.sql.contains("count(*)") }
+        // The line after the last row is a way on.
+        t.key(.End, ui.Mods { cmd: true })
+        let at = fb_table(t).data.more
+        assert !at.is_empty()
+        t.click(testkit.status("next"))
+        assert t.shows("Rows 301–600 of ~1,250")
+        t.click(testkit.status("count"))
+        assert t.shows("Rows 301–600 of 1,250") && !t.shows("~")
+        // What the planner says of the whole table says nothing of a part of it.
+        t.where_sql("id > 100")
+        assert t.shows("Rows 1–300, more follow") && !t.shows("1,250")
+        t.where_sql("id > 1200")
+        assert t.shows("Rows 1–50 of 50") && fb_table(t).data.more.is_empty()
+    }
+}
+
+test "[DATA-18] a table that was never analysed has no estimate" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_never"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, name text) with (autovacuum_enabled = off); insert into shop.item select n, 'x' from generate_series(1, 700) n")
+        assert t.shows("Rows 1–300, more follow") && !t.shows("~") && !t.shows("-1")
+    }
+}
+
+test "[WIN-12] dialogs stand in the middle of the window, fit a small one, and leave the palette and the list of columns where they were" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_middle"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, FB_ITEM)
+        t.run_command("import csv")
+        let r = fb_rect(t, app.dialog_panel_id())
+        assert std.f32.abs(r.y + r.h / 2.0 - 410.0) < 20.0 && std.f32.abs(r.x + r.w / 2.0 - 640.0) < 2.0
+        t.key(.Escape)
+        t.run_command("settings")
+        let r = fb_rect(t, app.dialog_panel_id())
+        assert std.f32.abs(r.y + r.h / 2.0 - 410.0) < 20.0
+        t.send(.Resize { width: 700.0, height: 300.0 })
+        t.paint()
+        let r = fb_rect(t, app.dialog_panel_id())
+        assert r.y >= 0.0 && r.y + r.h <= 300.0
+        t.send(.Resize { width: 1280.0, height: 820.0 })
+        t.key(.Escape)
+        t.click(testkit.action("columns"))
+        assert fb_rect(t, app.dialog_panel_id()).y < 200.0
+        t.key(.Escape)
+        t.cmd('p')
+        assert t.s.app.windows[0].palette.is_some()
+    }
+}
+
+test "[WIN-13] a button that is only an icon says what it does when the pointer rests on it" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        fb_save(mut t, "local", testkit.PASSWORD)
+        let tip = ui.key("win").child("all").child("tip")
+        for (name, words) in [("duplicate", "Duplicate local"), ("url", "Copy the URL of local"), ("forget", "Delete local")] {
+            let r = fb_rect(t, app.saved_id(0).child("tools").child(name))
+            t.send(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+            assert t.w.rect_of(tip) is .None
+            // Half a second later.
+            r4_act(mut t, .HintShow { no: t.s.app.windows[0].hint_no })
+            t.paint()
+            assert t.s.app.windows[0].hint is .Some(h) && h.text == words && h.shown
+            let at = fb_rect(t, tip.child("box"))
+            assert at.x >= 0.0 && at.y >= r.y + r.h
+            t.send(.Move { x: 900.0, y: 780.0 })
+            t.paint()
+            assert t.w.rect_of(tip) is .None
+        }
+    }
+}
+
+test "[WIN-13] only what is pressed or focused is outlined, not the buttons on it" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        fb_save(mut t, "local", testkit.PASSWORD)
+        let row = app.saved_id(0)
+        let r = fb_rect(t, row)
+        t.send(.Down { x: r.x + 60.0, y: r.y + 12.0 })
+        t.paint()
+        assert ui.Scene.pressed(t.w) == row
+        for name in ["duplicate", "url", "forget"] {
+            let .Some(k) = t.w.slab.v.decl.find(row.child("tools").child(name)) else { assert false; return }
+            let bits = t.w.slab.shown.state[k.to_u64()]
+            assert (bits & (ui.engine.PRESS | ui.engine.FOCUS)) == 0
+        }
+        t.send(.Up { x: r.x + 60.0, y: r.y + 12.0 })
+    }
+}
+
+priv fn fb_channel(c: f32) -> f64 {
+    let v = c.to_f64()
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+priv fn fb_light(c: ui.Color) -> f64 { fb_channel(c.r) * 0.2126 + fb_channel(c.g) * 0.7152 + fb_channel(c.b) * 0.0722 }
+
+priv fn fb_contrast(a: ui.Color, b: ui.Color) -> f64 {
+    let x = fb_light(a)
+    let y = fb_light(b)
+    (std.f64.max(x, y) + 0.05) / (std.f64.min(x, y) + 0.05)
+}
+
+test "[WIN-13] what a filled button says can be read at rest, hovered, focused and pressed, in dark and light" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        fb_save(mut t, "local", testkit.PASSWORD)
+        for shade in ["appearance: dark", "appearance: light"] {
+            t.run_command(shade)
+            let ids = [t.form("actions").child("connect"), testkit.sheet().child("actions").child("confirm")]
+            r4_act(mut t, .AskForgetProfile { index: 0 })
+            t.paint()
+            for id in ids {
+                let s = fb_style(t, id)
+                let .Some(ink) = s.color else { assert false; return }
+                let .Some(bg) = s.bg else { assert false; return }
+                let over = s.hover_bg ?? bg
+                let down = s.pressed_bg ?? bg
+                let over_ink = s.hover_color ?? ink
+                let down_ink = s.pressed_color ?? over_ink
+                assert fb_contrast(ink, bg) >= 4.5
+                assert fb_contrast(over_ink, over) >= 4.5
+                assert fb_contrast(down_ink, down) >= 4.5
+                // The outline of the one that has the keyboard stands out from the page around it.
+                let c = theme.colors(shade == "appearance: light")
+                assert s.pressed_border is .Some(ring) && fb_contrast(ring, theme.rgb(c.raised)) >= 3.0 && fb_contrast(ring, theme.rgb(c.window)) >= 3.0
+            }
+            t.key(.Escape)
+        }
+    }
+}
+
+test "[WIN-13] the dots of the icons are drawn: every stroke has round ends" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        let n: u64 = 0
+        for s in t.w.slab.v.decl.strokes {
+            assert (std.simd.u32x4.to_array(s.meta)[2u64] & ui.CAP_ROUND) != 0
+            n += 1
+        }
+        assert n > 5
+    }
+}
+
+test "[WIN-14] an error can be copied: of the form, of a statement, of a refusal and of a lost connection" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        fb_save(mut t, "local", testkit.PASSWORD)
+        t.fill(t.form("dbname"), "dbx_fb_not_there")
+        t.click(t.form("actions").child("connect"))
+        assert t.shows("database \"dbx_fb_not_there\" does not exist")
+        // From the form.
+        t.click(ui.key("win").child("all").child("page").child("connect").child("form").child("status").child("inner").child("copy_text"))
+        assert t.clipboard.contains("dbx_fb_not_there") && t.clipboard.contains("does not exist")
+        r4_act(mut t, .RevertForm)
+        t.pump()
+        t.click(t.form("actions").child("connect"))
+        assert t.s.app.windows[0].conn is .Connected
+        t.cmd('t')
+        t.type_text("select nothing_here")
+        t.key(.Enter, ui.Mods { cmd: true })
+        assert t.shows("column \"nothing_here\" does not exist")
+        t.click(app.body_id().child("head").child("copy_text"))
+        assert t.clipboard.contains("nothing_here")
+        t.s.app.windows[0].conn_error = ""
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where pid <> pg_backend_pid() and query like '%nothing_here%'")
+        for _ in 0..200 {
+            if !(t.s.app.windows[0].conn is .Connected) { break }
+            t.wait(10)
+        }
+        assert t.shows("Connection lost")
+        t.click(testkit.banner("copy_text"))
+        assert t.clipboard.contains("Connection lost")
+    }
+}
+
+test "[WIN-14] what a table refuses is said over the page, does not take the keyboard, and goes with a reload" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_refuse"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.base(id int primary key, name text); insert into shop.base values (1, 'one'); create view shop.item as select * from shop.base")
+        let toast = ui.key("win").child("all").child("toast").child("box")
+        for what in ["import csv", "insert row", "delete rows"] {
+            assert t.w.rect_of(toast) is .None
+            t.run_command(what)
+            t.paint()
+            // Not every command is on offer for a view; what is, answers.
+            if t.s.app.windows[0].toast.is_empty() { r4_act(mut t, if what == "import csv" { .ImportDialog } else if what == "insert row" { .InsertRow } else { .DeleteRows }); t.paint() }
+            assert t.shows("views cannot be edited") && t.w.rect_of(toast).is_some()
+            t.click(toast.child("close"))
+        }
+        // The rows keep the keyboard under it.
+        r4_act(mut t, .InsertRow)
+        t.paint()
+        let (x, y) = t.cell(0, 0)
+        t.click_at(x, y)
+        t.key(.Right)
+        assert t.s.app.windows[0].tabs[0].grid.cursor.col == 1
+        // And it is gone with the next page, wherever it was said.
+        t.cmd('r')
+        assert t.s.app.windows[0].toast.is_empty() && !t.shows("Nothing can be imported") && fb_table(t).notice.is_empty()
+        assert t.w.rect_of(toast) is .None
+    }
+}
+
+test "[EDIT-05] a table without a key takes an import and a paste, and a key it is given is seen by the sidebar's refresh" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_keyless"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,name\n1,fig\n2,plum\n")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int not null, name text)")
+        t.run_command("import csv")
+        t.fill(app.path_field_id(), "$root/in.csv")
+        t.key(.Enter)
+        t.key(.Enter)
+        assert fb_table(t).staged.inserts.len() == 2
+        r4_apply(mut t)
+        assert ci_one(db, "select count(*) from shop.item") == "2"
+        // Its rows cannot be told apart, so they stay as they are.
+        t.edit_cell(0, 1, "changed")
+        assert fb_table(t).staged.is_empty() && t.shows("No primary key or non-null unique index")
+        testkit.exec(db, "alter table shop.item add primary key (id)")
+        let row = cx_table(t, "item")
+        let r = fb_rect(t, row)
+        t.send(.Move { x: r.x + 40.0, y: r.y + r.h / 2.0 })
+        t.click(row.child("refresh"))
+        assert !t.shows("No primary key") && t.s.app.windows[0].toast.is_empty()
+        t.edit_cell(1, 1, "changed")
+        assert fb_table(t).staged.count() == 1
+        r4_apply(mut t)
+        assert ci_one(db, "select count(*) from shop.item where name = 'changed'") == "1"
+    }
+}
+
+test "[IO-04] the mapping and preview stand in the centred dialog, whole at the usual size, and scroll in a low window" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_mapping"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id;who\n1;fig\n2;plum\n")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        // Without a key: rows can be imported all the same.
+        u_open(mut t, db, "create table shop.item(id int not null, name text)")
+        t.run_command("import csv")
+        t.fill(app.path_field_id(), "$root/in.csv")
+        t.key(.Enter)
+        let panel = fb_rect(t, app.dialog_panel_id())
+        let shown = fb_rect(t, app.preview_id().child("grid"))
+        let foot = fb_rect(t, testkit.sheet().child("actions"))
+        assert std.f32.abs(panel.y + panel.h / 2.0 - 410.0) < 20.0
+        assert shown.y > panel.y && shown.y + shown.h <= foot.y && foot.y + foot.h <= panel.y + panel.h
+        assert t.w.rect_of(app.browse_id()).is_some()
+        // The list hangs from the cell pressed, wherever the dialog stands.
+        let cell = fb_rect(t, app.target_id(1))
+        t.click(app.target_id(1))
+        let list = fb_rect(t, app.column_find_id())
+        assert list.y >= cell.y + cell.h && list.y < cell.y + cell.h + 20.0 && std.f32.abs(list.x - cell.x) < 20.0
+        t.click(app.column_option_id("to-name"))
+        // A notice stays while the pointer passes over the preview.
+        t.s.app.windows[0].toast = "Refused"
+        t.paint()
+        t.send(.Move { x: shown.x + 60.0, y: shown.y + 40.0 })
+        assert t.s.app.windows[0].toast == "Refused"
+        t.send(.Resize { width: 700.0, height: 320.0 })
+        t.paint()
+        let low = fb_rect(t, app.dialog_panel_id())
+        assert low.x >= 0.0 && low.x + low.w <= 700.0 && low.y >= 0.0 && low.y + low.h <= 320.0
+        t.send(.Resize { width: 1280.0, height: 820.0 })
+        t.paint()
+        t.click(testkit.sheet().child("actions").child("import"))
+        assert fb_table(t).staged.inserts.len() == 2
+    }
+}
+
+test "[CONN-04] the SSL mode that follows the host stays with its unsaved form, and saving fixes it" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        fb_save(mut t, "local", testkit.PASSWORD)
+        t.run_command("new connection")
+        t.fill(t.form("host"), "db.example.test")
+        assert t.s.app.windows[0].form.sslmode == "verify-full"
+        t.click(app.saved_id(0))
+        assert t.s.app.windows[0].form.sslmode == "disable"
+        t.run_command("new connection")
+        assert t.s.app.windows[0].form.sslmode == "verify-full" && t.s.app.windows[0].form.host == "db.example.test"
+        // Still nobody's choice.
+        t.fill(t.form("host"), "localhost")
+        assert t.s.app.windows[0].form.sslmode == "prefer"
+        t.fill(t.form("host"), "db.example.test")
+        t.fill(t.form("name"), "far")
+        t.click(t.form("actions").child("save"))
+        t.fill(t.form("host"), "localhost")
+        assert t.s.app.windows[0].form.sslmode == "verify-full"
+    }
+}
+
+test "[CAT-12] the refresh of a table keeps what is staged, and that of a schema finds its new tables" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_refresh"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, name text); insert into shop.item values (1, 'one'), (2, 'two')")
+        t.edit_cell(0, 1, "mine")
+        testkit.exec(db, "insert into shop.item values (3, 'three'); ")
+        t.click(cx_table(t, "item").child("refresh"))
+        assert fb_table(t).staged.count() == 1 && t.shows("mine") && t.shows("three")
+        testkit.exec(db, "create table shop.later(id int)")
+        assert !t.shows("later")
+        t.click(cx_schema(t, "shop").child("refresh"))
+        assert t.shows("later") && t.shows("Refresh later") && fb_table(t).staged.count() == 1
+    }
+}
+
+test "[CONN-11] the password shows only while its button says so, never by itself, and is not on screen elsewhere" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        fb_save(mut t, "one", testkit.PASSWORD)
+        r4_act(mut t, .NewConnection)
+        t.pump()
+        fb_save(mut t, "two", "sup3r-secret")
+        assert !t.shows("sup3r-secret") && t.shows("••••••••••••")
+        t.click(t.form("reveal"))
+        assert t.shows("sup3r-secret") && t.shows("Hide password")
+        // One character can go while they are seen.
+        t.click(t.form("password"))
+        t.key(.End)
+        t.key(.Backspace)
+        assert t.s.app.windows[0].form.password == "sup3r-secre"
+        t.type_text("t")
+        t.click(t.form("reveal"))
+        assert !t.shows("sup3r-secret")
+        // Another connection, and back: hidden.
+        t.click(t.form("reveal"))
+        t.click(app.saved_id(0))
+        assert !t.s.app.windows[0].form.reveal && !t.shows(testkit.PASSWORD)
+        t.click(app.saved_id(1))
+        assert !t.shows("sup3r-secret")
+        for file in ["connections.json", "log.jsonl", "app.log", "prefs.json"] { assert !gp_read("$root/config/$file").contains("sup3r-secret") }
+    }
+}
+
+test "[CONN-12] what was typed stays with its connection when another is chosen, and is marked until it is saved or discarded" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        fb_save(mut t, "one", testkit.PASSWORD)
+        r4_act(mut t, .NewConnection)
+        t.pump()
+        fb_save(mut t, "two", testkit.PASSWORD)
+        assert !t.shows("Not saved")
+        t.fill(t.form("password"), "typed")
+        t.fill(t.form("host"), "elsewhere.test")
+        t.click(app.saved_id(1))
+        assert t.s.app.windows[0].form.password == "typed" && t.s.app.windows[0].form.host == "elsewhere.test"
+        t.click(app.saved_id(0))
+        assert t.s.app.windows[0].form.host == testkit.HOST && t.shows("Not saved")
+        t.click(app.saved_id(1))
+        assert t.s.app.windows[0].form.password == "typed" && t.s.app.windows[0].form.host == "elsewhere.test"
+        t.click(t.form("revert"))
+        assert t.s.app.windows[0].form.password == testkit.PASSWORD && t.s.app.windows[0].form.host == testkit.HOST && !t.shows("Not saved")
+    }
+}
+
+test "[CONN-12] a password that connects is kept, one that does not never replaces it, and without the tick none is" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        testkit.exec("postgres", "drop role if exists dbx_fb_login")
+        testkit.exec("postgres", "create role dbx_fb_login login password 'right one'")
+        defer testkit.exec("postgres", "drop role if exists dbx_fb_login")
+        let t = testkit.start(root)
+        defer t.close()
+        t.fill(t.form("user"), "dbx_fb_login")
+        fb_save(mut t, "kept", "right one")
+        let account = t.s.app.profiles[0].account()
+        t.click(t.form("actions").child("connect"))
+        assert t.s.app.windows[0].conn is .Connected && t.keychain.get_cloned(account) == .Some("right one")
+        t.run_command("disconnect")
+        t.run_command("edit connection")
+        t.fill(t.form("password"), "wrong one")
+        t.click(t.form("actions").child("connect"))
+        if t.s.app.windows[0].conn is .Connected {
+            // This server asks nobody for a password (trust): there is nothing to fail here.
+            assert t.keychain.get_cloned(account).is_some()
+        } else {
+            assert t.keychain.get_cloned(account) == .Some("right one")
+        }
+        t.run_command("disconnect")
+        t.run_command("edit connection")
+        r4_act(mut t, .RevertForm)
+        t.pump()
+        t.click(t.form("keep"))
+        t.click(t.form("actions").child("save"))
+        assert t.keychain.is_empty() && gp_read("$root/config/connections.json").contains("\"save_password\":false")
+        // The next connect has none to go with, and asks.
+        r4_act(mut t, .RevertForm)
+        t.pump()
+        t.click(t.form("actions").child("connect"))
+        assert t.shows("It is not saved for this connection") && t.keychain.is_empty()
+    }
+}
+
+test "[CONN-12] a keychain that refuses is said in the form" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        fb_save(mut t, "one", testkit.PASSWORD)
+        r4_act(mut t, .NewConnection)
+        t.pump()
+        t.keychain_denied = true
+        t.click(app.saved_id(0))
+        assert t.s.app.windows[0].form.password.is_empty() && t.shows("The keychain did not give the saved password")
+    }
+}
+
+test "[CONN-05] an error through a tunnel names the SSH host and the database's own address" {
+    let p = model.Profile { name: "far", host: "db.internal", port: 5432, ssh: "me@bastion" }
+    let said = app.through_tunnel(p, 61234, "connection to server at \"db.internal\" (127.0.0.1), port 61234 failed: FATAL:  database \"nope\" does not exist")
+    assert said == "Through SSH to me@bastion: connection to server at \"db.internal\", port 5432 failed: FATAL:  database \"nope\" does not exist"
+    assert app.through_tunnel(p, 0, "as it is") == "as it is"
+}
+
+test "[IO-08] a file that cannot be read says why, and only what is not text is called that" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_files"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/shut.csv", "id,name\n1,a\n")?
+        r4_sh("chmod 000 '$root/shut.csv'; printf 'id,name\\n1,\\377\\376\\n' > '$root/latin.csv'; mkdir '$root/folder.csv'; mkdir '$root/closed'; chmod 500 '$root/closed'")
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, name text)")
+        for (file, why) in [("none.csv", "no such file or folder"), ("shut.csv", "permission denied"), ("latin.csv", "it is not UTF-8 text"), ("folder.csv", "folder")] {
+            t.run_command("import csv")
+            t.fill(app.path_field_id(), "$root/$file")
+            t.key(.Enter)
+            assert t.shows("$root/$file") && t.shows(why)
+            assert file == "latin.csv" || !t.shows("UTF-8")
+            t.key(.Escape)
+        }
+        t.export()
+        t.fill(app.path_field_id(), "$root/closed/out.csv")
+        t.key(.Enter)
+        assert t.shows("Could not write $root/closed/out.csv: permission denied")
+        let log = gp_read("$root/config/app.log")
+        assert log.contains("none.csv: no such file") && log.contains("shut.csv: permission denied") && log.contains("closed/out.csv: permission denied")
+        r4_sh("chmod 700 '$root/closed'")
+    }
+}
+
+test "[IO-08] a refusal by macOS says where it is allowed" {
+    let e = std.sys.IoError { kind: .NotPermitted, path: "/Users/x/Downloads/a.csv" }
+    assert runtime.reason_on(e, true).contains("System Settings > Privacy & Security > Files and Folders")
+    assert runtime.reason_on(e, false) == "operation not permitted"
+}
+
+test "[IO-06] Browse is a button in the field, at its left, and the field still takes a typed path" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_browse"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/in.csv", "id,name\n1,fig\n")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        u_open(mut t, db, "create table shop.item(id int primary key, name text)")
+        t.run_command("import csv")
+        let field = fb_rect(t, app.path_field_id())
+        let button = fb_rect(t, app.browse_id())
+        assert button.x >= field.x && button.x + button.w < field.x + 38.0 && button.y >= field.y && button.y + button.h <= field.y + field.h
+        t.click(app.browse_id())
+        assert t.asked.starts_with("open")
+        t.fill(app.path_field_id(), "$root/in.csv")
+        assert t.s.app.windows[0].dialog is .Import { path, .. } && path == "$root/in.csv"
+    }
+}
+
+test "[LOG-05] the app log tells of connections and failures with their time, holds no password, SQL or rows, and opens from the palette" {
+    provide { pq.Libpq, std.sys.Host } {
+        let db = "dbx_fb_log"
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer r4_drop(db)
+        defer t.close()
+        t.fill(t.form("dbname"), "dbx_fb_not_there")
+        t.fill(t.form("host"), testkit.HOST)
+        t.fill(t.form("port"), "54329")
+        t.fill(t.form("password"), testkit.PASSWORD)
+        t.choose("sslmode", "disable")
+        t.click(t.form("actions").child("connect"))
+        u_open(mut t, db, "create table shop.item(id int primary key, name text); insert into shop.item values (1, 'row-secret')")
+        t.cmd('t')
+        t.type_text("select 'statement-secret'::int")
+        t.key(.Enter, ui.Mods { cmd: true })
+        let log = gp_read("$root/config/app.log")
+        assert log.contains("connect failed: session") && log.contains("dbx_fb_not_there") && log.contains("connected: session")
+        assert !log.contains(testkit.PASSWORD) && !log.contains("secret") && !log.contains("select ")
+        assert log.lines()[0].contains("T") && log.lines()[0].contains("Z ")
+        t.run_command("open log")
+        assert t.log_shown == "opened"
+        t.run_command("reveal log in finder")
+        assert t.log_shown == "revealed"
+        let mode = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$root/config/app.log"))?
+        assert (mode.mode & 63) == 0
+    }
+}
+
+test "[LOG-05] the time in the app log is right across leap years and centuries" {
+    assert host.stamp(0) == "1970-01-01T00:00:00.000Z"
+    assert host.stamp(951782400000) == "2000-02-29T00:00:00.000Z"
+    assert host.stamp(1735689599999) == "2024-12-31T23:59:59.999Z"
+    assert host.stamp(4107542400000) == "2100-03-01T00:00:00.000Z"
+}
+
+/// The strings of a source file, without its comments. What is in `${}` counts too.
+priv fn fb_strings(source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in source.lines() {
+        let text: str = line.trim().clone()
+        if text.starts_with("//") { continue }
+        let parts = std.text.split(text, "\"")
+        let k: u64 = 1
+        while k < parts.len() {
+            out.push(parts[k].clone())
+            k += 2
+        }
+    }
+    move out
+}
+
+test "[WIN-15] no words of the app are parted by a dot, or end in what does not happen" {
+    provide { std.sys.Host } {
+        let root = gp_root()
+        let n: u64 = 0
+        for package in ["app", "grid", "host", "model", "runtime", "dbx"] {
+            for e in std.sys.Fs.list("$root/pkg/$package")? {
+                let name = e.name.clone()
+                if !name.ends_with(".blood") || name.ends_with("_tests.blood") { continue }
+                for s in fb_strings(gp_read("$root/pkg/$package/$name")) {
+                    n += 1
+                    let tail = std.text.split(s, ", not ")
+                    let last = tail[tail.len() - 1].trim().clone()
+                    let told = tail.len() > 1 && last.len() < 40 && !last.contains(",") && !last.contains(" null") && !last.contains("$")
+                    if s.contains("·") || told {
+                        let _ = dbg("$package/$name: $s")
+                        assert false
+                    }
+                }
+            }
+        }
+        assert n > 3000
+        let guide = gp_read("$root/docs/GUIDE.md")
+        assert guide.len() > 10000 && !guide.contains("·")
+    }
+}

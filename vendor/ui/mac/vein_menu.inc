@@ -4,6 +4,8 @@
 // A menu item does not need its own message into Blood: it posts the same key chord its
 // shortcut names, so the app's existing key bindings (pkg/app/draw.blood) handle both.
 
+#include "vein_keys.h"
+
 #define VEIN_VERSION @"0.1.0"
 #define VEIN_WEBSITE @"https://github.com/paustint/Vein"
 // Height of the app's title row in points (docs/spec/DESIGN.md); the traffic lights centre in it.
@@ -16,9 +18,66 @@
 - (void)veinChord:(NSMenuItem *)sender;
 - (void)veinAbout:(id)sender;
 - (void)veinWebsite:(id)sender;
+- (void)veinOpenLog:(id)sender;
+- (void)veinRevealLog:(id)sender;
+- (void)veinNextWindow:(id)sender;
+- (void)veinPrevWindow:(id)sender;
 @end
 
+// The app's windows that can come to the front in this space, in the order they were made.
+static NSArray<NSWindow *> *vein_window_ring(void) {
+    NSMutableArray<NSWindow *> *ring = [NSMutableArray array];
+    for (NSWindow *w in NSApp.windows) {
+        if (![w.delegate isKindOfClass:[UiWinDelegate class]] || [w isKindOfClass:[NSPanel class]]) continue;
+        if (!w.visible || w.miniaturized || !w.onActiveSpace || !w.canBecomeKeyWindow) continue;
+        [ring addObject:w];
+    }
+    [ring sortUsingComparator:^NSComparisonResult(NSWindow *a, NSWindow *b) {
+        if (a.windowNumber == b.windowNumber) return NSOrderedSame;
+        return a.windowNumber < b.windowNumber ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    return ring;
+}
+
+// The window after (or before) the key one, or nil when there is no other.
+static NSWindow *vein_other_window(bool back) {
+    if (NSApp.modalWindow) return nil;
+    NSArray<NSWindow *> *ring = vein_window_ring();
+    NSUInteger n = ring.count;
+    if (n == 0) return nil;
+    NSWindow *key = NSApp.keyWindow;
+    NSUInteger at = key ? [ring indexOfObjectIdenticalTo:key] : NSNotFound;
+    // The About panel is key, or nothing is: any window of the app's will do.
+    if (at == NSNotFound) return ring[0];
+    if (n == 1) return nil;
+    return ring[(at + (back ? n - 1 : 1)) % n];
+}
+
+// No shell may be borrowed here: becoming key calls back into the window's delegate.
+static void vein_cycle_windows(bool back) {
+    [vein_other_window(back) makeKeyAndOrderFront:nil];
+}
+
+// The app says where its log is (pkg/native/watch.c).
+static NSURL *vein_log_url(void) {
+    const char *path = getenv("VEIN_LOG_FILE");
+    return path && *path ? [NSURL fileURLWithPath:@(path)] : nil;
+}
+
 @implementation VeinMenuTarget
+- (void)veinOpenLog:(id)sender {
+    (void)sender;
+    NSURL *log = vein_log_url();
+    if (log) [[NSWorkspace sharedWorkspace] openURL:log];
+}
+- (void)veinRevealLog:(id)sender {
+    (void)sender;
+    NSURL *log = vein_log_url();
+    if (log) [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[ log ]];
+}
+- (void)veinNextWindow:(id)sender { (void)sender; vein_cycle_windows(false); }
+- (void)veinPrevWindow:(id)sender { (void)sender; vein_cycle_windows(true); }
+
 - (void)veinChord:(NSMenuItem *)sender {
     uint32_t tag = (uint32_t)sender.tag;
     uint32_t mods = tag >> 24;
@@ -56,6 +115,10 @@
 
 // Disables commands that no app window would receive (About panel, file dialog, no window).
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(veinNextWindow:) || item.action == @selector(veinPrevWindow:))
+        return vein_other_window(false) != nil;
+    if (item.action == @selector(veinOpenLog:) || item.action == @selector(veinRevealLog:))
+        return vein_log_url() != nil;
     if (item.action != @selector(veinChord:)) return YES;
     NSWindow *win = NSApp.keyWindow;
     if (!win) return NO;
@@ -204,10 +267,18 @@ static void vein_install_menus(void) {
     g_close_menu_item.keyEquivalent = @"w";
     g_close_menu_item.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     [winMenu addItem:[NSMenuItem separatorItem]];
+    vein_item(winMenu, winMenu.numberOfItems, @"Next Window", @selector(veinNextWindow:), @"`",
+              NSEventModifierFlagCommand);
+    vein_item(winMenu, winMenu.numberOfItems, @"Previous Window", @selector(veinPrevWindow:), @"~",
+              NSEventModifierFlagCommand);
+    [winMenu addItem:[NSMenuItem separatorItem]];
     [winMenu addItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""];
 
     NSMenu *help = vein_new_menu(bar, bar.numberOfItems, @"Help");
     vein_item(help, 0, @"Vein on GitHub", @selector(veinWebsite:), @"", 0);
+    vein_separator(help, 1);
+    vein_item(help, 2, @"Open Log", @selector(veinOpenLog:), @"", 0);
+    vein_item(help, 3, @"Reveal Log in Finder", @selector(veinRevealLog:), @"", 0);
     NSApp.helpMenu = help;
 }
 
@@ -267,6 +338,31 @@ static void vein_watch_windows(void) {
             vein_place_traffic_lights((NSWindow *)n.object);
         }];
     }
+}
+
+static uint32_t vein_first_char(NSString *s) {
+    return s.length > 0 ? (uint32_t)[s characterAtIndex:0] : 0u;
+}
+
+// A chord that no menu item took: whether macOS had it instead of the app, which would
+// swallow it. AppKit's own handling of what is sent on ends in the system's shortcuts.
+static bool vein_takes_key(NSEvent *e) {
+    if (!e || e.type != NSEventTypeKeyDown) return false;
+    NSEventModifierFlags f = e.modifierFlags;
+    uint32_t mods = ((f & NSEventModifierFlagShift) ? VEIN_SHIFT : 0u)
+        | ((f & NSEventModifierFlagControl) ? VEIN_CTRL : 0u)
+        | ((f & NSEventModifierFlagOption) ? VEIN_OPT : 0u)
+        | ((f & NSEventModifierFlagCommand) ? VEIN_CMD : 0u);
+    uint32_t ch = vein_first_char([e charactersByApplyingModifiers:NSEventModifierFlagCommand]);
+    if (ch >= 'A' && ch <= 'Z') ch += 32u;
+    uint32_t shifted = vein_first_char(e.charactersIgnoringModifiers);
+    switch (vein_key_owner(mods, e.keyCode, ch, shifted)) {
+        case VEIN_KEY_APP: return false;
+        case VEIN_KEY_NEXT_WINDOW: vein_cycle_windows(false); return true;
+        case VEIN_KEY_PREV_WINDOW: vein_cycle_windows(true); return true;
+        case VEIN_KEY_SYSTEM: [NSApp sendEvent:e]; return true;
+    }
+    return false;
 }
 
 static void vein_install(void) {

@@ -258,7 +258,7 @@ priv fn file_name(path: str) -> str { app.file_title(path) }
 /// Why the file, as it is mapped, does not fit the table.
 pub fn import_refusal(t: app.TableTab, p: app.ImportPlan) -> Option<str> {
     if t.applying { return .Some("Wait for the changes being applied") }
-    if !t.editable() { return .Some("This table is read-only") }
+    if !t.editable() { return .Some(t.data.read_only.clone() ?? "This table takes no rows now") }
     if !p.error.is_empty() { return .Some(p.error.clone()) }
     let used: Vec<str> = []
     for c in 0..p.mapping.len() {
@@ -273,7 +273,7 @@ pub fn import_refusal(t: app.TableTab, p: app.ImportPlan) -> Option<str> {
         }
         used.push(move name)
     }
-    if used.is_empty() { return .Some("Map at least one column: none of the file's names match the table") }
+    if used.is_empty() { return .Some("Map at least one column. No name in the file matches the table") }
     if p.total == 0 { return .Some("The file has no rows") }
     .None
 }
@@ -295,7 +295,7 @@ pub fn stage_import(mut t: app.TableTab, p: app.ImportPlan) -> Option<str> {
         t.staged.push_insert(move cells, "line ${table.lines[r]} of $source")
     }
     let n = table.rows.len()
-    t.notice = "$n rows staged from the file. Review, then apply."
+    t.notice = "$n rows staged from the file. Review and apply them."
     t.refresh()
     .None
 }
@@ -328,9 +328,8 @@ pub fn Win.current_plan(w: app.Win) -> bool {
 }
 
 pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.View<app.Act>) {
-    app.dialog_head(mut v, "Import rows", if w.import_plan is .Some(p) && p.direct { "The rows of this file go straight into the table: all of them, or none." } else { "From a .csv, .tsv or .json file. Rows are staged for review, not written." }, l)
-    v.field("path", "File path", path, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.DialogPath { text: x } })
-    v.on_key(.Enter, ui.Mods {}, app.Act.Import)
+    app.dialog_head(mut v, "Import rows", if w.import_plan is .Some(p) && p.direct { "Imports directly into the table in one transaction." } else { "From a .csv, .tsv or .json file. Rows are staged for review." }, l)
+    app.path_input(mut v, l, "File path", path, .Import, true, "path", { move x => app.Act.DialogPath { text: x } })
     let ready = w.current_plan()
     if ready {
         if w.import_plan is .Some(p) {
@@ -357,9 +356,9 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
                 }
             }
             if !p.is_json() {
-                app.check(mut v, "direct", if p.partial { "Straight into the table, without staging: at ${app.file_size(p.size)} the file is too large to review" } else { "Straight into the table, without staging (faster for many rows)" }, p.direct, l, .ImportDirect)
+                app.check(mut v, "direct", if p.partial { "Import directly. At ${app.file_size(p.size)} the file is too large to stage" } else { "Import directly, without staging (faster for many rows)" }, p.direct, l, .ImportDirect)
             }
-            if !p.error.is_empty() { app.text_line(mut v, "parse", p.error, l.bad) }
+            if !p.error.is_empty() { app.error_line(mut v, "parse", p.error, l) }
             if !p.columns.is_empty() { mapping_and_preview(p, l, mut v) }
         }
     }
@@ -374,16 +373,15 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
     if run is .Some(r) {
         let waits = w.blocked is .Some(b) && b.job == r.job
         let far = if r.total == 0 { 0 } else { r.done * 100 / r.total }
-        app.text_line(mut v, "progress", if r.stopping { "Stopping…" } else if waits { "Waiting for a lock on the table" } else if r.done >= r.total && r.total > 0 { "All of the file was sent: the server is finishing" } else { "Importing… $far% of ${app.file_size(r.total)}" }, l.note)
+        app.text_line(mut v, "progress", if r.stopping { "Stopping…" } else if waits { "Waiting for a lock on the table" } else if r.done >= r.total && r.total > 0 { "File sent. The server is finishing" } else { "Importing… $far% of ${app.file_size(r.total)}" }, l.note)
         app.dialog_actions(mut v) { mut v =>
             app.button(mut v, "stop", "Stop", l.outline, .Cancel)
         }
         return
     }
-    app.text_line(mut v, "error", if note.is_empty() { error } else { note }, l.bad)
+    app.error_line(mut v, "error", if note.is_empty() { error } else { note }, l)
     app.dialog_actions(mut v) { mut v =>
         let label = if ready && direct { "Import" } else if ready { "Stage rows" } else { "Preview" }
-        app.browse_button(mut v, l)
         app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
         app.button(mut v, "import", label, l.primary, .Import)
     }

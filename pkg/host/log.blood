@@ -1,0 +1,83 @@
+/// The app log (LOG-05): what the program did and what the system answered. Unlike the
+/// statement log it never holds SQL, parameters, rows or what a tool printed.
+namespace host
+
+priv const LOG_MOST: u64 = 1_000_000
+
+pub fn Host.log_path(h: host.Host) -> str { "${h.config_dir}/app.log" }
+
+/// Adds a line. A log that cannot be written must not get in the way of anything.
+pub fn Host.log(h: host.Host, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let ms = if ns < 0 { 0 } else { ns.to_u64() / 1000000 }
+    runtime.rotate(h.log_path(), LOG_MOST)
+    let line = text.replace("\r", " ").replace("\n", " ")
+    let _ = try runtime.append_private(h.log_path(), "${host.stamp(ms)} $line\n")
+}
+
+priv fn padded(n: u64, width: u64) -> str {
+    let out = "$n"
+    while out.len() < width { out = "0$out" }
+    out
+}
+
+/// Milliseconds since 1970 as `2026-01-31T09:05:00.000Z`.
+pub fn stamp(ms: u64) -> str {
+    let s = ms / 1000
+    // Counted in years that begin in March, so that a leap day is the last of its year.
+    let days = s / 86400 + 719468
+    let era = days / 146097
+    let of_era = days % 146097
+    let year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * year + year / 4 - year / 100)
+    let m = (5 * of_year + 2) / 153
+    let day = of_year - (153 * m + 2) / 5 + 1
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let y = year + era * 400 + if month <= 2 { 1 } else { 0 }
+    "${padded(y, 4)}-${padded(month, 2)}-${padded(day, 2)}T${padded(s % 86400 / 3600, 2)}:${padded(s % 3600 / 60, 2)}:${padded(s % 60, 2)}.${padded(ms % 1000, 3)}Z"
+}
+
+/// Which of a window's connections.
+priv fn named(key: dbcore.ConnKey) -> str { "${app.key_window(key)}${if key.window != app.key_window(key) { " (test)" } else if key.meta { " (catalog)" } else { "" }}" }
+
+priv fn log_effect(h: host.Host, effect: app.Effect) needs { std.sys.Fs, std.sys.Clock } {
+    match effect {
+        .Db { command } => match command {
+            // Not the connection string: it holds the password.
+            .Connect { key, label, .. } => h.log("connect: session ${named(key)}, $label")
+            .Disconnect { key } => h.log("disconnect: session ${named(key)}")
+            _ => {}
+        }
+        .OpenTunnel { tunnel, ssh, host: target, port, .. } => h.log("tunnel $tunnel: ssh $ssh to $target:$port")
+        .CloseTunnel { tunnel } => h.log("tunnel $tunnel: closed")
+        .ReadImport { path, .. } => h.log("read: $path")
+        .WriteExport { path, .. } => h.log("write: $path")
+        .RunTool { program, run, .. } => h.log("tool $run: $program")
+        _ => {}
+    }
+}
+
+/// Failures, as they are told to the app.
+priv fn log_messages(h: host.Host, out: Vec<app.Msg>, from: u64) needs { std.sys.Fs, std.sys.Clock } {
+    for i in from..out.len() {
+        match out[i].act {
+            .Db { event } => match event {
+                .Connected { key, server_version, .. } => h.log("connected: session ${named(key)}, server $server_version")
+                .ConnectFailed { key, message } => h.log("connect failed: session ${named(key)}: $message")
+                .Lost { key, message } => h.log("connection lost: session ${named(key)}: $message")
+                .Finished { key, results, .. } => {
+                    // The app's own errors about files. A server's may quote the row.
+                    if dbcore.first_error(results) is .Some(e) && (e.sqlstate == "58030" || e.sqlstate == runtime.EXISTS) { h.log("file error: session ${named(key)}: ${e.message}") }
+                }
+                _ => {}
+            }
+            .Status { text } => { if text.starts_with("Could not") { h.log(text) } }
+            .ImportFailed { reason, .. } => h.log(reason)
+            .ScratchConflict { reason, .. } => h.log(reason)
+            .TunnelFailed { tunnel, message } => h.log("tunnel $tunnel failed: $message")
+            .TunnelLost { tunnel, message } => h.log("tunnel $tunnel lost: $message")
+            .ToolDone { run, ok, .. } => h.log("tool $run: ${if ok { "finished" } else { "failed" }}")
+            _ => {}
+        }
+    }
+}

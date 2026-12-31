@@ -336,7 +336,7 @@ test "[WIN-04] saved connections and dialog buttons are reached with Tab and Ent
         assert t.s.app.profiles.len() == 2
         assert br_tab_to(mut t, row.child("forget"))
         t.key(.Enter)
-        assert t.shows("The saved connection and its password")
+        assert t.shows("Deletes the saved connection and its password")
         assert br_tab_to(mut t, testkit.sheet().child("actions").child("confirm")) || br_tab_to(mut t, testkit.sheet().child("actions").child("confirm"))
         t.key(.Enter)
         assert t.s.app.profiles.len() == 1

@@ -133,6 +133,7 @@ test "[WIN-06] the arrows, Return and the pointer move through a menu and its su
         t.key(.Down)
         t.key(.Down)
         t.key(.Down)
+        t.key(.Down)
         t.key(.Enter)
         assert t.clipboard == "item" && !cx_open(t)
         // Into the submenu and back out, then Return on what is in it.
@@ -269,7 +270,7 @@ test "[WIN-06] tabs, query files and results have menus of their own" {
         let second = cx_win(t).tabs[1].id
         t.right_click(bar.child("tab$second"))
         t.click(testkit.context("others"))
-        assert cx_win(t).tabs.len() == 2 && t.shows("One tab stays open")
+        assert cx_win(t).tabs.len() == 2 && t.shows("1 tab stays open")
         t.show_queries()
         let file = t.s.app.ctx.scratch_files[0].clone()
         t.right_click(testkit.side("fr$file"))
@@ -437,7 +438,7 @@ test "[DDL-02] dropping and truncating show the statement, ask, and leave CASCAD
         t.click_table("sale")
         t.right_click(cx_table(t, "item"))
         t.click(testkit.context("truncate"))
-        assert t.shows("TRUNCATE TABLE ONLY \"shop\".\"item\"") && !t.shows("\"item\" CASCADE") && t.shows("Every row is removed")
+        assert t.shows("TRUNCATE TABLE ONLY \"shop\".\"item\"") && !t.shows("\"item\" CASCADE") && t.shows("Removes every row")
         // Return and Space do not find the button by themselves.
         t.key(.Enter)
         t.key(.Space)

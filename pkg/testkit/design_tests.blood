@@ -83,7 +83,7 @@ test "[CONN-01] a click picks a saved connection and Save keeps it, a double cli
         t.send(.Down { x: r.x + 60.0, y: r.y + 12.0 })
         t.send(.Up { x: r.x + 60.0, y: r.y + 12.0 })
         assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[0].profile.dbname == "dbx_ds_second"
-        assert app.window_title(t.s.app.windows[0]) == "second · dbx_ds_second"
+        assert app.window_title(t.s.app.windows[0]) == "second (dbx_ds_second)"
         testkit.exec("postgres", "drop database if exists dbx_ds_second with (force)")
     }
 }

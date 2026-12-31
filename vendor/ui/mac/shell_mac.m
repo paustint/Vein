@@ -3086,6 +3086,7 @@ static bool is_printable_key_scalar(uint32_t ch) {
 // PageUp, PageDown, ForwardDelete, Help, Clear), so named and 0xF700..0xF8FF keys stay excluded.
 static bool key_tries_menu(NSEventModifierFlags flags, int32_t named, uint32_t ign_scalar) {
     if ((flags & NSEventModifierFlagCommand) != 0) return true;
+    if ((flags & NSEventModifierFlagControl) != 0 && named >= UI_KEY_F1 && named <= UI_KEY_F12) return true; // VEIN PATCH
     return (flags & NSEventModifierFlagFunction) != 0
         && named == 0
         && is_printable_key_scalar(ign_scalar);
@@ -3618,6 +3619,7 @@ static uint64_t blood_ui_poll_impl(
                             if (is_key) sync_close_menu_item(pass_close);
                             tl_live_poll.in_appkit_send = true;
                             by_menu = menu_bar_perform_key(e, !is_key && pass_close);
+                            if (!by_menu) by_menu = vein_takes_key(e); // VEIN PATCH
                             tl_live_poll.in_appkit_send = false;
                             if (!by_menu) {
                                 is_edit = match_blood_edit_key(e, &edit_mods, &edit_ch);

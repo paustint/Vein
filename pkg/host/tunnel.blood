@@ -44,7 +44,7 @@ priv fn only(text: str, more: str) -> bool {
 /// would be read as an option, and ssh expands a few characters itself.
 pub fn tunnel_refusal(dest: str, target: str, key: str = "") -> str {
     // The one thing ssh would replace in a file's name that cannot be written another way.
-    if key.contains("$${") { return "The path of the SSH key may not hold $${: ssh would read a variable there" }
+    if key.contains("$${") { return "The path of the SSH key may not hold $${: ssh expands it as a variable" }
     if dest.starts_with("-") || !only(dest, "@") { return "The SSH destination may hold only letters, digits and . - _ @ (use a Host entry in ~/.ssh/config for more)" }
     if target.starts_with("-") || !only(target, ":") { return "A host reached over SSH must be a host name or an address" }
     ""
@@ -93,7 +93,7 @@ pub fn tunnel_failure(output: str) -> str {
         if line.starts_with("Transferred:") || line.starts_with("Bytes per second:") || line.starts_with("Authenticated to ") { continue }
         if !line.starts_with("debug") && !line.starts_with("OpenSSH") && !line.trim().is_empty() { kept.push(line.trim().clone()) }
     }
-    if kept.is_empty() { return "ssh ended without saying why" }
+    if kept.is_empty() { return "ssh ended without an error message" }
     let from = kept.len() - std.num.min(kept.len(), 3)
     let last = [kept[i].clone() for i in from..kept.len()]
     std.text.join(last, " ")

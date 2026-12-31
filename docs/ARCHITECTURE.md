@@ -22,8 +22,9 @@ Tests run the same `update`/`draw` with a test driver: no window needed.
 | `runtime` | the driver: connections, job queues, statement log, password redaction |
 | `editor`, `grid` | the two custom widgets |
 | `app` | state, `update`, `draw`. Pure; asks for I/O with `app.Effect` |
-| `host` | executes effects: database, files, scratch folder, export |
+| `host` | executes effects: database, files, scratch folder, export; writes `app.log` |
 | `dbx` | `main`: windows, Keychain, clipboard, timers, fd watches. Not covered by tests |
+| `native` | C and Objective-C for `dbx`: the file panels, and the watcher that logs a main thread that stopped |
 | `testkit` | headless harness driving the real app through UI events against real Postgres |
 | `perf` | the PERF budget tests |
 

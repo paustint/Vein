@@ -8,6 +8,8 @@ pub enum Hit {
     Edge { col: u64 }
     Gutter { row: u64 }
     Cell { row: u64, col: u64 }
+    /// The line under the last row that says there are more.
+    More
     Empty
 }
 
@@ -18,7 +20,7 @@ pub fn State.hit(s: grid.State, d: grid.Data, x: f32, y: f32) -> grid.Hit {
     let row: u64 = 0
     if !header {
         row = s.top + ((y - s.header_h()) / s.row_h()).to_u64()
-        if row >= d.rows.len() { return .Empty }
+        if row >= d.rows.len() { return if row < d.lines() { grid.Hit.More } else { grid.Hit.Empty } }
     }
     if x < gutter {
         return if header { grid.Hit.Corner } else { grid.Hit.Gutter { row } }
@@ -190,8 +192,8 @@ priv fn clamp_to(mut s: grid.State, d: grid.Data) {
     if s.cursor.row > last_row { s.cursor.row = last_row }
     if s.anchor.row > last_row { s.anchor.row = last_row }
     // The last page stays full. `full_rows` is the most a page can be, and costs nothing.
-    if s.top > 0 && s.top + s.full_rows() > d.rows.len() {
-        s.top = std.num.min(s.top, d.rows.len() - std.num.min(s.page_rows(d), d.rows.len()))
+    if s.top > 0 && s.top + s.full_rows() > d.lines() {
+        s.top = std.num.min(s.top, d.lines() - std.num.min(s.page_rows(d), d.lines()))
     }
     if s.editing is .Some(e) {
         if e.row >= d.rows.len() || e.col >= d.columns.len() { s.editing = .None }
@@ -279,6 +281,7 @@ priv fn press(mut s: grid.State, d: grid.Data, x: f32, y: f32, ox: f32, oy: f32,
                 s.grab = .Resize { col, x0: x, w0: s.width(d, col) }
             }
         }
+        .More => if clicks < 2 { out.push(.MoreRequested) }
         .Empty => {}
     }
 }
@@ -308,7 +311,7 @@ priv fn press_bar(mut s: grid.State, d: grid.Data, x: f32, y: f32) -> bool {
 priv fn drag(mut s: grid.State, d: grid.Data, x: f32, y: f32) {
     match s.grab {
         .VBar { at } => {
-            let total = d.rows.len().to_f64().to_f32()
+            let total = d.lines().to_f64().to_f32()
             let page = s.page_rows(d).to_f64().to_f32()
             let track = s.vthumb(d).0
             s.top = (grid.thumb_pos(total, page, y - s.header_h() - at, track) + 0.5).to_u64()
@@ -323,7 +326,7 @@ priv fn drag(mut s: grid.State, d: grid.Data, x: f32, y: f32) {
             if d.rows.is_empty() { return }
             // Dragging past an edge scrolls one step per move.
             if y < s.header_h() && s.top > 0 { s.top -= 1 }
-            if y > s.view_h && s.top + s.page_rows(d) < d.rows.len() { s.top += 1 }
+            if y > s.view_h && s.top + s.page_rows(d) < d.lines() { s.top += 1 }
             let hit = s.hit(d, std.num.max(x, s.gutter(d)), std.num.min(std.num.max(y, s.header_h()), s.view_h - 1.0))
             if hit is .Cell { row, col } {
                 s.cursor.row = row
@@ -377,7 +380,7 @@ priv fn wheel(mut s: grid.State, d: grid.Data, dx: f32, dy: f32) {
     if steps != 0 {
         s.acc_y -= steps.to_f64().to_f32() * s.row_h()
         let page = s.page_rows(d)
-        let max_top = if d.rows.len() > page { d.rows.len() - page } else { 0 }
+        let max_top = if d.lines() > page { d.lines() - page } else { 0 }
         if steps > 0 {
             s.top = std.num.min(s.top + steps.to_u64(), max_top)
         } else {
@@ -420,8 +423,10 @@ priv fn ensure_row(mut s: grid.State, d: grid.Data) {
     let page = s.page_rows(d)
     if s.cursor.row < s.top {
         s.top = s.cursor.row
-    } else if s.cursor.row >= s.top + page {
-        s.top = s.cursor.row + 1 - page
+    } else {
+        // The last row brings the line under it along.
+        let end = if s.cursor.row + 1 == d.rows.len() { d.lines() } else { s.cursor.row + 1 }
+        if end > s.top + page { s.top = std.num.min(end - page, s.cursor.row) }
     }
 }
 
@@ -630,6 +635,7 @@ pub const PICK_ROWS: str = "Select whole rows to delete them: click a row, or sh
 /// Why `(row, col)` cannot be edited, or `.None`.
 priv fn refusal(d: grid.Data, row: u64, col: u64) -> Option<str> {
     if d.read_only is .Some(reason) { return .Some(reason.clone()) }
+    if row < d.fixed_rows && d.fixed is .Some(reason) { return .Some(reason.clone()) }
     if mark_of(d, row, col) == .Some(.Deleted) { return .Some("this row is marked for deletion") }
     .None
 }

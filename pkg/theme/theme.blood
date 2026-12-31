@@ -37,8 +37,8 @@ pub struct Colors {
     pub accent_surface: u32
     /// What stands on the accent.
     pub on_accent: u32
-    /// Under a button that destroys, while the pointer is on it.
-    pub danger_hover: u32
+    /// Under a button that destroys, while it is pressed or has the keyboard.
+    pub danger_pressed: u32
     pub warning: u32
     pub warning_surface: u32
     pub success: u32
@@ -83,12 +83,12 @@ pub const DARK: Colors = Colors {
     muted: 0xa4a1a8
     disabled: 0x77747c
     accent: 0xe01e3c
-    accent_hover: 0xec2947
+    accent_hover: 0xd21a37
     accent_pressed: 0xbd1631
     accent_text: 0xff788b
     accent_surface: 0x30171d
     on_accent: 0xffffff
-    danger_hover: 0xbd1631
+    danger_pressed: 0x9c1028
     warning: 0xe4b878
     warning_surface: 0x2c2418
     success: 0x91c8ac
@@ -134,7 +134,7 @@ pub const LIGHT: Colors = Colors {
     accent_text: 0xb01530
     accent_surface: 0xfbe6e9
     on_accent: 0xffffff
-    danger_hover: 0xf5cdd3
+    danger_pressed: 0x8a0e27
     warning: 0x80520a
     warning_surface: 0xfbf0da
     success: 0x1f6843
@@ -196,8 +196,9 @@ pub fn Colors.swatch(c: theme.Colors, name: str) -> Option<u32> {
 pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, which: theme.Icon, ink: u32, size: f32 = 16.0) {
     let (n, end) = outline(which)
     let k = size / 2400.0
+    // Round ends, as Lucide is drawn: its dots are lines of no length, which have nothing else.
     // Lucide's stroke is 2 of 24; a little lighter reads better at 16 points.
-    let st = ui.canvas.StrokeStyle { width: std.f32.max(size / 24.0 * 1.9, 1.15), ink: theme.rgb(ink) }
+    let st = ui.canvas.StrokeStyle { width: std.f32.max(size / 24.0 * 1.9, 1.15), ink: theme.rgb(ink), caps: ui.CAP_ROUND }
     v.canvas_static(key, ui.Size.new(size, size)) { mut c =>
         while n < end {
             let a = ui.canvas.Pt.new(OUTLINES[n].to_f32() * k, OUTLINES[n + 1].to_f32() * k)

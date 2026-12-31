@@ -207,6 +207,7 @@ priv fn relation_entries(w: app.Win, rel: model.Relation) -> Vec<app.Entry> {
     out.push(entry_of("open", if view { .Eye } else { .Table2 }, "Open data", .OpenTable { rel: app.copy_relation(rel), to: .Data }))
     out.push(entry_of("structure", .TableProperties, "Open structure", .OpenTable { rel: app.copy_relation(rel), to: .Structure }))
     out.push(app.Entry { off: !connected || !known, ..entry_of("definition", .FileCode, if view { "Open definition" } else { "Open DDL" }, .OpenDefinition { rel: app.copy_relation(rel) }) })
+    out.push(app.Entry { off: !connected, ..entry_of("refresh", .RefreshCw, "Refresh", .RefreshTable { rel: app.copy_relation(rel) }) })
     line(mut out)
     copy_names(mut out, rel.name, app.full_name(rel.schema, rel.name))
     line(mut out)
@@ -342,7 +343,7 @@ priv fn back_entries(t: app.TableTab, p: Place, busy: bool) -> Vec<app.Entry> {
         let why = if t.backs_error.is_empty() { "Reading…" } else { "Not read: ${t.backs_error}" }
         return [app.Entry { off: true, ..entry_of("wait", .RefreshCw, why, .ContextClose) }]
     }
-    if backs.is_empty() { return [app.Entry { off: true, ..entry_of("none", .Info, "No table points here", .ContextClose) }] }
+    if backs.is_empty() { return [app.Entry { off: true, ..entry_of("none", .Info, "No table references it", .ContextClose) }] }
     for n in 0..std.num.min(backs.len(), BACKS_LISTED) {
         let fk = backs[n]
         let name = if fk.schema == t.rel.schema { fk.table.clone() } else { "${fk.schema}.${fk.table}" }
@@ -384,6 +385,8 @@ priv fn row_entries(w: app.Win, tab: u64, row: u64, col: Option<u64>, page: u64)
         line(mut out)
         out.push(entry_of("insert", .Plus, "New row", .InsertRow))
         out.push(entry_of("duplicate", .Rows3, "Duplicate row", p.does(.Duplicate)))
+        // What is saved in a table without a key can only be added to.
+        if t.table.data.fixed is .Some(_) && row < t.table.data.fixed_rows { return out }
         if col is .Some(c) && !(t.table.value_kind(c) is .Plain) && cell_refusal(t.table, row, c).is_none() { out.push(group("set", .Pencil, "Set to", app.value_entries(t.table, tab, row, c, page, false))) }
         if col is .Some(c) { out.push(app.Entry { off: t.table.data.is_required(c), ..entry_of("null", .Ban, "Set to NULL", p.does(.Null)) }) }
         let rows = sel.rows()
@@ -667,7 +670,7 @@ pub fn context_pick(mut s: app.App, i: u64, level: u64, key: str) -> Option<app.
     let moved = if s.windows[i].context is .Some(c) { rows_meant(s.windows[i], c.target) != c.rows } else { false }
     s.windows[i].context = .None
     if moved {
-        s.windows[i].status = "Other rows are selected now: open the menu again"
+        s.windows[i].status = "The selection changed. Open the menu again"
         return .None
     }
     let .Ok(chosen) = try list.remove(row) else { return .None }

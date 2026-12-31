@@ -3,10 +3,10 @@ namespace app
 
 priv const SAVEPOINT: str = "dbx_apply"
 
-pub const OTHER_SERVER: str = "these changes were made against another server or database. Discard them"
+pub const OTHER_SERVER: str = "these changes belong to another server or database. Discard them"
 
 /// What follows the reason when a table is not what it was.
-pub const DRIFTED: str = " since these changes were made, so nothing was saved. Discard them to load the table as it is, then make them again."
+pub const DRIFTED: str = " since these changes were made, so nothing was saved. Discard them, reload the table, then repeat them."
 
 pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
     if w.apply.is_some() { return }
@@ -22,21 +22,21 @@ pub fn start_apply(mut x: app.Ctx, mut w: app.Win, i: u64) {
     }
     let was = w.tabs[i].table.staged_on.clone()
     if w.server.is_empty() {
-        w.tabs[i].table.notice = "Still checking which server this is: try again"
+        w.tabs[i].table.notice = "Still identifying the server. Try again"
         return
     }
     if w.server != was {
         let unknown = was.starts_with("?") || w.server.starts_with("?") || app.by_start(was) || app.by_start(w.server)
-        w.tabs[i].table.notice = if unknown { "Not applied: whether this is the server these changes were made against could not be checked. Discard them" } else { "Not applied: ${app.OTHER_SERVER}" }
+        w.tabs[i].table.notice = if unknown { "Not applied: the server could not be identified as the one these changes belong to. Discard them" } else { "Not applied: ${app.OTHER_SERVER}" }
         return
     }
     // What the statement in flight does to the transaction is not yet known.
     if x.session_busy(w.id) {
-        w.tabs[i].table.notice = "Wait for the running statement to finish, then apply"
+        w.tabs[i].table.notice = "A statement is running. Apply when it finishes"
         return
     }
     if w.tx is .Failed {
-        w.tabs[i].table.notice = "The open transaction has failed: roll it back first"
+        w.tabs[i].table.notice = "The open transaction has failed. Roll it back first"
         return
     }
     let steps = model.apply_sql(w.tabs[i].table.rel, meta, w.tabs[i].table.staged)
@@ -89,7 +89,7 @@ pub fn apply_step(mut x: app.Ctx, mut w: app.Win, results: Vec<dbcore.ResultSet>
             let here = if results.is_empty() || results[0].rows.is_empty() { "" } else { model.cell(results[0].rows[0], 0) }
             let was = if w.find_tab(a.tab) is .Some(i) { w.tabs[i].table.staged_on.clone() } else { "" }
             if failure is .Some(e) {
-                a.failure = "which server this is could not be checked: ${e.message}"
+                a.failure = "the server could not be identified: ${e.message}"
                 a.stage = .Rollback
             } else if here.is_empty() || here != was {
                 a.failure = app.OTHER_SERVER

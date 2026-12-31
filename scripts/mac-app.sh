@@ -292,6 +292,11 @@ cat > "$contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSDownloadsFolderUsageDescription</key><string>Vein reads and writes the files you choose to import, export, open or save.</string>
+    <key>NSDesktopFolderUsageDescription</key><string>Vein reads and writes the files you choose to import, export, open or save.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Vein keeps saved queries in Documents, and reads and writes the files you choose.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>Vein reads and writes the files you choose to import, export, open or save.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>Vein reads and writes the files you choose to import, export, open or save.</string>
     <key>ATSApplicationFontsPath</key><string>Fonts</string>
 </dict>
 </plist>

@@ -168,7 +168,7 @@ test "[IO-07] D3 another file of the same length and date is not taken for the o
             let now = std.sys.Fs.stat("$root/in.csv")?
             assert now.modified.ns == was.modified.ns && now.len == was.len
             t.click(ra_button("import"))
-            assert t.shows("changed since it was previewed") && rq_count("dbx_rq_file") == "0"
+            assert t.shows("changed since the preview") && rq_count("dbx_rq_file") == "0"
             t.key(.Escape)
         }
         dl_drop("dbx_rq_file")

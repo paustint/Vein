@@ -27,7 +27,7 @@ priv fn is_free(path: str) -> bool needs { std.sys.Fs } {
 
 /// Why the export cannot start, as a message and SQLSTATE; `tmp` is made otherwise.
 priv fn open_writer(to: dbcore.ExportTo, job: u64, mut w: Writer) -> Option<(str, str)> needs { std.sys.Fs } {
-    if !is_free(to.path) { return .Some(("Not exported: ${to.path} is a folder, not a file", "58030")) }
+    if !is_free(to.path) { return .Some(("Not exported: ${to.path} is a folder. Add a file name", "58030")) }
     if !to.replace && export_exists(to.path) { return .Some(("${to.path} exists", runtime.EXISTS)) }
     // Another run of the app may be on the same job number.
     w.tmp = "${to.path}.dbx-partial-$job-${std.perf.now_ns()}"
@@ -35,12 +35,13 @@ priv fn open_writer(to: dbcore.ExportTo, job: u64, mut w: Writer) -> Option<(str
     // replaces was opened to others.
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat(to.path)
     let mode: u32 = if found is .Some(st) && !(st.kind is .Symlink) { (st.mode & 511u16).to_u32() | 128u32 } else { 384u32 }
-    let made: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(w.tmp), std.sys.OpenHow.CreateNew, mode)
-    if move made is .Some(fd) {
-        std.sys.Fs.close_quiet(move fd)
-    } else {
-        w.tmp = ""
-        return .Some(("Could not write ${to.path}", "58030"))
+    let made = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(w.tmp), std.sys.OpenHow.CreateNew, mode)
+    match move made {
+        .Ok(fd) => std.sys.Fs.close_quiet(move fd)
+        .Err(e) => {
+            w.tmp = ""
+            return .Some(("Could not write ${to.path}: ${runtime.reason(e)}", "58030"))
+        }
     }
     .None
 }
@@ -108,7 +109,7 @@ priv fn write_batch(to: dbcore.ExportTo, mut w: Writer, mut set: dbcore.ResultSe
     } else if !set.rows.is_empty() || !w.begun {
         let text = format_rows(to, mut w, set)
         let done = try append(w.tmp, text)
-        if done is .Err(_) { w.failed = "Could not write ${to.path}" }
+        if done is .Err(e) { w.failed = "Could not write ${to.path}: ${runtime.reason(e)}" }
         w.rows += set.rows.len()
     }
     set.rows = []
@@ -135,7 +136,7 @@ priv fn finish_writer(to: dbcore.ExportTo, mut w: Writer, mut results: Vec<dbcor
             _ => ""
         }
         let closed = try append(w.tmp, tail)
-        if closed is .Err(_) { w.failed = "Could not write ${to.path}" }
+        if closed is .Err(e) { w.failed = "Could not write ${to.path}: ${runtime.reason(e)}" }
     }
     if !failed && w.failed.is_empty() {
         if !to.replace && export_exists(to.path) {
@@ -144,7 +145,7 @@ priv fn finish_writer(to: dbcore.ExportTo, mut w: Writer, mut results: Vec<dbcor
             return
         }
         let moved = try std.sys.Fs.rename(w.tmp, to.path)
-        if moved is .Err(_) { w.failed = "Could not write ${to.path}" }
+        if moved is .Err(e) { w.failed = "Could not write ${to.path}: ${runtime.reason(e)}" }
         else { w.tmp = "" }
     }
     discard_writer(mut w)

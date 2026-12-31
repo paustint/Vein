@@ -12,7 +12,7 @@ priv fn env_name(env: str) -> str {
 
 priv fn ssl_note(mode: str) -> str {
     if mode == "disable" { "never encrypted" }
-    else if mode == "allow" { "only if the server insists" }
+    else if mode == "allow" { "only if the server requires it" }
     else if mode == "prefer" { "when the server can" }
     else if mode == "require" { "always, server not checked" }
     else if mode == "verify-ca" { "always, certificate checked" }
@@ -35,10 +35,15 @@ pub fn form_id(name: str, no: u64) -> ui.Id {
         else if name == "url" || name == "apply_url" { "r_url" }
         else { "" }
     if name == "apply_url" { return body.child(row).child(name) }
+    if name == "password" || name == "reveal" { return body.child("r_user").child("c_password").child("box").child(name) }
+    if name == "readonly" || name == "keep" { return body.child("r_checks").child(name) }
+    if name == "revert" { return body.child("head").child(name) }
     if !row.is_empty() { return body.child(row).child("c_$name").child(name) }
     let more = if name == "ssh" || name == "ssh_port" { "r_ssh" } else if name == "ssh_key" || name == "rootcert" { "r_files" } else { "" }
+    if name == "ssh_key" || name == "rootcert" { return body.child("more").child(more).child("c_$name").child("${name}_box").child(name) }
     if !more.is_empty() { return body.child("more").child(more).child("c_$name").child(name) }
-    if name == "pick_key" || name == "pick_cert" { return body.child("more").child("r_files").child(name) }
+    if name == "pick_key" { return body.child("more").child("r_files").child("c_ssh_key").child("ssh_key_box").child("at").child(name) }
+    if name == "pick_cert" { return body.child("more").child("r_files").child("c_rootcert").child("rootcert_box").child("at").child(name) }
     if name == "startup" { return body.child("more").child("c_$name").child(name) }
     body.child(name)
 }
@@ -71,7 +76,7 @@ priv fn saved_list(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             v.col("none", ui.Box { h: .Hug, gap: 6.0, style: l.card, pad: ui.Insets.all(16.0) }) { mut v =>
                 theme.icon(mut v, "icon", .Database, l.c.disabled, 24.0)
                 v.text("a", "No saved connections yet", l.soft)
-                v.text("b", "Fill in the form and press Save. The password goes to the system keychain, never to a file.", l.note)
+                v.text("b", "Fill in the form and press Save. Passwords are stored in the system keychain.", l.note)
             }
             return
         }
@@ -89,14 +94,14 @@ priv fn saved_list(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     }
                 }
                 let picked = !w.form.editing.is_empty() && w.form.editing == profile.name
-                saved_card(mut v, p, profile, picked, l)
+                saved_card(mut v, p, profile, picked, w.has_edits(profile.name), l)
             }
             if listed.is_empty() { app.text_line(mut v, "nothing", "No connection matches", l.note) }
         }
     }
 }
 
-priv fn saved_card(mut v: ui.View<app.Act>, p: u64, profile: model.Profile, picked: bool, l: app.Look) {
+priv fn saved_card(mut v: ui.View<app.Act>, p: u64, profile: model.Profile, picked: bool, edited: bool, l: app.Look) {
     v.col_ix(p, ui.Box { h: .Hug }) { mut v =>
         v.stack("use", ui.Box { h: .Fixed(50.0), style: if picked { l.on } else { l.item }, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
             v.row("card", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { mut v =>
@@ -105,6 +110,7 @@ priv fn saved_card(mut v: ui.View<app.Act>, p: u64, profile: model.Profile, pick
                     v.row("top", ui.Box { h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                         v.text_box("name", profile.name, .Hug, .Fixed(18.0), l.text)
                         if app.env_mark(l.c, profile.env) is .Some(mark) { app.badge(mut v, "env", mark.0, mark.1) }
+                        if edited { v.text_box("edited", "Not saved", .Hug, .Fixed(18.0), l.caution) }
                     }
                     v.text_box("where", "${profile.user}@${profile.host}/${profile.dbname}", .Fill, .Fixed(17.0), l.note)
                 }
@@ -144,13 +150,16 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     v.col("form", ui.Box { h: .Fill, style: l.page }) { mut v =>
         v.scroll("center", ui.Box { h: .Fill, pad: ui.Insets.xy(32.0, 26.0) }) { mut v => v.row("mid", ui.Box { h: .Hug, justify: .Center }) { mut v =>
             v.col("fields${w.form_no}", ui.Box { h: .Hug, max_w: FORM_W, gap: 14.0 }) { mut v =>
-                v.col("head", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
-                    v.text("title", if f.editing.is_empty() { "New connection" } else { f.editing.clone() }, l.heading)
-                    v.text("sub", if f.editing.is_empty() { "Connect to a PostgreSQL server, or save it for next time." } else { "Saving replaces this connection. New starts another." }, l.note)
+                v.row("head", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.col("words", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                        v.text("title", if f.editing.is_empty() { "New connection" } else { f.editing.clone() }, l.heading)
+                        v.text("sub", if f.editing.is_empty() { "Connect to a PostgreSQL server or save the connection." } else { "Saving replaces this connection. New starts another." }, l.note)
+                    }
+                    if f.edited() { app.button(mut v, "revert", "Discard edits", l.outline, .RevertForm) }
                 }
                 v.row("r_url", ui.Box { h: .Hug, gap: 10.0, align: .End }) { mut v =>
                     app.labelled_field(mut v, "url", "Connection URL", "postgres://user@host:5432/database", f.url, l, .ApplyUrl, .Fill, { move t => app.Act.FormUrl { text: t } })
-                    v.button_box("apply_url", "Fill in", .Fixed(90.0), .Fixed(theme.FIELD_H), l.outline, .ApplyUrl)
+                    v.button_box("apply_url", "Fill in", .Hug, .Fixed(theme.FIELD_H), l.outline, .ApplyUrl)
                 }
                 if !f.extra.is_empty() {
                     v.row("extra", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
@@ -169,9 +178,21 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                 }
                 v.row("r_user", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
                     app.labelled_field(mut v, "user", "User", "postgres", f.user, l, .Connect, .Fill, { move t => app.Act.FormUser { text: t } })
-                    app.labelled_field(mut v, "password", "Password", "", model.mask(f.password), l, .Connect, .Fill, { move t => app.Act.FormPassword { text: t } })
+                    v.col("c_password", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
+                        v.text("label", "Password", l.label)
+                        v.row("box", ui.Box { h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            v.field("password", "", if f.reveal { f.password.clone() } else { model.mask(f.password) }, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move t => app.Act.FormPassword { text: t } })
+                            v.describe_label("Password")
+                            v.on_key(.Enter, ui.Mods {}, app.Act.Connect)
+                            app.icon_button(mut v, "reveal", if f.reveal { .EyeOff } else { .Eye }, if f.reveal { "Hide password" } else { "Show password" }, l.c.secondary, l.ghost, .FormReveal, theme.FIELD_H)
+                        }
+                    }
                 }
-                if f.password_lost { app.text_line(mut v, "password_note", "The password was cleared: which of the hidden characters you deleted cannot be told. Type it again.", l.caution) }
+                let about = if f.password_lost { "The password was cleared because the edit was ambiguous. Enter it again, or show the password before editing it." }
+                    else if !f.keychain.is_empty() { f.keychain.clone() }
+                    else if f.asks { "Enter the password. It is not saved for this connection. Press Connect to try without one." }
+                    else { "" }
+                if !about.is_empty() { v.row("password_note", ui.Box { h: .Hug }) { mut v => v.text("t", about, l.caution) } }
                 v.row("r_dbname", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
                     app.labelled_field(mut v, "dbname", "Database", "postgres", f.dbname, l, .Connect, .Fill, { move t => app.Act.FormDbname { text: t } })
                     v.col("c_sslmode", ui.Box { h: .Hug }) { mut v =>
@@ -186,7 +207,7 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                     }
                 }
                 if f.sslmode == "verify-full" && f.sslrootcert.is_empty() && model.default_sslmode(f.host) == "verify-full" {
-                    app.text_line(mut v, "ssl_note", "Checked against this system's trusted authorities. A server with its own CA (Amazon RDS, say) needs that file, under Advanced.", l.note)
+                    v.row("ssl_note", ui.Box { h: .Hug }) { mut v => v.text("t", "Checked against this system's trusted authorities. A server with its own CA (Amazon RDS, say) needs that file, under Advanced.", l.note) }
                 }
                 v.row("r_env", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
                     v.col("c_env", ui.Box { h: .Hug }) { mut v =>
@@ -207,7 +228,10 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                         }
                     }
                 }
-                app.check(mut v, "readonly", "Read-only: refuse every change on this connection", f.read_only, l, .ToggleReadOnly)
+                v.row("r_checks", ui.Box { h: .Hug, gap: 18.0 }) { mut v =>
+                    app.check(mut v, "keep", "Save password", f.keep_password, l, .ToggleKeepPassword)
+                    app.check(mut v, "readonly", "Read-only", f.read_only, l, .ToggleReadOnly)
+                }
                 if f.env == "prod" { app.text_line(mut v, "prod_note", "Production connections ask before writing and start in manual commit.", l.caution) }
                 app.labelled(mut v, "advanced", if f.advanced { .ChevronDown } else { .ChevronRight }, "Advanced: SSH tunnel, certificate, startup SQL", l.c.secondary, l.flush, .ToggleAdvanced)
                 if f.advanced {
@@ -218,12 +242,14 @@ priv fn form(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
                         }
                         // Side by side: Tab does not reach what the window is too low to show.
                         v.row("r_files", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
-                            app.labelled_field(mut v, "ssh_key", "SSH key file", "As in ~/.ssh/config", f.ssh_key, l, .Connect, .Fill, { move t => app.Act.FormSshKey { text: t } })
-                            v.button_box("pick_key", "Browse…", .Fixed(76.0), .Fixed(theme.FIELD_H), l.outline, .BrowseForm { to: .SshKey { form: w.form_no } })
-                            v.describe_label("Browse for the SSH key file")
-                            app.labelled_field(mut v, "rootcert", "SSL root certificate", "A .crt or .pem file", f.sslrootcert, l, .Connect, .Fill, { move t => app.Act.FormRootCert { text: t } })
-                            v.button_box("pick_cert", "Browse…", .Fixed(76.0), .Fixed(theme.FIELD_H), l.outline, .BrowseForm { to: .RootCert { form: w.form_no } })
-                            v.describe_label("Browse for the SSL root certificate")
+                            v.col("c_ssh_key", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
+                                v.text("label", "SSH key file", l.label)
+                                app.browse_field(mut v, l, "ssh_key", "SSH key file", "As in ~/.ssh/config", f.ssh_key, .Connect, .Some(app.Act.BrowseForm { to: .SshKey { form: w.form_no } }), "pick_key", "Browse for the SSH key file", { move t => app.Act.FormSshKey { text: t } })
+                            }
+                            v.col("c_rootcert", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
+                                v.text("label", "SSL root certificate", l.label)
+                                app.browse_field(mut v, l, "rootcert", "SSL root certificate", "A .crt or .pem file", f.sslrootcert, .Connect, .Some(app.Act.BrowseForm { to: .RootCert { form: w.form_no } }), "pick_cert", "Browse for the SSL root certificate", { move t => app.Act.FormRootCert { text: t } })
+                            }
                         }
                         app.labelled_field(mut v, "startup", "Startup SQL", "Runs each time this connection opens", f.startup_sql, l, .Connect, .Fill, { move t => app.Act.FormStartup { text: t } })
                     }
@@ -259,7 +285,9 @@ priv fn swatch(mut v: ui.View<app.Act>, l: app.Look, key: str, name: str, on: bo
         else { app.dot(mut v, "dot", l.c.swatch(name) ?? l.c.muted, 14.0) }
     }
     v.on_click(.PickColour { name: name.clone() })
-    v.describe_label(if name.is_empty() { "No colour" } else { "Colour $name" })
+    let words = if name.is_empty() { "No colour" } else { "Colour $name" }
+    v.describe_label(words)
+    app.hint(mut v, words)
     if on { v.describe(ui.SELECTED | ui.SELECTABLE, "") }
 }
 
@@ -283,6 +311,7 @@ priv fn outcome(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         v.row("inner", ui.Box { h: .Hug, max_w: FORM_W, gap: 8.0 }) { mut v =>
             theme.icon(mut v, "icon", icon, ink, 15.0)
             v.col("words", ui.Box { h: .Hug }) { mut v => v.text("t", text, look) }
+            if !(w.conn is .Connecting) && !w.trial.running { app.copy_button(mut v, l, text) }
         }
     }
 }

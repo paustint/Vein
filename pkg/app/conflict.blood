@@ -62,7 +62,7 @@ pub fn keep_theirs(mut t: app.TableTab) {
     let .Some(n) = t.staged.find(t.conflict) else { return }
     t.staged.remember()
     t.staged.drop_row(n)
-    settled(mut t, "Your change to that row was dropped. ⌘Z brings it back")
+    settled(mut t, "Discarded your change to that row. ⌘Z restores it")
 }
 
 /// Puts this row's edits on top of the row that was just shown, which may be another
@@ -74,7 +74,7 @@ pub fn keep_mine(mut t: app.TableTab) {
     let seen = match t.theirs { .Found { xmin, .. } => xmin.clone(), _ => return }
     t.staged.remember()
     t.staged.rebase(n, seen)
-    settled(mut t, "Your change to that row now goes to the row you were shown. Review and apply to save it")
+    settled(mut t, "Your change now targets the row as shown. Review and apply to save it")
 }
 
 priv fn said(v: Option<str>) -> str { match v { .Some(text) => "“${grid.display_text(text, 300)}”", .None => "NULL" } }
@@ -86,20 +86,20 @@ pub fn conflict_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
     let edit = t.staged.rows[n]
     let name = model.row_label(meta, edit.row)
     let lines: Vec<str> = []
-    let head = "Reading what row $name says now…"
+    let head = "Reading the current row $name…"
     let found = false
     let gone = false
     match t.theirs {
         .Reading => {}
         .Gone => {
             gone = true
-            head = if edit.delete { "Row $name has already been deleted" } else { "Row $name was deleted by someone else, so your change has nowhere to go" }
+            head = if edit.delete { "Row $name has already been deleted" } else { "Row $name was deleted by another session. Your change cannot be applied" }
         }
         .Unread { why } => head = "Row $name could not be read: $why"
         .Found { cells, .. } => {
             found = true
             let after = if edit.delete { " after you marked it for deletion" } else { "" }
-            head = "Row $name was changed by someone else$after, or deleted and its key given to another record. It now says:"
+            head = "Row $name was changed by another session$after, or its key now belongs to another record. Current values:"
             // What is edited here comes first, then the rest of the row.
             for now in cells {
                 for c in edit.cells { if !edit.delete && now.column == c.column { lines.push("${c.column}: yours ${said(c.value)}, theirs ${said(now.value)}") } }
@@ -116,7 +116,7 @@ pub fn conflict_bar(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
             if !lines.is_empty() {
                 let tall = std.num.min(lines.len(), CONFLICT_LINES).to_f32() * app.TEXT_H
                 v.scroll("row", ui.Box { h: .Fixed(tall) }) { mut v => for k in 0..lines.len() { app.text_line(mut v, "line$k", lines[k], l.note) } }
-                if lines.len() > CONFLICT_LINES { v.text("more", "${lines.len()} columns in all: scroll the list to see the other ${lines.len() - CONFLICT_LINES}", l.caution) }
+                if lines.len() > CONFLICT_LINES { v.text("more", "${lines.len()} columns. Scroll for the other ${lines.len() - CONFLICT_LINES}", l.caution) }
             }
         }
         if t.theirs is .Unread { .. } { app.button(mut v, "again", "Look again", l.outline, .ReadTheirs) }

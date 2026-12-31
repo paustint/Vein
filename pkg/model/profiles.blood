@@ -42,6 +42,8 @@ pub struct Profile {
     /// Path of the private key to offer it, or empty for those ssh finds itself. The path
     /// only: what is in the file is ssh's business, and so is its passphrase.
     pub ssh_key: str = ""
+    /// Its password goes to the keychain. Off: it is asked for each time.
+    pub save_password: bool = true
     /// Other libpq settings, as a URL gave them.
     pub extra: Vec<model.ProfileParam> = []
     /// What older files said instead of `env`; read, never written.
@@ -76,7 +78,7 @@ pub fn Profile.duplicate(p: model.Profile) -> model.Profile {
         name: p.name.clone(), host: p.host.clone(), port: p.port, user: p.user.clone(), dbname: p.dbname.clone()
         sslmode: p.sslmode.clone(), sslrootcert: p.sslrootcert.clone(), env: p.env.clone(), read_only: p.read_only
         folder: p.folder.clone(), startup_sql: p.startup_sql.clone(), colour: p.colour.clone()
-        ssh: p.ssh.clone(), ssh_port: p.ssh_port, ssh_key: p.ssh_key.clone()
+        ssh: p.ssh.clone(), ssh_port: p.ssh_port, ssh_key: p.ssh_key.clone(), save_password: p.save_password
         extra: model.copy_params(p.extra)
     }
 }
@@ -183,7 +185,7 @@ pub fn url_refusal(url: str) -> str {
         let _ = sqltext.parse_postgres_url(url.trim().clone())?
         ""
     } catch {
-        sqltext.UrlError { fault } => if fault is .TlsConflict { "Not used: the URL gives SSL settings that contradict each other (sslmode, ssl, sslrootcert). Take one of them out" } else { "Not a postgres:// URL" }
+        sqltext.UrlError { fault } => if fault is .TlsConflict { "Not used: the URL gives SSL settings that contradict each other (sslmode, ssl, sslrootcert). Remove one of them" } else { "Not a postgres:// URL" }
     }
 }
 

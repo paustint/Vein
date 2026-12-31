@@ -16,6 +16,8 @@ fi
 alone() { if command -v flock >/dev/null; then flock -o "$ROOT/.local/check.lock" "$@"; else "$@"; fi; }
 echo "== app (all packages)"; (cd "$ROOT" && blood check && alone blood test --timeout 90)
 if [ "$(uname -s)" = Linux ]; then echo "== shim.c"; "$ROOT/scripts/shim-test.sh"; fi
+echo "== vein_keys.h"; "$ROOT/scripts/vein-keys-test.sh"
+echo "== native/watch.c"; "$ROOT/scripts/native-test.sh"
 echo "== mac-app.sh"; "$ROOT/scripts/mac-app-test.sh"
 for p in "$ROOT"/poc/{uipoc,edpoc,slice}; do
   echo "== ${p#"$ROOT"/}"; (cd "$p" && blood check && blood test)

@@ -42,6 +42,8 @@ pub struct Look {
     pub flush: ui.StyleId
     pub reveal: ui.StyleId
     pub field: ui.StyleId
+    /// The same with room at the left for a button.
+    pub path_field: ui.StyleId
     // Surfaces.
     pub page: ui.StyleId
     pub side: ui.StyleId
@@ -87,15 +89,34 @@ priv fn control(c: theme.Colors, color: u32, hover: u32, x: f32 = 8.0) -> ui.Sty
     }
 }
 
-priv fn filled(c: theme.Colors, bg: u32, hover: u32, pressed: u32, edge: u32, color: u32) -> ui.Style {
+/// A field with a button in it at the left.
+priv fn path_look(c: theme.Colors) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets { left: 38.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true }
+        radius: theme.RADIUS
+        border_w: 1.0
+        bg: ink(c.field)
+        hover_bg: ink(c.field)
+        pressed_bg: ink(c.field)
+        border: ink(c.separator)
+        hover_border: ink(c.header_rule)
+        pressed_border: ink(c.accent)
+        color: .None
+        caret_ink: ink(c.accent_text)
+        font: theme.font()
+        clip_children: true
+    }
+}
+
+priv fn filled(c: theme.Colors, bg: u32, hover: u32, pressed: u32, edge: u32, color: u32, ring: u32) -> ui.Style {
     ui.Style {
         bg: ink(bg)
         hover_bg: ink(hover)
         pressed_bg: ink(pressed)
         border: ink(edge)
         hover_border: ink(edge)
-        pressed_border: ink(c.accent_text)
-        border_w: 1.0
+        pressed_border: ink(ring)
+        border_w: RING_W
         font: theme.font(13.0, 1)
         text_align: .Some(.Center)
         ..control(c, color, color, 12.0)
@@ -125,9 +146,9 @@ pub fn looks<Msg>(mut v: ui.View<Msg>, c: theme.Colors) -> app.Look {
         lit: v.style(ui.Style { bg: ink(c.selection), hover_bg: ink(c.selection), pressed_bg: ink(c.selection), ..control(c, c.text, c.text, 6.0) })
         word: v.style(ui.Style { font: theme.font(13.0, 1), ..control(c, c.secondary, c.text, 8.0) })
         pick: v.style(ui.Style { bg: ink(c.field), hover_bg: ink(c.raised), border: ink(c.separator), hover_border: ink(c.header_rule), border_w: 1.0, ..control(c, c.text, c.text, 10.0) })
-        outline: v.style(filled(c, c.raised, c.hover, c.selection, c.separator, c.text))
-        primary: v.style(filled(c, c.accent, c.accent_hover, c.accent_pressed, c.accent, c.on_accent))
-        danger: v.style(filled(c, c.accent_surface, c.danger_hover, c.danger_hover, c.accent_pressed, c.accent_text))
+        outline: v.style(filled(c, c.raised, c.hover, c.selection, c.separator, c.text, c.accent_text))
+        primary: v.style(filled(c, c.accent, c.accent_hover, c.accent_pressed, c.accent, c.on_accent, c.text))
+        danger: v.style(filled(c, c.accent_pressed, c.accent, c.danger_pressed, c.accent_pressed, c.on_accent, c.text))
         ghost: v.style(control(c, c.secondary, c.text, 6.0))
         flush: v.style(ui.Style { hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), clip_children: false, ..control(c, c.secondary, c.text, 0.0) })
         // Seen while the pointer is on the row around it, or the keyboard on it.
@@ -148,6 +169,7 @@ pub fn looks<Msg>(mut v: ui.View<Msg>, c: theme.Colors) -> app.Look {
             font: theme.font()
             clip_children: true
         })
+        path_field: v.style(path_look(c))
         page: v.style(surface(c.canvas))
         side: v.style(surface(c.sidebar))
         strip: v.style(ui.Style { bg: ink(c.sidebar) })
@@ -195,13 +217,36 @@ pub fn labelled(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, label: str,
     v.describe_label(label)
 }
 
-/// A square button that is only an icon; `name` is what a screen reader says.
+/// A square button that is only an icon; `name` is what a screen reader says, and what
+/// shows when the pointer rests on it.
 pub fn icon_button(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, name: str, color: u32, style: ui.StyleId, move act: app.Act, size: f32 = 26.0, glyph: f32 = 15.0) {
+    app.unhinted_button(mut v, key, icon, name, color, style, move act, size, glyph)
+    app.hint(mut v, name)
+}
+
+/// The same for a control with an `on_input` of its own, which a node has one of: that
+/// passes what it does not use to `app.hinting`.
+pub fn unhinted_button(mut v: ui.View<app.Act>, key: str, icon: theme.Icon, name: str, color: u32, style: ui.StyleId, move act: app.Act, size: f32, glyph: f32) {
     v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style, pad: ui.Insets.xy(0.0, 0.0) }) { mut v =>
         theme.icon(mut v, "icon", icon, color, glyph)
     }
     v.on_click(move act)
     v.describe_label(name)
+}
+
+/// Says `text` when the pointer rests on the control just made. It must have no `on_input`.
+pub fn hint(mut v: ui.View<app.Act>, text: str) {
+    let id = v.last_id()
+    v.on_input({ move e => hinting(e, id, text) })
+}
+
+/// For a control whose `on_input` has more to do.
+pub fn hinting(e: ui.InputEvent, id: ui.Id, text: str) -> ui.Reply<app.Act> {
+    match e.kind {
+        .Move => .Send(.HintOver { text: text.clone(), id, rect: e.rect })
+        .Leave => .Send(.HintOff)
+        _ => .Pass
+    }
 }
 
 /// A button showing the current choice of a list, and a chevron.
@@ -220,6 +265,19 @@ pub fn dropdown(mut v: ui.View<app.Act>, key: str, value: str, w: ui.Sizing, h: 
 /// One line of text to read, cut at the edge.
 pub fn text_line(mut v: ui.View<app.Act>, key: str, text: str, style: ui.StyleId) {
     v.row(key, ui.Box { h: .Fixed(app.TEXT_H), align: .Center }) { mut v => v.text_box("t", text, .Fill, .Fixed(app.TEXT_H), style) }
+}
+
+/// A line that says what went wrong, with a way to take it elsewhere.
+pub fn error_line(mut v: ui.View<app.Act>, key: str, text: str, l: app.Look, mild: bool = false) {
+    v.row(key, ui.Box { h: .Fixed(app.TEXT_H), gap: 6.0, align: .Center }) { mut v =>
+        v.text_box("t", text, .Fill, .Fixed(app.TEXT_H), if mild { l.caution } else { l.bad })
+        if !text.is_empty() { app.copy_button(mut v, l, text) }
+    }
+}
+
+/// Copies a message that cannot be selected.
+pub fn copy_button(mut v: ui.View<app.Act>, l: app.Look, text: str) {
+    app.icon_button(mut v, "copy_text", .Copy, "Copy this message", l.c.secondary, l.ghost, .CopyText { text: text.clone() }, 21.0, 13.0)
 }
 
 /// A row of controls.

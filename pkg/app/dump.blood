@@ -71,7 +71,7 @@ pub const PART_SAVED: str = "the file committed a transaction of its own"
 /// Why a restore did not happen, in words, and what became of the data.
 pub fn restrict_note(output: str) -> str {
     if output.contains(app.PART_SAVED) {
-        return "\nPART OF THE FILE WAS SAVED: after a ROLLBACK the file committed a transaction of its own, which cannot be taken back. Look at the database before restoring again."
+        return "\nPART OF THE FILE WAS SAVED: after a ROLLBACK the file committed its own transaction. Check the database before restoring again."
     }
     let lost: Vec<str> = ["connection to server was lost", "terminating connection", "server closed the connection unexpectedly", "SSL connection has been closed unexpectedly", "SSL SYSCALL error", "could not receive data from server", "could not send data to server", "no connection to the server"]
     // The commit has gone out, and no error of the server's says that it failed: psql
@@ -83,18 +83,18 @@ pub fn restrict_note(output: str) -> str {
         let own = false
         for line in output.lines() { if line.trim() == "ROLLBACK" { own = true } }
         if own || output.contains(app.COMMITTING) || output.contains("could not commit database transaction") {
-            return "\nUNKNOWN whether the restore was saved: the connection was lost as it was being committed. Check the data before restoring again."
+            return "\nUNKNOWN whether the restore was saved: the connection was lost during the commit. Check the data before restoring again."
         }
-        return "\nNot restored, and nothing was saved: the connection was lost before the end, so the server takes all of it back."
+        return "\nNot restored, and nothing was saved: the connection was lost before the end, and the server rolls back."
     }
     if output.contains("vein_unfinished_done") {
-        return "\nNot restored, and nothing was saved: the file ends the transaction itself (COMMIT or END), or psql stopped before the end of it. Remove its BEGIN and COMMIT to restore it: all of it is one transaction already."
+        return "\nNot restored, and nothing was saved: the file ends the transaction itself (COMMIT or END), or psql stopped early. Remove its BEGIN and COMMIT: the restore is already one transaction."
     }
     if output.contains("pg_temp.vein_unfinished") {
-        return "\nNot restored, and nothing was saved: the file takes back its own work with ROLLBACK."
+        return "\nNot restored, and nothing was saved: the file rolls back its own work with ROLLBACK."
     }
     if output.contains("backslash commands are restricted") {
-        return "\nNot restored: the file holds a psql command, such as \\connect or \\!, which could reach another database or run programs on this computer. Remove it to restore the file."
+        return "\nNot restored: the file holds a psql command, such as \\connect or \\!, which could reach another database or run local programs. Remove it to restore the file."
     }
     if output.contains("invalid command \\restrict") {
         return "\nNot restored: this psql is too old to turn off commands inside the file. Install a current one (17.6, 16.10, 15.14, 14.19 or later)."
@@ -290,7 +290,7 @@ pub fn stop_dump(mut x: app.Ctx, mut w: app.Win) {
 
 /// What a program that was stopped left behind.
 pub fn stopped_note(d: app.Dump) -> str {
-    if d.restore { "Stopped. A restore is one transaction: nothing of it was saved, unless this came at the very end." } else { "Stopped. ${d.path.trim()} was not written." }
+    if d.restore { "Stopped. A restore is one transaction. Nothing was saved, unless the commit had already been sent." } else { "Stopped. ${d.path.trim()} was not written." }
 }
 
 pub struct ToolEnding {

@@ -9,7 +9,7 @@ priv fn ci_one(db: str, sql: str) -> str needs { pq.Libpq } {
     if r.rows.is_empty() { "" } else { model.cell(r.rows[0], 0) }
 }
 
-priv fn ci_id(name: str) -> ui.Id { testkit.sheet().child(name) }
+priv fn ci_id(name: str) -> ui.Id { if name == "path" { app.path_field_id() } else { testkit.sheet().child(name) } }
 priv fn ci_option(name: str) -> ui.Id { ci_id("options").child(name) }
 
 /// Opens the dialog and previews the file.
@@ -39,10 +39,10 @@ test "[IO-07] a large CSV file is copied straight into the table, mapped as show
         t.host.large_import = 100000
         hh_open(mut t, "dbx_ci_big", "item")
         ci_preview(mut t, "$root/big.csv")
-        assert t.shows("the file is too large to review") && t.shows("The first 100 rows of the file") && t.previewed().contains("name=item-1") && t.mapped().contains("extra  →  Skip")
+        assert t.shows("the file is too large to stage") && t.shows("The first 100 rows of the file") && t.previewed().contains("name=item-1") && t.mapped().contains("extra  →  Skip")
         // It cannot be staged after all.
         t.click(ci_id("direct"))
-        assert t.shows("go straight into the table")
+        assert t.shows("Imports directly into the table")
         t.click(ra_button("import"))
         assert t.shows("60,000 rows imported into item") && hh_win(t).dialog is .Closed
         assert hh_tab(t).table.staged.is_empty() && t.shows("item-1") && hh_tab(t).table.base.len() > 100
@@ -102,7 +102,7 @@ test "[IO-07] one bad row and nothing is imported; the message names its line in
         std.sys.write_text("$root/typed.csv", "name,id,price\n\"two\nlines\",1,1\nb,2,2\nc,3,3333\nd,4,4\n")?
         t.click(ra_button("import"))
         // It is not the one that was previewed any more.
-            assert t.shows("changed since it was previewed")
+            assert t.shows("changed since the preview")
         std.sys.write_text("$root/typed.csv", "name,id,price\n\"two\nlines\",1,\n\\N,2,2\n")?
         t.click(ra_button("import"))
         assert t.previewed().contains("name=\\N")

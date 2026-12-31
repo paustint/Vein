@@ -191,3 +191,15 @@ Full `blood test` on the Mac (PG 16 tools first on PATH): 677 of 679; `CAT-07` (
 `model.default_sslmode`: `verify-full` for another machine, `prefer` for localhost and sockets; the form follows the host until a mode is picked, saved or
 named by a URL. libpq and the pg tools get the system's authorities where there is no root file. The delimiter is the one the first 20 records agree on.
 Full `blood test` (PG 16 first on PATH): 680 of 682; `CAT-06` and `CAT-07` fail without these changes too.
+
+## 2026-12-30 feedback from the Mac, second round
+Twenty points from daily use, tests in `testkit/feedback_tests.blood`: system chords (WIN-11), the pager's totals (DATA-18), centred dialogs (WIN-12), outlines, tooltips, contrast
+and icon dots (WIN-13), copyable errors and visible refusals (WIN-14), show and save password with drafts (CONN-11, CONN-12), refresh icons (CAT-12), Browse… inside the field, causes of
+file errors (IO-08), and an app log (LOG-05). Found on the way: the notice over the page was modal and took the grid's keyboard; a press lit every button on a row. The hang of Browse…
+could not be reproduced here: the panel ran modally on the main thread, which is changed, and a watcher now logs a stall. All texts and the guide were rewritten to the new rules (WIN-15).
+Changed on purpose in older tests: wording, EDIT-05, the ids of path fields, and two that now discard form edits before leaving a connection. Rendered headless and looked at.
+
+## 2026-12-30 the two lines of work joined
+The import tables, verified TLS and delimiter detection from the Mac, with the fixes above on top: the mapping and preview stand in the centred, scrolling dialog with the folder
+icon in the path field. Saving a connection now fixes its SSL mode, as the entry on TLS says; the note under the SSL mode wraps, since it was cut off; a notice stays while the
+pointer is over the preview. Two tests in `testkit/feedback_tests.blood`. Decisions 126 to 134 of the second line became 128 to 136.

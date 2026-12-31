@@ -302,7 +302,7 @@ test "[EDIT-02] U11 rows that would bring nothing but defaults are not pasted" {
         t.click_table("part")
         u_click(mut t, 0, 1)
         t.cmd('v')
-        assert t.s.app.windows[0].tabs[2].table.staged.count() == 3 && t.shows("left out: x")
+        assert t.s.app.windows[0].tabs[2].table.staged.count() == 3 && t.shows("ignored: x")
         r4_drop("dbx_r5_u11")
     }
 }

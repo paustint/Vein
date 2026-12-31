@@ -21,10 +21,10 @@ priv const JOB_LOOK_MAX: u64 = 30000
 priv fn holder_of(w: app.Win, row: Vec<Option<str>>) -> str {
     let pid = model.cell(row, 0)
     if pid.is_empty() { return "a prepared transaction" }
-    if pid == w.session_pid { return "this window's own open transaction: commit it or roll it back" }
+    if pid == w.session_pid { return "this window's open transaction. Commit it or roll it back" }
     let who = if model.cell(row, 1).is_empty() { "another session" } else { model.cell(row, 1) }
     let from = if model.cell(row, 2).is_empty() { "" } else { " in ${model.cell(row, 2)}" }
-    let idle = if model.cell(row, 3).starts_with("idle in transaction") { ", which is doing nothing in an open transaction" } else { "" }
+    let idle = if model.cell(row, 3).starts_with("idle in transaction") { ", idle in transaction" } else { "" }
     "$who$from (pid $pid)$idle"
 }
 

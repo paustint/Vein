@@ -153,26 +153,26 @@ pub fn Ddl.labels(d: app.Ddl) -> (str, str, str, str, str) {
     match d.op {
         .CreateSchema => ("", "", "Schema name", "", "")
         .RenameSchema => ("", "", "Schema", "New name", "")
-        .DropSchema => ("", "", "Schema", "", "Drop everything in it too (CASCADE)")
+        .DropSchema => ("", "", "Schema", "", "Also drop its contents (CASCADE)")
         .CreateTable => ("Schema", "", "Table name", "Columns, as between the brackets of CREATE TABLE", "")
         .RenameTable => ("Schema", "", "Table", "New name", "")
-        .DropTable => ("Schema", "", "Table", "", "Drop what depends on it too (CASCADE)")
+        .DropTable => ("Schema", "", "Table", "", "Also drop dependent objects (CASCADE)")
         .AddColumn => ("Schema", "Table", "Column name", "Type and constraints", "")
         .RenameColumn => ("Schema", "Table", "Column", "New name", "")
         .ColumnType => ("Schema", "Table", "Column", "New type (add USING ... if needed)", "")
         .ColumnDefault => ("Schema", "Table", "Column", "Default expression; empty drops the default", "")
         .ColumnNull => ("Schema", "Table", "Column", "", if d.fixed { "" } else { "NOT NULL" })
-        .DropColumn => ("Schema", "Table", "Column", "", "Drop what depends on it too (CASCADE)")
+        .DropColumn => ("Schema", "Table", "Column", "", "Also drop dependent objects (CASCADE)")
         .CreateIndex => ("Schema", "Table", "Index name (empty: the server picks one)", "Columns or expressions, comma separated", "Unique")
         .RenameIndex => ("Schema", "", "Index", "New name", "")
-        .DropIndex => ("Schema", "", "Index", "", "Drop what depends on it too (CASCADE)")
-        .Truncate => ("Schema", "", "Table", "", "Empty the tables that refer to it too (CASCADE)")
-        .DropRoutine => ("Schema", "", "Name", "", "Drop what depends on it too (CASCADE)")
+        .DropIndex => ("Schema", "", "Index", "", "Also drop dependent objects (CASCADE)")
+        .Truncate => ("Schema", "", "Table", "", "Also truncate tables that reference it (CASCADE)")
+        .DropRoutine => ("Schema", "", "Name", "", "Also drop dependent objects (CASCADE)")
         .RenameRoutine => ("Schema", "", "Name", "New name", "")
         .Analyze => ("Schema", "", "Table", "", "")
-        .Vacuum => ("Schema", "", "Table", "", "Update the planner's statistics too (ANALYZE)")
-        .Reindex => ("Schema", "", "Table", "", "Let others write meanwhile (CONCURRENTLY, slower)")
-        .RefreshView => ("Schema", "", "View", "", "Let others read meanwhile (CONCURRENTLY, needs a unique index)")
+        .Vacuum => ("Schema", "", "Table", "", "Also update planner statistics (ANALYZE)")
+        .Reindex => ("Schema", "", "Table", "", "Allow writes while it builds (CONCURRENTLY, slower)")
+        .RefreshView => ("Schema", "", "View", "", "Allow reads during the refresh (CONCURRENTLY, needs a unique index)")
     }
 }
 
@@ -223,15 +223,15 @@ priv fn stray(op: app.DdlOp, text: str) -> str {
     let open: Vec<str> = []
     for t in sqltext.tokenize(text) {
         let word = text[t.start..t.end].clone()
-        if t.kind is .Comment { return "Take the comment out: it could hide the rest of the statement" }
+        if t.kind is .Comment { return "Remove the comment: it could hide the rest of the statement" }
         if !(t.kind is .Punct) { continue }
-        if word == ";" { return "One statement at a time: take the ; out" }
+        if word == ";" { return "One statement at a time: remove the ;" }
         if word == "(" || word == "[" { open.push(move word) }
         else if word == ")" || word == "]" {
             let wants = if word == ")" { "(" } else { "[" }
             if open.is_empty() || open[open.len() - 1] != wants { return "The brackets do not match: a $word closes nothing" }
             let _ = try open.pop()
-        } else if word == "," && open.is_empty() && !list { return "One change at a time: take the comma out" }
+        } else if word == "," && open.is_empty() && !list { return "One change at a time: remove the comma" }
     }
     if open.is_empty() { "" } else { "The brackets do not match: a ${open[open.len() - 1]} is not closed" }
 }
@@ -241,7 +241,7 @@ priv fn stray(op: app.DdlOp, text: str) -> str {
 pub fn Ddl.sql(d: app.Ddl) -> (str, str) {
     let labels = d.labels()
     let value = d.value.trim().clone()
-    if (!labels.0.is_empty() && d.schema.is_empty()) || (!labels.1.is_empty() && d.table.is_empty()) { return ("", "Fill in the schema and table") }
+    if (!labels.0.is_empty() && d.schema.is_empty()) || (!labels.1.is_empty() && d.table.is_empty()) { return ("", "Enter the schema and table") }
     if d.name.is_empty() && !(d.op is .CreateIndex) { return ("", "Fill in the name") }
     if value.is_empty() && !labels.3.is_empty() && !(d.op is .ColumnDefault) { return ("", "Fill in: ${labels.3}") }
     if d.schema.contains("\0") || d.table.contains("\0") || d.name.contains("\0") || value.contains("\0") { return ("", "A NUL byte cannot be stored") }
@@ -350,7 +350,7 @@ pub fn Win.may_alter(w: app.Win, t: app.TableTab, columns: bool) -> bool {
     w.may_write() && app.is_oid(t.rel.oid) && !app.system_schema(t.rel.schema) && (kind == "r" || kind == "p" || kind == if columns { "f" } else { "m" })
 }
 
-pub const STALE: str = "This was not read on the connection open now: refresh (cmd-R), then change it"
+pub const STALE: str = "This was loaded on an earlier connection. Refresh (cmd-R), then change it"
 
 /// The dialog for a column or an index of the structure view. `id` is the column's number or
 /// the index's oid, and empty for a new one. Answers whether it opened.
@@ -420,7 +420,7 @@ pub fn tree_arrived(mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, me
     if !(w.dialog is .Ddl { ddl } && ddl.tree_job == job) { return }
     let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
     let d = move ddl
-    if !message.is_empty() || results.is_empty() || results[0].rows.is_empty() { d.tree_failed = "What is below this table could not be read, so nothing is done to it. Close this and open it again. $message" }
+    if !message.is_empty() || results.is_empty() || results[0].rows.is_empty() { d.tree_failed = "The tables below this one could not be read. Close this dialog and open it again. $message" }
     else {
         let row = results[0].rows[0].clone()
         let count: Option<u64> = try std.num.parse_u64(model.cell(row, 0))
@@ -456,20 +456,20 @@ priv fn Ddl.refusal(d: app.Ddl, x: app.Ctx, w: app.Win) -> str {
     if w.locked() { return "This connection is read-only" }
     if d.session != 0 && (d.session != w.session_no || d.server != w.server) { return app.STALE }
     if (d.op.on_column() || d.op is .CreateIndex) && app.is_oid(d.oid) && d.session == 0 { return app.STALE }
-    if !d.was.is_empty() && d.value.trim() == d.was.trim() { return "That is how it is now: there is nothing to change" }
-    if d.unknown && d.op is .RenameSchema | .DropSchema { return "Which schema this is could not be told: none of this name is listed. Refresh the schemas and pick the one you mean from its own menu" }
-    if d.unknown || (d.fixed && !app.is_oid(d.oid)) { return "Which object this is was not known yet when this was opened: close it and open it again" }
+    if !d.was.is_empty() && d.value.trim() == d.was.trim() { return "No change: this is the current value" }
+    if d.unknown && d.op is .RenameSchema | .DropSchema { return "No schema of this name is listed. Refresh the schemas and use the schema's own menu" }
+    if d.unknown || (d.fixed && !app.is_oid(d.oid)) { return "The object was not identified when this dialog opened. Close it and open it again" }
     if d.needs_identity() {
         let on = if d.oid.is_empty() { w.server.clone() } else { d.server.clone() }
-        if on.is_empty() { return "Which server this is was not known yet: close this and open it again" }
+        if on.is_empty() { return "The server was not identified when this dialog opened. Close it and open it again" }
         if on.starts_with("?") { return app.UNTOLD_SERVER.clone() }
     }
     if d.picks_column() && d.attnum().is_empty() {
-        return if d.columns.is_empty() { "The columns of this table have not been read yet: close this and open it again" } else { "The open table shows no column ${d.name}: refresh it (cmd-R) and open this again" }
+        return if d.columns.is_empty() { "The columns of this table were not loaded when this dialog opened. Close it and open it again" } else { "The open table has no column ${d.name}. Refresh it (cmd-R) and open this dialog again" }
     }
     if d.wants_tree() {
-        let .Some(t) = d.tree else { return if d.tree_failed.is_empty() { "Still looking for the tables below this one: try again" } else { d.tree_failed.clone() } }
-        if d.op is .Truncate && d.kind == "p" && t.count > 0 && !d.all { return "Tick the box: its partitions are emptied with it" }
+        let .Some(t) = d.tree else { return if d.tree_failed.is_empty() { "Still reading the tables below this one. Try again" } else { d.tree_failed.clone() } }
+        if d.op is .Truncate && d.kind == "p" && t.count > 0 && !d.all { return "Tick the box: its partitions are truncated with it" }
     }
     if w.apply.is_some() { return "Wait for the changes being applied" }
     if w.tabs.any({ t => t.kind is .Table && !t.table.staged.is_empty() && d.touches(t.table.rel) }) { return "Apply or discard the staged changes of the table first${if d.reached().is_empty() { "" } else { ", and of the others that change with it" }}" }
@@ -501,8 +501,8 @@ pub fn run_ddl(mut x: app.Ctx, mut w: app.Win) {
     } else if asks && !d.confirmed {
         d.confirmed = true
         let where_ = if w.profile.production() { " on the PRODUCTION database ${w.profile.dbname}" } else { "" }
-        let again = "Press ${d.run_label()} again to do it."
-        d.message = if d.op is .Truncate { "This removes every row$where_. $again" } else if drops { "This removes it and what it holds$where_. $again" } else if d.op is .RefreshView { "This replaces what the view holds$where_. $again" } else if d.maintains() { "This runs$where_. $again" } else { "This changes the schema$where_. $again" }
+        let again = "Press ${d.run_label()} again to continue."
+        d.message = if d.op is .Truncate { "This removes every row$where_. $again" } else if drops { "This drops it and its contents$where_. $again" } else if d.op is .RefreshView { "This replaces the contents of the view$where_. $again" } else if d.maintains() { "This runs$where_. $again" } else { "This changes the schema$where_. $again" }
     } else if !(d.op is .CreateSchema | .CreateTable) {
         // On the session, which sees what its own open transaction has done.
         let (look, name) = d.reference()
@@ -539,8 +539,8 @@ priv fn Ddl.mistaken(d: app.Ddl, row: Vec<Option<str>>) -> str {
     let more = model.cell(row, 2)
     if d.needs_fresh() && !app.shows_now(isolation) { return app.SNAPSHOT.clone() }
     if d.oid.is_empty() { return d.mistyped(found, more, model.cell(row, 3)) }
-    if found != d.oid { return "Nothing was done: ${if d.op is .CreateIndex { d.table } else { d.name }} was renamed, dropped or replaced since this was opened. Refresh and look again" }
-    if !d.home_of.is_empty() && more != d.oid { return "Nothing was done: the open table is no longer in the schema ${d.name}. Refresh the schemas and pick the one you mean from its own menu" }
+    if found != d.oid { return "Nothing was done: ${if d.op is .CreateIndex { d.table } else { d.name }} was renamed, dropped or replaced since this dialog opened. Refresh and try again" }
+    if !d.home_of.is_empty() && more != d.oid { return "Nothing was done: the open table is no longer in the schema ${d.name}. Refresh the schemas and use the schema's own menu" }
     ""
 }
 
@@ -556,9 +556,9 @@ priv fn Ddl.mistyped(d: app.Ddl, found: str, kind: str, attnum: str) -> str {
     let what = kind.replace("+", "")
     if d.op is .RenameIndex | .DropIndex { return if what == "i" || what == "I" { "" } else { "Nothing was done: $name is not an index" } }
     if !(what == "r" || what == "p" || what == "v" || what == "m" || what == "f") { return "Nothing was done: $name is not a table" }
-    if d.op is .DropTable && what == "p" { return "Nothing was done: ${d.name} is a partitioned table, and its partitions are dropped with it. Use Drop in its menu in the sidebar, which lists them, or type the statement in a query tab" }
-    if d.op is .DropTable && d.flag && parent { return "Nothing was done: other tables inherit from ${d.name}, and CASCADE drops them with it. Use Drop in its menu in the sidebar, which lists them, or type the statement in a query tab" }
-    if d.op.on_column() && parent { return "Nothing was done: other tables inherit from $name or are partitions of it, and are changed with it. Open it and change it from Structure, which lists them, or type the statement in a query tab" }
+    if d.op is .DropTable && what == "p" { return "Nothing was done: ${d.name} is a partitioned table, and its partitions are dropped with it. Use Drop in its sidebar menu, which lists them, or run the statement in a query tab" }
+    if d.op is .DropTable && d.flag && parent { return "Nothing was done: other tables inherit from ${d.name}, and CASCADE drops them with it. Use Drop in its sidebar menu, which lists them, or run the statement in a query tab" }
+    if d.op.on_column() && parent { return "Nothing was done: other tables inherit from $name or are partitions of it, and are changed with it. Change it from Structure, which lists them, or run the statement in a query tab" }
     if d.op.on_column() && !(d.op is .AddColumn) && attnum.is_empty() { return "Nothing was done: the column ${d.name} of $name does not exist" }
     ""
 }
@@ -568,7 +568,7 @@ priv fn Ddl.mistyped(d: app.Ddl, found: str, kind: str, attnum: str) -> str {
 /// A dialog closed meanwhile has answered for itself: nothing runs.
 pub fn ddl_checked(mut x: app.Ctx, mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, message: str) {
     if !(w.dialog is .Ddl { ddl } && ddl.running && ddl.job == job) {
-        w.status = "Nothing was run: it was called off while it was being checked"
+        w.status = "Nothing was run: cancelled during the check"
         return
     }
     let .Ddl { ddl } = std.mem.replace(mut w.dialog, .Closed) else { return }
@@ -630,14 +630,14 @@ pub fn ddl_done(mut x: app.Ctx, mut w: app.Win, done: app.Ddl, job: u64, message
     while t < w.tabs.len() {
         if w.tabs[t].kind is .Table && done.touches(w.tabs[t].table.rel) {
             if !w.tabs[t].table.staged.is_empty() || w.tabs[t].table.applying {
-                w.tabs[t].table.notice = "$what changed this table. Its staged changes are kept: discard them, then close the tab and open the table again"
+                w.tabs[t].table.notice = "$what changed this table. Its staged changes are kept. Discard them, then reopen the table"
             } else if gone {
                 app.close_tab(mut w, t)
                 continue
             } else if !(w.tx is .Idle) {
                 // The catalog's connection sees none of it yet, and would only wait for it.
                 w.tabs[t].table.reshaped = true
-                w.tabs[t].table.notice = "$what: not committed yet. What is shown here is from before it"
+                w.tabs[t].table.notice = "$what: not committed. The rows shown predate it"
             } else {
                 app.reload_table(mut x, mut w, t)
             }
@@ -671,22 +671,22 @@ pub fn Ddl.run_label(d: app.Ddl) -> str {
 
 priv fn Ddl.consequence(d: app.Ddl) -> str {
     match d.op {
-        .DropSchema => "The schema is removed. Unless CASCADE is ticked, only an empty one is."
-        .DropTable => if d.kind == "v" || d.kind == "f" { "Its definition is removed." } else { "It is removed with everything in it." }
+        .DropSchema => "Drops the schema. A schema with contents needs CASCADE."
+        .DropTable => if d.kind == "v" || d.kind == "f" { "Its definition is removed." } else { "Drops it with all its contents." }
         .DropRoutine => "Its definition is removed."
-        .Truncate => "Every row is removed at once."
-        .Analyze => "Reads a sample of the rows for the planner's statistics."
-        .Vacuum => "Frees the room of deleted rows. It can take long on a large table."
-        .Reindex => "Builds its indexes anew. Without CONCURRENTLY, writing to it waits until that is done."
-        .RefreshView => "Runs its query again. Without CONCURRENTLY, reading it waits until that is done."
-        .AddColumn => "Rows that are there get its default, or NULL without one."
-        .RenameColumn => "Views, indexes and constraints follow. Queries and functions that spell out the old name do not."
-        .ColumnType => "Every value is converted, and nobody else can use the table meanwhile. Add USING … when the server does not know how."
-        .ColumnDefault => if d.edits_shown() { "Counts for rows added from now on. Leave it empty to have none. A name without a schema means the built-in one, if there is one." } else { "Counts for rows added from now on. Leave it empty to have none." }
-        .ColumnNull => if d.flag { "Every row is looked at first: a single NULL, and nothing changes." } else { "Rows may leave it empty from now on." }
-        .DropColumn => "Its values are removed, and its indexes with them. Anything else that needs it stops this, unless CASCADE is ticked."
-        .CreateIndex => "Writing to the table waits until it is built."
-        .DropIndex => "No row is touched. What the index made fast may get slow."
+        .Truncate => "Removes every row."
+        .Analyze => "Samples the rows to update planner statistics."
+        .Vacuum => "Reclaims space from deleted rows. Slow on a large table."
+        .Reindex => "Rebuilds its indexes. Writes are blocked unless CONCURRENTLY is ticked."
+        .RefreshView => "Runs its query again. Reads are blocked unless CONCURRENTLY is ticked."
+        .AddColumn => "Existing rows get the default, or NULL."
+        .RenameColumn => "Views, indexes and constraints follow the rename. Queries and functions that use the old name break."
+        .ColumnType => "Converts every value and locks the table. Add USING … if there is no implicit cast."
+        .ColumnDefault => if d.edits_shown() { "Applies to new rows. Empty removes the default. An unqualified name resolves to the built-in first." } else { "Applies to new rows. Empty removes the default." }
+        .ColumnNull => if d.flag { "Checks every row. Fails if any value is NULL." } else { "Allows NULL." }
+        .DropColumn => "Drops its values and indexes. Other dependent objects need CASCADE."
+        .CreateIndex => "Writes to the table are blocked while it builds."
+        .DropIndex => "Queries that use the index may slow down."
         _ => "The statement below is what runs."
     }
 }
@@ -717,7 +717,7 @@ pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
     let preview = if made.1.is_empty() { made.0.clone() } else { "" }
     let lines = std.text.split(preview, "\n")
     for n in 0..lines.len() { app.text_line(mut v, "sql$n", lines[n].clone(), l.code) }
-    if !d.message.is_empty() { app.text_line(mut v, "message", d.message, if d.running { l.note } else { l.bad }) }
+    if !d.message.is_empty() { if d.running { app.text_line(mut v, "message", d.message, l.note) } else { app.error_line(mut v, "message", d.message, l) } }
     app.dialog_actions(mut v) { mut v =>
         app.button(mut v, "close", if d.running && !d.checking { "Hide" } else if d.fixed || d.checking { "Cancel" } else { "Close" }, l.outline, .CloseDialog)
         if d.running { app.button(mut v, "stop", "Stop  ⌘.", l.outline, .Cancel) }
@@ -728,14 +728,14 @@ pub fn ddl_dialog(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
 /// What is below the table, by name, and the box to agree to emptying it.
 priv fn tree_lines(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(t) = d.tree else {
-        if d.tree_failed.is_empty() { app.text_line(mut v, "tree", "Looking for tables below this one…", l.note) } else { app.text_line(mut v, "tree", d.tree_failed, l.bad) }
+        if d.tree_failed.is_empty() { app.text_line(mut v, "tree", "Reading the tables below this one…", l.note) } else { app.error_line(mut v, "tree", d.tree_failed, l) }
         return
     }
     if d.op is .Truncate { referring_lines(d, t.referring(d.whole_tree()), l, mut v) }
     if t.count == 0 { return }
     let parts = d.kind == "p"
     let what = if parts { if t.count == 1 { "1 partition" } else { "${t.count} partitions" } } else if t.count == 1 { "1 table that inherits from it" } else { "${t.count} tables that inherit from it" }
-    let head = if d.op is .DropTable { "Dropped with it: $what" } else if d.op.on_column() { "Changed with it: $what" } else if parts { "Emptied with it: $what" } else if d.all { "Emptied too: $what" } else { "Left as it is: $what" }
+    let head = if d.op is .DropTable { "Dropped with it: $what" } else if d.op.on_column() { "Changed with it: $what" } else if parts { "Emptied with it: $what" } else if d.all { "Emptied too: $what" } else { "Unchanged: $what" }
     app.text_line(mut v, "tree", head, l.soft)
     for n in 0..t.names.len() { app.text_line(mut v, "tree$n", t.names[n].clone(), l.note) }
     if t.count > t.names.len() { app.text_line(mut v, "tree_more", "and ${t.count - t.names.len()} more", l.note) }
@@ -746,8 +746,8 @@ priv fn tree_lines(d: app.Ddl, l: app.Look, mut v: ui.View<app.Act>) {
 priv fn referring_lines(d: app.Ddl, t: app.Listed, l: app.Look, mut v: ui.View<app.Act>) {
     let n = t.count()
     if n == 0 { return }
-    let what = if n == 1 { "1 table that refers to it" } else { "$n tables that refer to it, or to one that does" }
-    app.text_line(mut v, "refs", if d.flag { "Emptied too: $what" } else { "Not emptied unless CASCADE is ticked, and stops this if not: $what" }, l.soft)
+    let what = if n == 1 { "1 table that references it" } else { "$n tables that reference it, directly or indirectly" }
+    app.text_line(mut v, "refs", if d.flag { "Emptied too: $what" } else { "Needs CASCADE: $what" }, l.soft)
     for k in 0..t.names.len() { app.text_line(mut v, "refs$k", t.names[k].clone(), l.note) }
     if n > t.names.len() { app.text_line(mut v, "refs_more", "and ${n - t.names.len()} more", l.note) }
 }

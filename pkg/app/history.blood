@@ -17,8 +17,8 @@ pub fn query_log_field_id() -> ui.Id { app.dialog_id().child("find") }
 priv fn about(now: u64, e: dbcore.LogEntry) -> str {
     let out = e.connection.clone()
     let when = app.ago(now, e.at_ms)
-    if !when.is_empty() { out.push(" · $when") }
-    if e.ms >= 1000 { out.push(" · took ${app.lasted(e.ms / 1000)}") }
+    if !when.is_empty() { out.push(", $when") }
+    if e.ms >= 1000 { out.push(", took ${app.lasted(e.ms / 1000)}") }
     out
 }
 
@@ -47,7 +47,7 @@ priv fn hidden_values(e: dbcore.LogEntry) -> bool { e.redacted || (sqltext.secre
 /// with `***` in their place, so every line of it is a comment.
 pub fn reopened_sql(e: dbcore.LogEntry) -> str {
     if !hidden_values(e) { return e.sql.clone() }
-    let out = "-- Not run as shown: values were hidden because the statement mentions a password."
+    let out = "-- Values are hidden because the statement mentions a password."
     for line in std.text.split(e.sql.replace("\r", "\n"), "\n") {
         out.push("\n-- ")
         out.push(line)
@@ -70,7 +70,7 @@ pub fn ago(now: u64, at: u64) -> str {
 
 pub fn query_log_dialog(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
     let .Some(h) = w.query_log else { return }
-    app.dialog_head(mut v, "Query history", "↩ opens one in a new tab, without running it.", l)
+    app.dialog_head(mut v, "Query history", "↩ opens a statement in a new tab.", l)
     v.field("find", "Search what you ran", h.find, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.QueryLogText { text: x } })
     v.on_key(.Up, ui.Mods {}, app.Act.QueryLogMove { delta: -1 })
     v.on_key(.Down, ui.Mods {}, app.Act.QueryLogMove { delta: 1 })
@@ -82,6 +82,9 @@ pub fn query_log_dialog(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         let failed = if e.error.is_empty() { "" } else { "(failed) " }
         app.list_row(mut v, "q$n", if e.error.is_empty() { .FileCode } else { .CircleAlert }, "$failed${grid.display_text(e.sql, 70)}", about(w.now, e), n == h.cursor, l, .UseQuery { index: n })
     } }
+    // As tall as with nothing typed, or the field would move under the hands that type in it.
+    let left = std.num.min(h.entries.len(), HISTORY_SHOWN) - std.num.min(found.len(), HISTORY_SHOWN)
+    if left > 0 && !found.is_empty() { v.spacer("room", .Fill, .Fixed(left.to_f32() * (app.LINE_H + 1.0) - 10.0)) }
     if h.loading { app.text_line(mut v, "none", "Reading…", l.note) }
     else if found.is_empty() { app.text_line(mut v, "none", "Nothing matches", l.note) }
     app.dialog_actions(mut v) { mut v => app.button(mut v, "close", "Close", l.outline, .CloseDialog) }

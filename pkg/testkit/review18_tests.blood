@@ -34,7 +34,7 @@ test "[IO-07] F1 nothing is imported into a table whose rows were read on the co
         assert !hh_win(t).server.is_empty() && !hh_tab(t).table.error.is_empty() && hh_tab(t).table.data.rows.len() == 1
         rq_preview(mut t, "$root/in.csv")
         t.click(ra_button("import"))
-        assert t.shows("not read on this connection") && rq_count("dbx_rs_old") == "1"
+        assert t.shows("not loaded on this connection") && rq_count("dbx_rs_old") == "1"
         t.key(.Escape)
         testkit.exec("dbx_rs_old", "insert into gate values (1)")
         r4_act(mut t, .Reload)
@@ -93,7 +93,7 @@ test "[IO-07] F4 a file refused before anything was sent leaves no transaction o
         rq_preview(mut t, "$root/in.csv")
         std.sys.write_text("$root/in.csv", "id,a\n1,x\n2,y\n")?
         t.click(ra_button("import"))
-        assert t.shows("changed since it was previewed") && hh_win(t).tx is .Idle
+        assert t.shows("changed since the preview") && hh_win(t).tx is .Idle
         // Nor does one the server refuses.
         std.sys.write_text("$root/in.csv", "id,a\none,x\n")?
         rq_preview(mut t, "$root/in.csv")
@@ -109,7 +109,7 @@ test "[IO-07] F4 a file refused before anything was sent leaves no transaction o
         rq_preview(mut t, "$root/in.csv")
         std.sys.write_text("$root/in.csv", "id,a\n2,x\n3,x\n")?
         t.click(ra_button("import"))
-        assert t.shows("changed since it was previewed") && hh_win(t).tx is .InTransaction
+        assert t.shows("changed since the preview") && hh_win(t).tx is .InTransaction
         t.key(.Escape)
         t.run_command("commit")
         assert rq_count("dbx_rs_manual") == "1"

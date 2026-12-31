@@ -20,3 +20,18 @@ RESEARCH.md, DECISIONS.md. All under `docs/`.
 - Passwords never in files or logs. Tests only ever touch the local test Postgres.
 - `export PATH="$HOME/.blood/bin:$PATH"`; debug builds for the loop, `--release` for PERF.
 - `.local/` is disposable (test Postgres, Blood sources); `poc/` is reference, not product code.
+
+## UI text
+Every string the app shows (labels, subtitles, hints, errors, dialogs, tooltips, the guide) reads like
+a polished technical tool: state the fact or the action, then stop. This covers the app and
+`docs/GUIDE.md`, not the README, which keeps its own voice.
+
+- No tail that says what does not happen: "Rows are staged for review." not "…for review, not written."
+  Say what is left alone only when someone could lose data by assuming otherwise.
+- No reassurance, commentary, asides or second sentence that restates the first.
+- No conversational or literary phrasing ("goes on by itself", "that is for you to say"). Use the plain
+  technical word: "resumes", "choose".
+- Name things precisely: the object, the SQL verb, the count, the server's own error.
+- No middle dot "·" as a separator. Use spacing, separate elements or separate sentences.
+- Short: a subtitle or hint is one sentence; a button is one to three words.
+- Errors: what failed, why (the real cause), and the next action if there is one.

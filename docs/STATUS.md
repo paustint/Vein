@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2026-12-30
 
-## Works (`scripts/check.sh`: 678 tests, trace ok)
+## Works (`scripts/check.sh`: 700 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -26,7 +26,10 @@ The seven of the review of the COPY import and the lock waits are fixed too, wit
 The five of the review of those are fixed as well (`reviews/2026-12-30-codex-import-fixes-review.md`, tests F1 to F5, most in `testkit/review18_tests.blood`).
 The six of the review of editing in Structure are fixed as well, with five more found in the other dialogs (`reviews/2026-12-30-codex-structure-review.md`, tests S1 to S9, most in `testkit/review19_tests.blood`).
 The five of the review of those fixes are fixed too (`reviews/2026-12-30-codex-ddl-fixes-review.md`, tests in `testkit/review20_tests.blood`).
-Newest: a new connection to another machine starts at `verify-full` (one on this machine at `prefer`), checked against the system's
+Newest: what came back from the second evening on the Mac (tests in `testkit/feedback_tests.blood`): totals in the pager, centred dialogs, show and save password, drafts of the
+connection form, refresh icons, copyable errors, rows for tables without a key, real causes of file errors, a log of the app, file panels that do not block, system chords,
+and every text rewritten to the rules in CLAUDE.md.
+Before that: a new connection to another machine starts at `verify-full` (one on this machine at `prefer`), checked against the system's
 authorities where no root certificate is named; the CSV delimiter is told from the first records. Before that: the import dialog maps columns in a table with a searchable list and previews 100 rows in the grid. Before that: columns and indexes changed from Structure (`pkg/app/structure.blood`, `ddl.blood`), tabs that can be dragged, and a light set of colours beside the dark one (`theme.Colors`; `VEIN_LIGHT=1` for screenshots).
 Before that: SSH port and key file in the form, value lists for boolean, enum and date cells (`pkg/app/values.blood`), waiting for locks out loud (`pkg/app/locks.blood`)
 and CSV files of any size straight into a table with COPY (`pkg/app/copy_in.blood`, `pkg/runtime/import.blood`, `pkg/sqltext/csv_copy.blood`).
@@ -34,6 +37,8 @@ The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked th
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 
 ## Not proven
+- Why Browse… hung on the Mac. The panel no longer blocks the main thread, and a stall is logged with a stack sample; see `MAC.md`.
+- The system chords (WIN-11), the new file panels, the Help menu's log entries and the Keychain refusals: written on Linux, their Objective-C only checked against stub headers.
 - On macOS (window buttons, sidebar scrolling, repaint on resize, Browse… and saved passwords are confirmed): the renamed Find… menu item, IME, clipboard, native quit/close,
   finding Homebrew `pg_dump`, `cmd-/`, `cmd-,`, `cmd-+` and `cmd-1`…`cmd-9` past the native menu, sideways trackpad scrolling in the editor. `shim.c` uses pthreads and `poll`. See `MAC.md`.
 - The Browse… panels for the SSH key, the certificate and the saved-query folder; a key with a passphrase through the macOS agent.
@@ -99,4 +104,4 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 2. Whatever daily use turns up.
 
 ## Waiting on the user
-- A new build on the Mac, and what feels wrong there.
+- A new build on the Mac, the last five boxes of `MAC.md`, and `app.log` if Browse… still hangs.

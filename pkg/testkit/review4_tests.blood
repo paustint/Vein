@@ -276,6 +276,7 @@ test "[EDIT-08] R47 staged rows do not follow to another saved connection or ser
         t.edit_cell(0, 1, "staged")
         t.run_command("disconnect")
         t.run_command("use connection other place")
+        if t.s.app.windows[0].form.edited() { t.run_command("discard edits in the form") }
         t.click(testkit.banner("reconnect"))
         assert t.shows("Apply or discard the staged changes") && r4_staged(t) == 1
         assert t.s.app.windows[0].profile.name != "other place"
@@ -305,7 +306,7 @@ test "[IO-05] R48 a failed dump leaves the file that was there" {
         t.run_command("pg_dump")
         // The custom format opens its file before it looks for anything to dump.
         t.click(testkit.sheet().child("options").child("format"))
-        t.fill(testkit.sheet().child("path"), "$root/backup.sql")
+        t.fill(app.path_field_id(), "$root/backup.sql")
         assert t.shows("--format=custom")
         testkit.exec("dbx_r4_dump", "drop table shop.item")
         let run = testkit.sheet().child("actions").child("run")
@@ -367,7 +368,7 @@ test "[CONN-02] R50 settings in a URL are kept, or said to be ignored" {
         defer t.close()
         t.fill(t.form("url"), "postgres://postgres:${testkit.PASSWORD}@127.0.0.1:54329/dbx_r4_url?sslmode=disable&options=-c%20default_transaction_read_only%3Don&target_session_attrs=any&wibble=1")
         t.click(t.form("apply_url"))
-        assert t.shows("Ignored from the URL: wibble") && t.shows("target_session_attrs=any")
+        assert t.shows("Ignored in the URL: wibble") && t.shows("target_session_attrs=any")
         t.click(t.form("actions").child("connect"))
         t.pump()
         assert t.s.app.windows[0].conn is .Connected

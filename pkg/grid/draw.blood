@@ -128,6 +128,7 @@ pub fn draw(s: grid.State, d: grid.Data, c: theme.Colors, mut v: ui.View<grid.Ms
     let num = v.style(cell_look(faint, true, small, 7.5 * k))
     let marked = v.style(cell_look(title_ink, true, small, 7.5 * k))
     let corner = v.style(cell_look(faint, true, small, 8.5 * k))
+    let more = v.style(ui.Style { pad: ui.Insets { left: s.gutter(d) + CELL_PAD, top: 5.0 * k, right: CELL_PAD, bottom: 0.0, specified: true }, color: .Some(theme.rgb(c.accent_text)), font: theme.font(s.pt - 1.0, 1), clip_children: true })
     let band = v.style(ui.Style { bg: .Some(theme.rgb(c.raised)), clip_children: true })
     let root = v.style(ui.Style { bg: .Some(theme.rgb(c.canvas)), clip_children: true })
     let clip = v.style(ui.Style { clip_children: true })
@@ -266,6 +267,7 @@ pub fn draw(s: grid.State, d: grid.Data, c: theme.Colors, mut v: ui.View<grid.Ms
                         }
                     }
                     if d.rows.is_empty() { v.text("empty", "No rows", num) }
+                    if end == d.rows.len() && end < d.lines() { v.text_box("more", d.more, .Fill, .Fixed(row_h), more) }
                 }
                 if s.has_vbar(d) {
                     let (_, start, len) = s.vthumb(d)
@@ -340,9 +342,10 @@ priv fn pointer_at(s: grid.State, d: grid.Data, x: f32, y: f32) -> (Option<u64>,
     match s.hit(d, x, y) {
         .Edge { col } => (.Some(col), ui.PointerCursor.ResizeEW)
         .Cell { row, .. } => {
-            let editable = d.read_only is .None && !(mark_of(d, row, 0) == .Some(.Deleted))
+            let editable = d.read_only is .None && (d.fixed is .None || row >= d.fixed_rows) && !(mark_of(d, row, 0) == .Some(.Deleted))
             (.None, if editable { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
         }
+        .More => (.None, ui.PointerCursor.Pointer)
         _ => (.None, ui.PointerCursor.Default)
     }
 }

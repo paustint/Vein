@@ -58,12 +58,12 @@ test "[DATA-12] any column: a text is looked for in all of them, and a count and
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = fl_start(dir.join(".")?, "dbx_fl_any")
         defer t.close()
-        t.run_command("search the rows in every")
+        t.run_command("search every column")
         t.type_text("apple")
         t.key(.Enter)
         assert fl_ids(t) == "1,3,4" && t.shows("Any column contains apple")
         t.click(testkit.status("count"))
-        assert fl_table(t).count == "3 rows found"
+        assert fl_table(t).counted == .Some(3)
         let sql = app.export_sql(fl_table(t))
         assert testkit.query("dbx_fl_any", sql.text, sql.params).rows.len() == 3
         // Numbers and documents are looked in as they are shown, and % is only a character.
@@ -95,7 +95,7 @@ test "[DATA-12] any column: a text is looked for in all of them, and a count and
         let before = fl_table(t).query.filters.len()
         t.fill(t.filter_value(), "")
         t.key(.Enter)
-        assert fl_table(t).query.filters.len() == before && t.shows("Type what to look for first")
+        assert fl_table(t).query.filters.len() == before && t.shows("Enter a value to search for")
         fl_drop("dbx_fl_any")
     }
 }

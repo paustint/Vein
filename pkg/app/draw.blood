@@ -105,7 +105,11 @@ priv fn page_shortcuts(mut v: ui.View<app.Act>) {
     v.key(.Enter, cmd_shift, .RunAll)
 }
 
-pub fn dialog_id() -> ui.Id { ui.key("win").child("all").child("sheet").child("middle").child("dialog") }
+/// What holds a dialog's controls; it scrolls when the window is too low for them.
+pub fn dialog_id() -> ui.Id { app.dialog_panel_id().child("dialog") }
+
+/// The dialog's ground, with its edge.
+pub fn dialog_panel_id() -> ui.Id { ui.key("win").child("all").child("sheet").child("middle").child("panel") }
 
 /// The panel of whichever of the bars' menus is open.
 pub fn menu_id() -> ui.Id { ui.key("win").child("all").child("menu").child("middle").child("panel") }
@@ -160,6 +164,8 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
         if w.palette.is_some() || w.completion.is_some() { floating(s, i, l, mut v) }
         if w.menu != .Closed { bar_menu(s, i, l, mut v) }
         if w.context.is_some() { app.context_menu(s, i, l, mut v) }
+        if !w.toast.is_empty() { toast(w, l, mut v) }
+        if w.hint is .Some(h) && h.shown && v.is_hovered(h.id) { tip(h, l, mut v) }
     }
 }
 
@@ -229,6 +235,7 @@ priv fn lost_banner(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         if busy {
             app.button(mut v, "cancel", "Cancel", l.outline, .CancelConnect)
         } else {
+            app.copy_button(mut v, l, text)
             app.button(mut v, "edit", "Edit connection", l.outline, .EditConnection { open: true })
             app.button(mut v, "reconnect", "Reconnect", l.primary, .Connect)
         }
@@ -240,6 +247,7 @@ priv fn unstopped_banner(u: app.Unstopped, l: app.Look, mut v: ui.View<app.Act>)
     v.row("banner", ui.Box { h: .Fixed(BANNER_H), gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         theme.icon(mut v, "icon", .CircleAlert, l.c.accent_text, 15.0)
         v.row("text", ui.Box { h: .Hug }) { mut v => v.text("t", u.text, l.text) }
+        app.copy_button(mut v, l, u.text)
         if !u.commit { app.button(mut v, "again", "Stop again", l.outline, .StopAgain { job: u.job }) }
         app.button(mut v, "leave", "Disconnect", l.danger, .Disconnect)
     }
@@ -341,15 +349,60 @@ priv fn sheet(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     v.stack("sheet", ui.Box { h: .Fill, style: shade }) { mut v =>
         if w.menu == .Closed { shortcuts(w, mut v) }
         if hangs { backdrop(mut v, .CloseDialog) }
-        let pad = if hangs { ui.Insets { left: 0.0, top: under_toolbar(w), right: beside_record(w), bottom: 0.0, specified: true } } else { ui.Insets { left: 0.0, top: 64.0, right: 0.0, bottom: 0.0, specified: true } }
-        v.row("middle", ui.Box { h: .Hug, justify: if hangs { .End } else { .Center }, pad }) { mut v =>
-            v.col("dialog", ui.Box { w: .Fixed(std.f32.min(app.dialog_width(w.dialog), v.vp().w - 32.0)), h: .Hug, max_h: std.f32.max(v.vp().h - 110.0, 200.0), gap: if hangs { 6.0 } else { 10.0 }, pad: ui.Insets.all(if hangs { 8.0 } else { 20.0 }), style: panel }) { mut v =>
-                app.dialog(s, i, l, mut v)
+        let pad = if hangs { ui.Insets { left: 0.0, top: under_toolbar(w), right: beside_record(w), bottom: 0.0, specified: true } } else { ui.Insets.all(0.0) }
+        let middle = if hangs { ui.Box { h: .Hug, justify: .End, pad } } else { ui.Box { h: .Fill, justify: .Center, align: .Center, pad } }
+        v.row("middle", middle) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(std.f32.min(app.dialog_width(w.dialog), v.vp().w - 32.0)), h: .Hug, style: panel }) { mut v =>
+                v.scroll("dialog", ui.Box { h: .Hug, max_h: std.f32.max(v.vp().h - 110.0, 200.0), gap: if hangs { 6.0 } else { 10.0 }, pad: ui.Insets.all(if hangs { 8.0 } else { 20.0 }) }) { mut v =>
+                    app.dialog(s, i, l, mut v)
+                }
             }
             v.describe_dialog()
         }
         if w.dialog is .Import { .. } && w.current_plan() { app.column_picker(w, l, mut v) }
     }
+}
+
+/// Why something was not done, over whatever else shows, until something else is.
+priv fn toast(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    // One that blocks input is a dialog to the toolkit: the rows would lose the keyboard to it.
+    let box = v.style(ui.Style {
+        overlay: true, blocks_input: false, radius: 8.0, border_w: 1.0
+        bg: .Some(theme.rgb(l.c.raised)), border: .Some(theme.rgb(l.c.accent))
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5
+    })
+    // At the foot, clear of the rows and of the two bars there.
+    v.col("toast", ui.Box { justify: .End, align: .Center, style: over, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: theme.STATUS_H + theme.TOOLBAR_H + 12.0, specified: true } }) { mut v =>
+        v.row("box", ui.Box { w: .Fixed(std.f32.min(560.0, v.vp().w - 40.0)), h: .Hug, gap: 10.0, align: .Center, style: box, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+            theme.icon(mut v, "icon", .CircleAlert, l.c.accent_text, 16.0)
+            v.col("words", ui.Box { h: .Hug }) { mut v => v.text("t", w.toast, l.text) }
+            app.copy_button(mut v, l, w.toast)
+            app.icon_button(mut v, "close", .X, "Close this message", l.c.secondary, l.ghost, .ToastOff, 21.0, 13.0)
+        }
+        v.describe_label(w.toast)
+    }
+}
+
+/// The words for what the pointer rests on: under it, or over it at the window's foot.
+priv fn tip(h: app.Hint, l: app.Look, mut v: ui.View<app.Act>) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    let box = v.style(ui.Style {
+        overlay: true, blocks_input: false, radius: 5.0, border_w: 1.0
+        bg: .Some(theme.rgb(l.c.raised)), border: .Some(theme.rgb(l.c.header_rule))
+        shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.4
+    })
+    let room = v.vp()
+    let width = std.f32.min(v.measure_text(h.text, theme.font(12.0, 0)) + 18.0, room.w - 12.0)
+    let left = std.f32.max(std.f32.min(h.rect.x + h.rect.w / 2.0 - width / 2.0, room.w - width - 6.0), 6.0)
+    let under = h.rect.y + h.rect.h + 5.0
+    let top = if under + 24.0 > room.h { h.rect.y - 29.0 } else { under }
+    v.row("tip", ui.Box { h: .Hug, style: over, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.row("box", ui.Box { w: .Fixed(width), h: .Fixed(24.0), align: .Center, justify: .Center, style: box }) { mut v =>
+            v.text_box("t", h.text, .Hug, .Fixed(16.0), v.style(ui.Style { color: .Some(theme.rgb(l.c.text)), font: theme.font(12.0, 0) }))
+        }
+    }
+    v.decorative()
 }
 
 pub const FLOAT_W: f32 = 620.0
@@ -759,7 +812,7 @@ priv fn log_panel(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         v.row("list", ui.Box { h: .Fixed(tall) }) { mut v =>
             v.col("rows", ui.Box { h: .Fill, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                 for n in first..std.num.min(shown.len(), first + rows) { log_row(mut v, "e${shown[n]}", s.log[shown[n]], l) }
-                if shown.is_empty() { v.row("none", ui.Box { h: .Fixed(app.TEXT_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", "Nothing yet", l.note) } }
+                if shown.is_empty() { v.row("none", ui.Box { h: .Fixed(app.TEXT_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", "No entries", l.note) } }
             }
             app.scroller_bar(mut v, l, "bar", place, shown.len(), rows, tall, l.c.sidebar)
         }

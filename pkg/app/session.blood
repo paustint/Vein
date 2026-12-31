@@ -148,7 +148,7 @@ pub fn App.restore(mut s: app.App, json: str) {
         let changed = false
         if !saved.password_of.is_empty() && !s.profiles.any({ p => p.account() == account }) {
             for p in s.profiles {
-                if p.account() == saved.password_of && p.host == saved.profile.host && p.port == saved.profile.port && p.user == saved.profile.user && p.ssh == saved.profile.ssh && p.ssh_port == saved.profile.ssh_port { form.password_from = p.account() }
+                if p.save_password && p.account() == saved.password_of && p.host == saved.profile.host && p.port == saved.profile.port && p.user == saved.profile.user && p.ssh == saved.profile.ssh && p.ssh_port == saved.profile.ssh_port { form.password_from = p.account() }
             }
             changed = form.password_from.is_empty() && !form.editing.is_empty()
             form.password_of = saved.password_of.clone()
@@ -171,7 +171,7 @@ pub fn App.restore(mut s: app.App, json: str) {
                 s.windows[n].tabs[last].table.query = query_of(t)
                 s.windows[n].tabs[last].table.where_draft = t.applied_where.clone()
                 s.windows[n].tabs[last].table.restored_where = t.applied_where.clone()
-                if t.withheld { s.windows[n].tabs[last].table.notice = "A filter that looked like it held a password was not kept" }
+                if t.withheld { s.windows[n].tabs[last].table.notice = "A filter that may hold a password was not restored" }
             } else {
                 let tab = app.restore_query_tab(mut s.ctx, mut s.windows[n], t.file)
                 s.ctx.outbox.push(app.Effect.RestoreScratch { win: id, tab, file: t.file.clone() })
@@ -180,9 +180,12 @@ pub fn App.restore(mut s: app.App, json: str) {
         if saved.active < s.windows[n].tabs.len() { s.windows[n].active = saved.active }
         // Startup SQL is run by connecting, so that waits to be asked for.
         let connect = saved.connected && saved.profile.startup_sql.is_empty()
-        if saved.connected && !connect { s.windows[n].status = "Press Reconnect: connecting runs this connection's startup SQL" }
+        if saved.connected && !connect { s.windows[n].status = "Press Reconnect. It runs this connection's startup SQL" }
         if saved.connected && changed {
-            s.windows[n].status = "Not reconnected: ${saved.profile.name} was changed since. Check the connection and enter its password, or choose another"
+            s.windows[n].status = "Not reconnected: ${saved.profile.name} was changed. Check the connection and enter its password"
+            s.windows[n].editing_connection = true
+        } else if saved.connected && !saved.profile.save_password {
+            s.windows[n].form.asks = true
             s.windows[n].editing_connection = true
         } else if saved.connected {
             s.ctx.outbox.push(app.Effect.RestorePassword { win: id, account: move account, connect })

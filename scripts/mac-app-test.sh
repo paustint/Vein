@@ -74,6 +74,9 @@ good() {
 good
 run bash "$script" --install || fail "a good build"
 plist="$T/apps/Vein.app/Contents/Info.plist"
+for folder in DownloadsFolder DesktopFolder DocumentsFolder RemovableVolumes NetworkVolumes; do
+  grep -q "<key>NS${folder}UsageDescription</key><string>Vein " "$plist" || fail "no reason given for the $folder permission"
+done
 grep -q '<key>LSMinimumSystemVersion</key><string>15.2</string>' "$plist" || fail "minimum version is not the newest asked for"
 for lib in libpq.5.dylib libssl.dylib libk.dylib; do
     [ -f "$T/apps/Vein.app/Contents/Frameworks/$lib" ] || fail "$lib not bundled"

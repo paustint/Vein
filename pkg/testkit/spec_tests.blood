@@ -269,7 +269,7 @@ test "[SQL-02] scratch folders: create, write in, move into, rename and delete" 
     }
 }
 
-priv fn sp_import(name: str) -> ui.Id { testkit.sheet().child(name) }
+priv fn sp_import(name: str) -> ui.Id { if name == "path" { app.path_field_id() } else { testkit.sheet().child(name) } }
 
 test "[IO-04] what stands between the fields is told from the first records, not the first line alone" {
     let cases: Vec<(str, u8)> = [("a,b\n1,2\n", ','), ("price, EUR;name\n1;x\n2;y\n", ';'), ("a;b\n1,5;2,0\n3,1;4\n", ';'), ("a\tb\n1,000\t2\n", '\t'), ("x|y\n\"a,b\"|2\n", '|'), ("a;b;c,d\n", ';'), ("\"a;b\",c\n\"1\n2;3\",4\n", ','), ("one\n1\n", ',')]
@@ -398,7 +398,7 @@ test "[IO-04] import with preview, column mapping and NULL control, one transact
     }
 }
 
-priv fn sp_export(t: testkit.Harness) -> ui.Id { testkit.sheet().child("path") }
+priv fn sp_export(t: testkit.Harness) -> ui.Id { app.path_field_id() }
 
 priv fn sp_button(name: str) -> ui.Id { testkit.sheet().child("actions").child(name) }
 
@@ -466,7 +466,7 @@ test "[IO-03] a table and a query are exported whole, as they arrive, to CSV, JS
         sp_run(mut t, "select 1; select g, pg_sleep(case when g = 3000 then 1 else 0 end) from generate_series(1, 5000) g")
         assert t.shows("first rows only")
         t.export()
-        assert t.shows("the query runs again, read-only")
+        assert t.shows("The query runs again, read-only")
         t.fill(sp_export(t), "$root/out/all.csv")
         t.hold = true
         t.key(.Enter)
@@ -1031,7 +1031,7 @@ test "[CONN-05] a connection goes through the system ssh, which ends with it" {
             // pg_dump goes the same way, not to whatever answers the name here.
             t.run_command("dump with pg_dump")
             assert t.shows("PGHOSTADDR=127.0.0.1") && !t.shows("--port=54329 ")
-            t.fill(testkit.sheet().child("path"), "$root/out.sql")
+            t.fill(app.path_field_id(), "$root/out.sql")
             t.click(testkit.sheet().child("actions").child("run"))
             assert t.shows("Finished") && sp_read("$root/out.sql").contains("CREATE TABLE shop.item")
             t.click(testkit.sheet().child("actions").child("close"))

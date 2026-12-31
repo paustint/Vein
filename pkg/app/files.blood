@@ -1,7 +1,7 @@
 /// Scratch files and `.sql` files opened from anywhere (SQL-02, SQL-03).
 namespace app
 
-pub fn name_field_id() -> ui.Id { app.dialog_id().child("name") }
+pub fn name_field_id() -> ui.Id { app.dialog_id().child("name_box").child("name") }
 
 /// A path opened from outside the scratch folder.
 pub fn is_path(file: str) -> bool { file.starts_with("/") || file.starts_with("~/") }
@@ -43,7 +43,7 @@ pub fn check_file(mut x: app.Ctx, w: app.Win, i: u64, discard: bool = false) {
 /// The file was read, but more has been typed since it was asked for: that stays. A
 /// save that found the file changed has already said where it keeps this text.
 pub fn kept_typing(mut t: app.QueryTab) {
-    if !t.conflicted { t.message = "The file changed on disk while you were typing: your text is kept, and nothing was reloaded" }
+    if !t.conflicted { t.message = "The file changed on disk. Your text is kept and the file was not reloaded" }
     t.conflicted = true
 }
 
@@ -69,7 +69,7 @@ pub fn reloaded(mut t: app.QueryTab, text: str) {
 priv fn scratch_name(x: app.Ctx, text: str) -> (str, str) {
     let name = text.trim().clone()
     if name.is_empty() { return ("", "Enter a name") }
-    if !app.safe_parts(name) { return ("", "Each part of the name must be there and cannot start with a dot") }
+    if !app.safe_parts(name) { return ("", "Each part of the name needs a value and cannot start with a dot") }
     if !name.ends_with(".sql") { name.push(".sql") }
     if x.scratch_files.contains(name) { return ("", "$name already exists") }
     (name, "")
@@ -104,7 +104,7 @@ pub fn accept_folder(mut x: app.Ctx, mut w: app.Win) {
     while name.ends_with("/") { name = name[0..name.len() - 1].clone() }
     if name == from { return }
     let error = if !app.safe_parts(name) {
-        "Each part of the name must be there and cannot start with a dot"
+        "Each part of the name needs a value and cannot start with a dot"
     } else if x.scratch_folders.contains(name) || x.scratch_files.contains(name) {
         "$name already exists"
     } else if !from.is_empty() && name.starts_with("$from/") {
@@ -124,7 +124,7 @@ pub fn folder_renamed(mut s: app.App, from: str, to: str) {
     let prefix = "$from/"
     for k in 0..s.windows.len() {
         let asked = if s.windows[k].dialog is .DeleteFile { file, .. } { file.clone() } else { "" }
-        if asked.starts_with(prefix) { app.withdraw_delete(mut s, asked, "its folder is called $to now") }
+        if asked.starts_with(prefix) { app.withdraw_delete(mut s, asked, "is now in folder $to") }
         for t in 0..s.windows[k].tabs.len() {
             let file = s.windows[k].tabs[t].query.file.clone()
             if file.starts_with(prefix) {
@@ -155,12 +155,12 @@ pub fn withdraw_delete(mut s: app.App, file: str, why: str) {
     for k in 0..s.windows.len() {
         if !(s.windows[k].dialog is .DeleteFile { file: asked, .. } && asked == file) { continue }
         s.windows[k].dialog = .Closed
-        s.windows[k].status = "Not deleted: $file was being asked about, and $why"
+        s.windows[k].status = "Not deleted: $file $why"
     }
 }
 
 pub fn renamed(mut s: app.App, from: str, to: str) {
-    app.withdraw_delete(mut s, from, "it is called $to now")
+    app.withdraw_delete(mut s, from, "is now $to")
     for n in 0..s.ctx.scratch_files.len() {
         if s.ctx.scratch_files[n] == from { s.ctx.scratch_files[n] = to.clone() }
     }
@@ -184,7 +184,7 @@ priv fn QueryTab.only_here(q: app.QueryTab) -> bool { q.unsaved || q.conflicted 
 
 /// Closes what showed the file, which held `text`. Anything else stays, in a tab of no file.
 pub fn deleted(mut s: app.App, file: str, text: Option<str>) {
-    app.withdraw_delete(mut s, file, "it was deleted meanwhile")
+    app.withdraw_delete(mut s, file, "is already deleted")
     let held = match text { .Some(t) => editor.State.new(t).text(), .None => "" }
     for k in 0..s.windows.len() {
         let t: u64 = 0
@@ -201,7 +201,7 @@ pub fn deleted(mut s: app.App, file: str, text: Option<str>) {
                 s.windows[k].tabs[t].query.unsaved = true
                 s.windows[k].tabs[t].query.conflicted = false
                 s.windows[k].tabs[t].query.overwriting = false
-                s.windows[k].tabs[t].query.message = "$file was deleted. This text was not saved in it and is only here: type to save it to a new file"
+                s.windows[k].tabs[t].query.message = "$file was deleted. Its text exists only in this tab. Edit it to save it to a new file"
                 t += 1
             } else {
                 let _ = try s.windows[k].tabs.remove(t)

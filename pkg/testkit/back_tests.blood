@@ -92,15 +92,15 @@ test "[DATA-15] where nothing can point at a row, or nothing is known, it says s
         t.click_at(x, y)
         t.run_command("referenced by")
         t.click(testkit.context("back0"))
-        assert bk_tab(t).title == "shop.item" && t.shows("Nothing can point at this row: code is NULL")
+        assert bk_tab(t).title == "shop.item" && t.shows("Nothing references this row: code is NULL")
         // A new row is not there to be pointed at.
         t.click(testkit.action("insert"))
         t.run_command("referenced by")
         t.click(testkit.context("back1"))
-        assert bk_tab(t).title == "shop.item" && t.shows("This row is not in the database yet")
+        assert bk_tab(t).title == "shop.item" && t.shows("This row is not saved. Nothing references it")
         t.click_table("lonely")
         t.run_command("referenced by")
-        assert t.shows("No table points here")
+        assert t.shows("No table references it")
         t.key(.Escape)
         // A key made since is known after a refresh.
         testkit.exec("dbx_bk_none", "create table shop.friend (id int primary key, of int references shop.lonely); insert into shop.friend values (5, 1)")

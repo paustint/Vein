@@ -98,7 +98,7 @@ pub fn Ddl.by_setting(d: app.Ddl) -> bool {
     false
 }
 
-pub const STRINGS: str = "Nothing was done: standard_conforming_strings is off in this session, so a backslash in '...' means something else than it seems. Write the text as E'...' with each backslash doubled, or run set standard_conforming_strings = on in a query tab"
+pub const STRINGS: str = "Nothing was done: standard_conforming_strings is off in this session, so a backslash in '...' is an escape. Write the text as E'...' with each backslash doubled, or run set standard_conforming_strings = on in a query tab"
 
 priv fn strings_line() -> str { "if pg_catalog.current_setting('standard_conforming_strings') <> 'on' then ${fails(app.STRINGS)} end if;" }
 
@@ -133,7 +133,7 @@ priv fn Ddl.columns_line(d: app.Ddl, it: str, name: str) -> str {
     let bare: Vec<str> = []
     for c in d.columns { if c.type_id.is_empty() { bare.push(dollar("${c.attnum} ${c.name}")) } else { known.push(dollar("${c.attnum} ${c.type_id} ${c.name}")) } }
     let only = if sure { " and attname::text = any (array[${std.text.join([dollar(w) for w in words], ", ")}]::text[])" } else { "" }
-    let changed = fails("Nothing was done: a column of $name that this names is not the one shown here any more. Refresh and look again. If the open transaction changed it, commit first")
+    let changed = fails("Nothing was done: a column of $name named here has changed. Refresh and try again. If the open transaction changed it, commit first")
     "if exists (select from pg_catalog.pg_attribute where attrelid = $it and attnum > 0 and not attisdropped$only and not (attnum::text || ' ' || atttypid::text || '/' || atttypmod::text || ' ' || attname::text = any (array[${std.text.join(known, ", ")}]::text[]) or attnum::text || ' ' || attname::text = any (array[${std.text.join(bare, ", ")}]::text[]))) then $changed end if;"
 }
 
@@ -158,23 +158,23 @@ priv fn Ddl.spill_line(d: app.Ddl, it: str) -> str {
     }
     let gone = "gone(c, o, s) as ($roots union select x.* from gone g cross join lateral (select e.classid, e.objid, e.objsubid from pg_catalog.pg_depend e where e.refclassid = g.c and e.refobjid = g.o and (g.s = 0 or e.refobjsubid = g.s) union all select e.refclassid, e.refobjid, e.refobjsubid from pg_catalog.pg_depend e where e.classid = g.c and e.objid = g.o and (g.s = 0 or e.objsubid = g.s) and e.deptype in ('i', 'e')) x)"
     let list = "${below(it)}, $gone select pg_catalog.string_agg(q.name, ', ' order by q.name) from (select distinct case when g.s = 0 then pg_catalog.format('table %I.%I', n.nspname, c.relname) else pg_catalog.format('column %I of %I.%I', a.attname, n.nspname, c.relname) end as name from gone g join pg_catalog.pg_class c on c.oid = g.o and c.relkind in ('r', 'p') join pg_catalog.pg_namespace n on n.oid = c.relnamespace left join pg_catalog.pg_attribute a on g.s <> 0 and a.attrelid = c.oid and a.attnum = g.s where g.c = $class and not coalesce($named, false) and (g.s = 0 or not exists (select from gone w where w.c = g.c and w.o = g.o and w.s = 0)) order by 1 limit 6) q"
-    let text = "Nothing was done: CASCADE would also remove %s, with what is in it. See to that first, or type the statement in a query tab"
+    let text = "Nothing was done: CASCADE would also remove %s, with its contents. Drop it first, or run the statement in a query tab"
     "who := ($list);\n  if who is not null then raise exception using message = pg_catalog.format(${dollar(text)}, who); end if;"
 }
 
 /// Why nothing is done in a transaction that keeps the view it began with: what it reads of
 /// the catalog may be old, and the statement goes by what is there now.
-pub const SNAPSHOT: str = "Nothing was done: this needs a READ COMMITTED transaction, since an older view of the database may not show what changed. Commit or roll back first. If yours all begin that way, run set default_transaction_isolation = 'read committed' in a query tab"
+pub const SNAPSHOT: str = "Nothing was done: this needs a READ COMMITTED transaction. Commit or roll back first. If that is not the default, run set default_transaction_isolation = 'read committed' in a query tab"
 
 priv fn fails(text: str) -> str { "raise exception using message = ${dollar(text)};" }
 
-pub const MOVED_SERVER: str = "Nothing was done: this is another server or database than the one this was opened on, or the server was restarted since. Disconnect, connect and look again"
+pub const MOVED_SERVER: str = "Nothing was done: the server or database changed since this dialog opened, or the server was restarted. Reconnect and try again"
 
-pub const UNTOLD_SERVER: str = "Nothing was done: this server does not say which one it is, so it cannot be made certain that the statement reaches the one shown here. Type it in a query tab, or have EXECUTE on pg_postmaster_start_time() granted to this role and connect again"
+pub const UNTOLD_SERVER: str = "Nothing was done: the server cannot be identified, so the target cannot be verified. Run the statement in a query tab, or grant this role EXECUTE on pg_postmaster_start_time() and reconnect"
 
-pub const REFS_CHANGED: str = "Nothing was done: the tables that refer to this one, which are emptied with it, changed since this was opened. Open it again"
+pub const REFS_CHANGED: str = "Nothing was done: the tables that reference this one changed since this dialog opened. Open it again"
 
-pub const TREE_CHANGED: str = "Nothing was done: the tables below this one changed since this was opened. Open it again"
+pub const TREE_CHANGED: str = "Nothing was done: the tables below this one changed since this dialog opened. Open it again"
 
 /// Whether the block reads the catalog for more than what a name means, which is always the
 /// present meaning. A refresh and the drop of an index do not, and of a renamed one only what
@@ -194,7 +194,7 @@ pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
     let kind = d.target_kind()
     let it = "$target::pg_catalog.oid"
     let (look, name) = d.reference()
-    let moved = fails("Nothing was done: $name was renamed, dropped or replaced since this was opened. Refresh and look again")
+    let moved = fails("Nothing was done: $name was renamed, dropped or replaced since this dialog opened. Refresh and try again")
     let means = "if pg_catalog.$look(${dollar(name)})::pg_catalog.oid is distinct from $it then $moved end if;"
     let lines: Vec<str> = []
     if d.by_setting() { lines.push(strings_line()) }
@@ -236,7 +236,7 @@ pub fn Ddl.guarded(d: app.Ddl, sql: str) -> str {
     lines.push(means.clone())
     let number = if d.picks_column() { d.attnum() } else { d.met_attnum.clone() }
     if d.op.on_column() && !(d.op is .AddColumn) {
-        let gone = fails("Nothing was done: column ${d.name} of $name was renamed, dropped or replaced since this was opened. Refresh and look again")
+        let gone = fails("Nothing was done: column ${d.name} of $name was renamed, dropped or replaced since this dialog opened. Refresh and try again")
         lines.push("if not exists (select from pg_catalog.pg_attribute where attrelid = $it and attnum = $number and attname = ${dollar(d.name)}::pg_catalog.name and not attisdropped) then $gone end if;")
     }
     let columns = d.columns_line(it, name)

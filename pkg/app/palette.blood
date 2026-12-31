@@ -111,7 +111,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Edit WHERE", "cmd-E", .FocusWhere)
         item(mut out, "WHERE history…", "", .HistoryDialog)
         item(mut out, "Add a column filter…", "", .FocusFilter)
-        item(mut out, "Search the rows in every column…", "", .SearchRows)
+        item(mut out, "Search every column…", "", .SearchRows)
         item(mut out, "Change filter operator", "", .CycleFilterOp)
         if w.tabs[w.active].table.failed.is_some() { item(mut out, "Try the failed read again", "", .RetryPage) }
         item(mut out, "Table menu: open, copy, maintain, truncate, drop…", "", .ShowContext { of: .Table })
@@ -119,14 +119,14 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Add this column to the sort", "", .SortCurrent { additive: true })
         item(mut out, "Clear sort", "", .ClearSort)
         item(mut out, "Follow foreign key", "cmd-B", .FollowKey)
-        item(mut out, "Referenced by: rows that point at this one…", "cmd-shift-B", .ShowContext { of: .Back })
+        item(mut out, "Referenced by: rows that reference this one…", "cmd-shift-B", .ShowContext { of: .Back })
         item(mut out, "Edit the row in the record sidebar", "", .FocusRecord)
     }
     if table || query { item(mut out, "Record sidebar", "cmd-I", .ToggleRecord) }
     item(mut out, "Sidebar: show or hide", "cmd-\\", .ToggleSide)
     item(mut out, "Sidebar: wider", "", .SideBy { delta: 40.0 })
     item(mut out, "Sidebar: narrower", "", .SideBy { delta: -40.0 })
-    item(mut out, "Sidebar: put its width back", "", .SideBy { delta: 0.0 })
+    item(mut out, "Sidebar: reset width", "", .SideBy { delta: 0.0 })
     if w.show_record {
         item(mut out, "Record sidebar: wider", "", .RecordBy { delta: 40.0 })
         item(mut out, "Record sidebar: narrower", "", .RecordBy { delta: -40.0 })
@@ -177,7 +177,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     item(mut out, "Query history…", "cmd-Y", .QueryHistory)
     item(mut out, "Complete name", "cmd-J", .Complete)
     item(mut out, "New window", "cmd-N", .NewWindow)
-    item(mut out, "Settings: text size, rows on a page, folder…", "cmd-,", .OpenSettings)
+    item(mut out, "Settings: text size, rows per page, folder…", "cmd-,", .OpenSettings)
     // By what it changes to.
     item(mut out, if s.ctx.prefs.light { "Appearance: dark" } else { "Appearance: light" }, "", .Appearance { light: !s.ctx.prefs.light })
     item(mut out, "Text: larger", "cmd-+", .TextSize { delta: 1 })
@@ -204,9 +204,11 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     item(mut out, "Scroll the sidebar down", "PageDown", .PageSidebar { pages: 1 })
     item(mut out, "Scroll the sidebar up", "PageUp", .PageSidebar { pages: -1 })
     item(mut out, "Show or hide the statement log", "cmd-shift-L", .ToggleLog)
+    item(mut out, "Open Log", "", .ShowLog { reveal: false })
+    item(mut out, "Reveal Log in Finder", "", .ShowLog { reveal: true })
     item(mut out, "Log: taller", "", .LogBy { delta: 88.0 })
     item(mut out, "Log: shorter", "", .LogBy { delta: -88.0 })
-    item(mut out, "Log: put its height back", "", .LogBy { delta: 0.0 })
+    item(mut out, "Log: reset height", "", .LogBy { delta: 0.0 })
     if w.show_log {
         let back = std.f32.min(w.log_back + 7.0, s.log.len().to_f32())
         item(mut out, "Log: older statements", "", .LogScroll { back, grab: .None })
@@ -229,7 +231,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Schemas: pin all that match the filter", "", .PinMatching)
         item(mut out, "Schemas: hide all that match the filter", "", .HideMatching)
         item(mut out, "Schemas: unhide all", "", .UnhideAll)
-        item(mut out, "Schemas: show or conceal hidden ones", "", .ToggleShowHidden)
+        item(mut out, "Schemas: show or hide hidden ones", "", .ToggleShowHidden)
         item(mut out, "Schemas: only pinned", "", .TogglePinnedOnly)
         item(mut out, "Schemas: system schemas", "", .ToggleSystem)
         item(mut out, "Schema menu…", "", .ShowContext { of: .Schema })
@@ -263,6 +265,9 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Save connection", "", .SaveProfile)
         item(mut out, "New connection form", "", .NewConnection)
         item(mut out, "Fill form from URL", "", .ApplyUrl)
+        if w.form.edited() { item(mut out, "Discard edits in the form", "", .RevertForm) }
+        item(mut out, if w.form.reveal { "Hide password" } else { "Show password" }, "", .FormReveal)
+        item(mut out, "Toggle Save password", "", .ToggleKeepPassword)
         item(mut out, "Change environment (dev, staging, prod)", "", .CycleEnv)
         item(mut out, "Toggle read-only connection", "", .ToggleReadOnly)
         item(mut out, "Change connection colour", "", .CycleColour)

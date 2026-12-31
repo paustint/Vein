@@ -278,7 +278,7 @@ test "[IO-05] dump a table with pg_dump and restore it, showing the command" {
         t.run_command("pg_dump")
         assert t.shows("--table=") && t.shows("--no-password") && !t.shows(testkit.PASSWORD)
         assert t.shows("pg_dump (PostgreSQL)")
-        t.fill(testkit.sheet().child("path"), "$root/customer.sql")
+        t.fill(app.path_field_id(), "$root/customer.sql")
         t.click(dialog_button("run"))
         assert t.shows("Finished")
         let sql = tl_read("$root/customer.sql")
@@ -291,7 +291,7 @@ test "[IO-05] dump a table with pg_dump and restore it, showing the command" {
         t.paint()
         t.connect("dbx_tl_restore")
         t.run_command("restore a dump")
-        t.fill(testkit.sheet().child("path"), "$root/customer.sql")
+        t.fill(app.path_field_id(), "$root/customer.sql")
         assert t.shows("psql")
         t.click(dialog_button("run"))
         assert t.shows("Finished")
@@ -331,7 +331,7 @@ test "[IO-05] a running dump or restore can be stopped, and leaves nothing half 
         defer t.close()
         t.connect("dbx_tl_stop")
         t.run_command("pg_dump")
-        t.fill(testkit.sheet().child("path"), "$root/out.sql")
+        t.fill(app.path_field_id(), "$root/out.sql")
         t.click(dialog_button("run"))
         assert t.shows("Press Run again to replace it")
         t.hold = true
@@ -341,7 +341,7 @@ test "[IO-05] a running dump or restore can be stopped, and leaves nothing half 
         assert tl_until(mut t, { _ => tl_value("postgres", waiting) == "1" })
         // Put away, it goes on, and is there again when a dump is asked for.
         t.key(.Escape)
-        assert !t.shows("Running…") && t.shows("pg_dump goes on")
+        assert !t.shows("Running…") && t.shows("pg_dump is still running")
         t.run_command("pg_dump")
         assert t.shows("Running…")
         t.click(dialog_button("stop"))
@@ -355,13 +355,13 @@ test "[IO-05] a running dump or restore can be stopped, and leaves nothing half 
         t.click(dialog_button("close"))
         t.hold = false
         t.run_command("restore a dump")
-        t.fill(testkit.sheet().child("path"), "$root/slow.sql")
+        t.fill(app.path_field_id(), "$root/slow.sql")
         t.hold = true
         t.click(dialog_button("run"))
         let sleeping = "select count(*)::text from pg_stat_activity where datname = 'dbx_tl_stop' and application_name = 'psql' and wait_event = 'PgSleep'"
         assert tl_until(mut t, { _ => tl_value("postgres", sleeping) == "1" })
         t.cmd('.')
-        assert tl_until(mut t, { h => h.shows("Stopped.") }) && t.shows("nothing of it was saved")
+        assert tl_until(mut t, { h => h.shows("Stopped.") }) && t.shows("Nothing was saved")
         assert tl_until(mut t, { _ => tl_value("postgres", sleeping) == "0" })
         assert tl_value("dbx_tl_stop", "select count(*)::text from shop.customer") == "2"
         for e in std.sys.Fs.list("$root/config")? { assert !e.name.starts_with("tool-") }

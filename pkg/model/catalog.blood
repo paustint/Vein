@@ -67,17 +67,22 @@ pub const COLUMNS_SQL: str = "select a.attname, pg_catalog.format_type(a.atttypi
 /// application and state. A prepared transaction has no pid. Asked without waiting for it.
 pub const HOLDER_SQL: str = "select l.pid::text, a.usename::text, a.application_name, a.state from pg_catalog.pg_locks l left join pg_catalog.pg_stat_activity a on a.pid = l.pid where l.locktype = 'relation' and l.relation = $1::oid and l.database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database()) and l.mode = 'AccessExclusiveLock' and l.pid is distinct from pg_catalog.pg_backend_pid() order by l.granted desc limit 1"
 
+/// How many rows the planner thinks a table has, or NULL where that would mislead: never
+/// analysed (0 before version 14, -1 since), a table whose heirs are read along with it, and
+/// one whose policies may hide rows from this user. One row of the catalog, whatever the size.
+pub const ESTIMATE_SQL: str = "select case when c.reltuples > 0 and c.relkind in ('r','p','m','f') and not (c.relkind = 'r' and c.relhassubclass) and (not c.relrowsecurity or exists (select 1 from pg_catalog.pg_roles r where r.rolname = current_user and (r.rolsuper or r.rolbypassrls or (r.oid = c.relowner and not c.relforcerowsecurity)))) then c.reltuples::bigint::text end from pg_catalog.pg_class c where c.oid = $1::oid"
+
 /// Whom the session with this pid waits for, in the same columns.
 pub const BLOCKERS_SQL: str = "select a.pid::text, a.usename::text, a.application_name, a.state from pg_catalog.pg_stat_activity a where a.pid = any(pg_catalog.pg_blocking_pids($1::int)) order by a.xact_start limit 1"
 
 /// COLUMNS_SQL as it is sent. A default is written out by a function that waits for whoever
 /// holds the table, and everything else that is asked of the catalog's connection with it:
 /// it gives up soon, and says first who that is. Types and defaults come with their schemas,
-/// since they may be edited and run on a connection with another search path. The columns
-/// are the last result.
+/// since they may be edited and run on a connection with another search path. The holder is
+/// the second result, the estimate the third and the columns the last.
 pub fn columns_sql(oid: str) -> str {
     let quick = "select pg_catalog.set_config('search_path', '', true), pg_catalog.set_config('lock_timeout', '500', true)"
-    "$quick; ${model.with_oid(HOLDER_SQL, oid)}; ${model.with_oid(COLUMNS_SQL, oid)}"
+    "$quick; ${model.with_oid(HOLDER_SQL, oid)}; ${model.with_oid(ESTIMATE_SQL, oid)}; ${model.with_oid(COLUMNS_SQL, oid)}"
 }
 
 /// The statement with the oid written into it.

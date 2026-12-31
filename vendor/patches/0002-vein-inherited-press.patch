@@ -1,0 +1,12 @@
+--- a/ui/routing/projection.blood
++++ b/ui/routing/projection.blood
+@@ -370,7 +370,8 @@
+     let end = std.num.min<u64>(decl.end[owner].to_u64(), n)
+     let bits: u8 = 0u8
+     if hover_ix >= owner && hover_ix < end { bits = bits | ui.engine.HOVER }
+-    if press_ix >= owner && press_ix < end { bits = bits | ui.engine.PRESS }
++    // VEIN PATCH: a press around it shows it, as the pointer does; it is not pressed itself.
++    if press_ix >= owner && press_ix < end { bits = bits | ui.engine.HOVER }
+     bits
+ }
+ 

@@ -61,8 +61,19 @@ in "…". Return on a drop or truncate question does nothing by itself: the butt
 In the schema filter: up/down choose, through the tables of open schemas too; Enter expands a schema and opens a table, cmd-Enter pins, cmd-Backspace
 hides. The filter takes words (any may match), `*` globs and `-word` exclusions.
 
-Platform limits that shape the design (see ../BLOOD-NOTES.md): the native menu bar
-cannot be extended, so commands live in the palette, shortcuts and in-window menus.
+Dialogs stand in the middle of the window. One taller than the window scrolls, with its buttons in reach. The palette stands near the
+top, the list of columns under its button. A notice about a refused action stands at the foot of the page, does not take the keyboard,
+and goes when the page is reloaded or the reason is gone.
+
+The pager says `Rows 1–300 of ~12,400`, in the toolbar and in the status bar; `~` is an estimate. When more follow, "Next page" is an
+outlined button and a line after the last row says so. A path field has its Browse icon inside, at the left.
+
+Hovering a schema or a table shows its refresh icon at the right. Only the control that is pressed or focused is outlined, not what stands on it.
+
+The wording of everything on screen follows "UI text" in CLAUDE.md. No "·" between things.
+
+The native menu bar has File, Query and Help through a patch over the toolkit (vendor/README.md); other commands live in the palette,
+shortcuts and in-window menus.
 
 A tab follows the pointer's place in the row once it has been pulled a few points; less is a click. The others make room at once,
 and letting go is all there is to it. The ✕ and the right button still do what they say.

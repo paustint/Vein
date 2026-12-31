@@ -51,7 +51,7 @@ pub fn aim_at(w: app.Win, i: u64) -> app.Aim {
 /// SQLSTATE of an import that found another table, or other columns, than were previewed.
 pub const ELSEWHERE: str = "VN001"
 
-pub const COPY_UNKNOWN: str = "UNKNOWN whether the rows of the file were imported: check the table before importing it again"
+pub const COPY_UNKNOWN: str = "UNKNOWN whether the rows were imported. Check the table before importing again"
 
 priv fn refuses(text: str) -> str { "raise exception using errcode = '${app.ELSEWHERE}', message = ${dollar(text)};" }
 
@@ -125,15 +125,15 @@ pub fn start_copy(mut x: app.Ctx, mut w: app.Win) {
         else if w.locked() { "This connection is read-only" }
         else if w.apply.is_some() { "Wait for the changes being applied" }
         else if !w.tabs[t].table.staged.is_empty() { "Apply or discard the staged changes of the table first" }
-        else if !w.live(w.tabs[t].table) { "What the table shows was not read on this connection. Reload it, then preview the file again" }
-        else if !app.is_oid(p.aim.oid) || p.aim.session != w.session_no || p.aim.server != w.server { "The table had not been read on this connection when the file was previewed. Preview it again" }
-        else if p.aim.server.starts_with("?") { "Nothing was imported: this server does not say which one it is, so it cannot be made certain that the rows reach the table shown here. Have EXECUTE on pg_postmaster_start_time() granted to this role and connect again" }
+        else if !w.live(w.tabs[t].table) { "The table was not loaded on this connection. Reload it, then preview the file again" }
+        else if !app.is_oid(p.aim.oid) || p.aim.session != w.session_no || p.aim.server != w.server { "The file was previewed before the table was loaded on this connection. Preview it again" }
+        else if p.aim.server.starts_with("?") { "Nothing was imported: the server cannot be identified, so the target table cannot be verified. Grant this role EXECUTE on pg_postmaster_start_time(), then reconnect" }
         else { app.import_refusal(w.tabs[t].table, p) ?? "" }
     if p.run.is_some() {}
     else if !refusal.is_empty() { p.note = move refusal }
     else if w.profile.production() && !p.confirmed {
         p.confirmed = true
-        p.note = "This writes to ${w.tabs[t].table.rel.name} on the PRODUCTION database ${w.profile.dbname}. Press Import again to do it."
+        p.note = "This writes to ${w.tabs[t].table.rel.name} on the PRODUCTION database ${w.profile.dbname}. Press Import again to continue."
     } else {
         let statement = copy_statement(w.tabs[t].table.rel, p)
         // The file is looked at before anything is sent, so that a refusal leaves nothing open.

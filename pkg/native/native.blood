@@ -1,0 +1,17 @@
+namespace native
+
+pub extern service Sys {
+    /// Starts the watch and the crash record. Both add lines to the log at `path`; it is
+    /// also where the Help menu finds that log.
+    fn watch(path: [u8], stall_ms: i32) -> i32 = "vein_native_watch"
+    /// The main thread starts on `what`; an empty text says that it waits for events.
+    fn doing(what: [u8]) = "vein_native_doing"
+    /// Shows a file panel: 1 when it is on its way, 0 where there is none, 2 while another is open.
+    fn panel_open(title: [u8], dir: [u8], name: [u8], kinds: [u8], flags: i32) -> i32 = "vein_native_panel_open"
+    /// What became of it: -1 not answered yet, -2 failed, 0 cancelled, else the length of the
+    /// path in `out`.
+    fn panel_take(mut out: [u8]) -> i64 = "vein_native_panel_take"
+}
+
+pub const SAVE: i32 = 1
+pub const FOLDER: i32 = 2

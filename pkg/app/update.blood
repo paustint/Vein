@@ -184,7 +184,7 @@ pub fn close_tab(mut w: app.Win, i: u64) {
 
 priv fn request_close_tab(mut w: app.Win, i: u64) {
     if w.tabs[i].table.applying {
-        w.tabs[i].table.notice = "Wait for the changes being applied, or cancel them (cmd-.)"
+        w.tabs[i].table.refuse("Wait for the changes being applied, or cancel them (cmd-.)")
         return
     }
     if (w.tabs[i].kind is .Table && !w.tabs[i].table.staged.is_empty()) || (w.tabs[i].kind is .Query && w.tabs[i].query.unsaved) {
@@ -430,6 +430,10 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
     }
     w.sidebar.cursor = .None
     w.set_password(w.form.password)
+    // Only what is saved by that account: not a server typed over it.
+    w.keep_after = !w.form.editing.is_empty() && w.form.keep_password && w.form.password_typed && !w.form.password.is_empty() && w.form.saved_account == w.profile.account()
+    w.form.asks = false
+    w.hide_password()
     w.form.error = ""
     w.conn_error = ""
     w.conn = .Connecting
@@ -505,7 +509,7 @@ priv fn disconnect(mut x: app.Ctx, mut w: app.Win) {
 /// that back. Not said when a commit was on its way, of which nobody knows.
 priv fn lost_tx(x: app.Ctx, w: app.Win) -> str {
     if !w.in_transaction() || x.pending.any({ p => p.win == w.id && !p.meta && p.opens is .Some(false) }) { return "" }
-    ", and what was not committed is rolled back with it"
+    ", and uncommitted work was rolled back"
 }
 
 /// Forgets statements in flight; their answers are never coming.
@@ -548,7 +552,7 @@ priv fn drop_work(mut x: app.Ctx, mut w: app.Win, reason: str) {
         w.tabs[t].table.ddl_wanted = false
         if w.tabs[t].query.running {
             w.tabs[t].query.running = false
-            w.tabs[t].query.message = if w.tabs[t].id != sent { "Not run: $reason" } else if !doubt.is_empty() { "$doubt ($reason)" } else if unstopped { "Not stopped, only $reason: it may still be running on the server" } else { "Stopped: $reason" }
+            w.tabs[t].query.message = if w.tabs[t].id != sent { "Not run: $reason" } else if !doubt.is_empty() { "$doubt ($reason)" } else if unstopped { "Not stopped: $reason. The statement may still be running on the server" } else { "Stopped: $reason" }
         }
     }
     w.sidebar.loading = false
@@ -581,6 +585,9 @@ priv fn apply_url(mut w: app.Win) {
     form.editing = w.form.editing.clone()
     form.editing_mark = w.form.editing_mark.clone()
     form.replacing = w.form.replacing.clone()
+    form.clean = w.form.clean.clone()
+    form.saved_account = w.form.saved_account.clone()
+    form.keep_password = w.form.keep_password
     form.password_seen = w.form.password_seen
     if !password.is_empty() {
         form.password = move password
@@ -598,7 +605,7 @@ priv fn apply_url(mut w: app.Win) {
     let ignored = model.ignored_url_params(w.form.url)
     if !ignored.is_empty() {
         let names = std.text.join(ignored, ", ")
-        notes.push("Ignored from the URL: $names")
+        notes.push("Ignored in the URL: $names")
     }
     // What the form asked of the connection is not given up without a word.
     let was = w.form.sslmode.trim().clone()
@@ -608,7 +615,7 @@ priv fn apply_url(mut w: app.Win) {
     form.ssl_chosen = named || chosen
     if (named || chosen) && app.sslmode_strength(was) > app.sslmode_strength(form.sslmode) {
         if named {
-            notes.push("SSL mode was $was and is ${form.sslmode} now, as the URL says")
+            notes.push("SSL mode changed from $was to ${form.sslmode}, as in the URL")
         } else {
             form.sslmode = was.clone()
             form.ssl_chosen = true
@@ -620,7 +627,7 @@ priv fn apply_url(mut w: app.Win) {
     w.show_form(move form)
 }
 
-pub const COMMIT_SENT: str = "A commit is not stopped once it has been sent. It is still running."
+pub const COMMIT_SENT: str = "A commit cannot be stopped once sent. It is still running."
 
 /// Whether leaving the statement that does not stop takes more with it than itself.
 priv fn asks_to_give_up(x: app.Ctx, w: app.Win) -> bool {
@@ -631,7 +638,7 @@ priv fn asks_to_give_up(x: app.Ctx, w: app.Win) -> bool {
 /// Disconnects from a statement that does not stop.
 priv fn give_up(mut x: app.Ctx, mut w: app.Win) {
     disconnect(mut x, mut w)
-    w.conn_error = "Disconnected. The statement may still be running on the server, and finish there"
+    w.conn_error = "Disconnected. The statement may still run to completion on the server"
 }
 
 /// The session is connected to the database it was meant for: reads what is open, and
@@ -666,7 +673,11 @@ priv fn switch_database(mut s: app.App, i: u64, name: str) {
     let form = s.windows[i].form_for(name)
     let kept = std.mem.replace(mut s.windows[i].form, move form)
     connect(mut s.ctx, mut s.windows[i])
-    if s.windows[i].profile.dbname == before { s.windows[i].form = move kept } else { s.windows[i].form_no += 1 }
+    if s.windows[i].profile.dbname == before { s.windows[i].form = move kept } else {
+        s.windows[i].form_no += 1
+        s.windows[i].form.clean = app.form_mark(s.windows[i].form)
+        if !kept.editing.is_empty() { s.windows[i].lay_aside(move kept) }
+    }
 }
 
 priv fn cancel(mut x: app.Ctx, mut w: app.Win) {
@@ -769,6 +780,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             let .Some(i) = w.find_tab(tab) else { return }
             if results.is_empty() { return }
             w.tabs[i].table.holder = if results.len() > 1 && !results[1].rows.is_empty() { .Some(results[1].rows[0].clone()) } else { .None }
+            w.tabs[i].table.estimate = if results.len() > 2 && !results[2].rows.is_empty() { try std.num.parse_u64(model.cell(results[2].rows[0], 0)) } else { .None }
             w.tabs[i].table.catalog_columns = .Some(results.remove(results.len() - 1) ?? dbcore.ResultSet {})
         }
         .Keys { tab } => {
@@ -791,6 +803,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             }
             w.tabs[i].table.lock_wait = .None
             w.tabs[i].table.lock_tries = 0
+            w.tabs[i].table.unrefuse()
             if c.error is .Some(e) {
                 w.tabs[i].table.error = e.message.clone()
                 w.tabs[i].table.fall_back()
@@ -813,7 +826,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 let gone = meta.columns.is_empty() && !old.columns.is_empty()
                 let rekeyed = !w.tabs[i].table.staged.rows.is_empty() && std.text.join([k.clone() for k in old.key], "\n") != std.text.join([k.clone() for k in meta.key], "\n")
                 if gone || rekeyed {
-                    w.tabs[i].table.error = "This table was dropped or its key changed: close the tab and open it again"
+                    w.tabs[i].table.error = "This table was dropped or its key changed. Close the tab and open it again"
                     w.tabs[i].table.fall_back()
                     w.tabs[i].table.failed = .None
                     return
@@ -844,6 +857,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 w.tabs[i].table.rereading = false
             } else if !page_belongs(mut x, mut w, i, results[0]) { return }
             app.page_arrived(mut w.tabs[i].table, results[0])
+            w.tabs[i].table.unrefuse()
             if dbcore.first_error(results).is_none() {
                 w.tabs[i].table.loaded_on = w.server.clone()
                 w.tabs[i].table.loaded_in = w.session_no
@@ -856,7 +870,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             let wanted = std.mem.replace(mut w.tabs[i].table.wanted, .Data)
             if wanted != .Data && w.active == i {
                 // The name may have come to mean another table while this one was read.
-                if !app.is_oid(w.tabs[i].table.wanted_oid) || w.tabs[i].table.rel.oid != w.tabs[i].table.wanted_oid { w.tabs[i].table.notice = "Another table has this name now. Nothing was started: choose it again if this is the one you mean" }
+                if !app.is_oid(w.tabs[i].table.wanted_oid) || w.tabs[i].table.rel.oid != w.tabs[i].table.wanted_oid { w.tabs[i].table.notice = "Another table has this name now, and nothing was started. Repeat the action to use it" }
                 else { open_for(mut x, mut w, i, wanted) }
             }
         }
@@ -866,11 +880,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             w.tabs[i].table.count_job = 0
             if !message.is_empty() { w.tabs[i].table.notice = move message }
             else if !results.is_empty() && !results[0].rows.is_empty() {
-                if results[0].rows[0][0] is .Some(n) { 
-                    let all = !w.tabs[i].table.filtered()
-                    let what = if n == "1" { "1 row" } else { "${grouped_text(n)} rows" }
-                    w.tabs[i].table.count = if all { "$what in total" } else { "$what found" }
-                }
+                w.tabs[i].table.counted = try std.num.parse_u64(model.cell(results[0].rows[0], 0))
             }
         }
         .Theirs { tab } => { if w.find_tab(tab) is .Some(i) { app.theirs_arrived(mut w.tabs[i].table, job, results, message) } }
@@ -957,7 +967,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
                 forget_database(mut w)
                 w.sidebar = app.Sidebar {}
                 w.conn = .Failed
-                w.conn_error = if !message.is_empty() { "Not connected: could not tell which database this is ($message)" } else { "Not connected: \"$meant\" was picked, and the server gave \"$there\". Nothing was run there" }
+                w.conn_error = if !message.is_empty() { "Not connected: the database could not be identified ($message)" } else { "Not connected: \"$meant\" was chosen, but the server connected to \"$there\". Nothing was run there" }
             }
         }
         .Startup => {
@@ -1053,14 +1063,14 @@ priv fn definition_arrived(mut w: app.Win, rel: model.Relation, got: Vec<dbcore.
     let now = model.Relation { oid: rel.oid.clone(), schema: model.cell(row, 0), name: model.cell(row, 1), kind: model.cell(row, 2) }
     let parts = model.parse_structure(got[2])
     if now.kind == "v" || now.kind == "m" { w.to_open.push(model.view_source(now, model.cell(row, 3), parts)) }
-    else { w.to_open.push("-- Rebuilt from the catalog, to be read or copied. Running it makes a new table.\n${model.ddl(now, model.parse_meta(got[3], got[4]), parts)}") }
+    else { w.to_open.push("-- Rebuilt from the catalog. Running it creates a new table.\n${model.ddl(now, model.parse_meta(got[3], got[4]), parts)}") }
 }
 
 /// What the table in tab `i` was opened for. Its columns must have been read.
 priv fn open_for(mut x: app.Ctx, mut w: app.Win, i: u64, to: app.OpenFor) {
     match to {
         .NewRow => {
-            if !w.tabs[i].table.editable() { w.tabs[i].table.notice = w.tabs[i].table.data.read_only.clone() ?? "No row can be added now" }
+            if !w.tabs[i].table.editable() { w.tabs[i].table.refuse_change() }
             else { table_act(mut x, mut w, .InsertRow) }
         }
         .Import => table_act(mut x, mut w, .ImportDialog)
@@ -1099,7 +1109,7 @@ priv fn close_others(mut w: app.Win, tab: u64) {
         }
     }
     if w.find_tab(tab) is .Some(at) { w.active = at }
-    if kept > 0 { w.status = if kept == 1 { "One tab stays open: it is running, or holds changes" } else { "$kept tabs stay open: they are running, or hold changes" } }
+    if kept > 0 { w.status = if kept == 1 { "1 tab stays open: it is running or has changes" } else { "$kept tabs stay open: they are running or have changes" } }
 }
 
 /// A row menu's entry, on the cell or rows the menu was opened on.
@@ -1203,7 +1213,7 @@ priv fn show_context(mut s: app.App, i: u64, of: app.MenuOf, mut cmds: ui.Cmds<a
             if at is .Some(t) && w.tabs[t].kind is .Table && !w.tabs[t].grid.cleared {
                 let c = w.tabs[t].grid.cursor
                 if w.tabs[t].table.value_kind(c.col) is .Plain || !w.tabs[t].table.editable() {
-                    s.windows[i].status = "This column has no values to pick from: press Return to type one"
+                    s.windows[i].status = "This column has no values to choose from. Press Return to enter one"
                     return
                 }
                 target = .Some(.Values { tab: w.tabs[t].id, row: c.row, col: c.col, page: w.tabs[t].table.loaded })
@@ -1222,7 +1232,7 @@ priv fn show_context(mut s: app.App, i: u64, of: app.MenuOf, mut cmds: ui.Cmds<a
         }
     }
     let .Some(found) = move target else {
-        s.windows[i].status = "There is nothing here to show a menu for"
+        s.windows[i].status = "No menu here"
         return
     }
     let x = app.side_width(s.windows[i]) + 40.0
@@ -1266,7 +1276,7 @@ priv const READ_ONLY_SQL: str = "select pg_catalog.current_setting('default_tran
 /// SHOW and not a query: a query fixes the isolation level of a transaction just begun.
 priv const WRITE_STATE_SQL: str = "show transaction_read_only"
 
-pub const NOT_ENFORCED: str = "The server does not enforce read-only here (a pooler may drop the setting): only what plainly writes is refused, not what a function does"
+pub const NOT_ENFORCED: str = "The server does not enforce read-only here (a pooler may drop the setting). Write statements are refused, but a function can still write"
 
 /// Tells servers apart, and databases on one. Some servers let only some roles ask.
 priv const IDENTITY_SQL: str = "select s.system_identifier::text || '/' || d.oid::text from pg_catalog.pg_control_system() s, pg_catalog.pg_database d where d.datname = pg_catalog.current_database()"
@@ -1375,7 +1385,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
                 let major = server_version / 10000
                 app.trial_done(mut s.ctx, mut s.windows[i], true, "Connection works: PostgreSQL $major answered")
             }
-            .ConnectFailed { message, .. } | .Lost { message, .. } => app.trial_done(mut s.ctx, mut s.windows[i], false, message)
+            .ConnectFailed { message, .. } | .Lost { message, .. } => app.trial_failed(mut s.ctx, mut s.windows[i], message)
             _ => {}
         }
         return
@@ -1387,6 +1397,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
                 refresh_catalog(mut s.ctx, mut s.windows[i])
             } else {
                 s.windows[i].server_version = server_version
+                app.keep_worked(mut s.ctx, mut s.windows[i])
                 if s.windows[i].db_awaited.is_some() {
                     // Not in use before it is known to be the database that was picked.
                     let _ = app.command(mut s.ctx, s.windows[i], .Catalog, "select pg_catalog.current_database()", .Arrival)
@@ -1395,7 +1406,8 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
                 session_ready(mut s.ctx, mut s.windows[i])
             }
         }
-        .ConnectFailed { message, .. } => {
+        .ConnectFailed { message: raw, .. } => {
+            let message = app.through_tunnel(s.windows[i].profile, s.windows[i].tunnel_port, raw)
             if s.windows[i].conn is .Failed { return }
             // The session, and what it holds open, outlives the catalog's connection.
             if key.meta && s.windows[i].conn is .Connected {
@@ -1404,6 +1416,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
                 s.windows[i].status = "Catalog connection lost: $message. Refresh to reconnect"
                 return
             }
+            app.note_failed(mut s.windows[i], s.windows[i].profile.account(), s.windows[i].used_password())
             disconnect(mut s.ctx, mut s.windows[i])
             if s.windows[i].sidebar.stale { s.windows[i].sidebar = app.Sidebar {} }
             s.windows[i].conn = .Failed
@@ -1429,7 +1442,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
         .Unstopped { job, why, .. } => {
             if key.meta || !(s.windows[i].conn is .Connected) || !s.ctx.pending.any({ p => p.job == job }) { return }
             let said = why.trim().replace("\n", " ")
-            let text = if said.is_empty() { "Stop was sent several times and the statement goes on. It may still be running on the server." } else { "Stop failed ($said). The statement may still be running on the server." }
+            let text = if said.is_empty() { "Stop was sent several times without effect. The statement may still be running on the server." } else { "Stop failed ($said). The statement may still be running on the server." }
             s.windows[i].unstopped = .Some(app.Unstopped { text: move text, job })
         }
         .Finished { job, results, tx, notices, ms, .. } => {
@@ -1445,7 +1458,7 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
                     s.windows[i].dialog = .Closed
                     // Going to another database is asked for anew: by then it is known
                     // whether a transaction is open.
-                    if !s.windows[i].next_database.is_empty() { s.windows[i].status = "Not switched to ${s.windows[i].next_database}: what was running has ended. Choose it again" }
+                    if !s.windows[i].next_database.is_empty() { s.windows[i].status = "Not switched to ${s.windows[i].next_database}: a statement was running. Choose it again" }
                     s.windows[i].next_database = ""
                 }
                 track_tx(mut s.ctx, mut s.windows[i])
@@ -1553,7 +1566,7 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                 cmds.focus(app.context_id())
             }
             .EditRefused { reason } => {
-                if is_table { w.tabs[i].table.notice = move reason } else { w.tabs[i].query.message = move reason }
+                if is_table { w.tabs[i].table.refuse(reason) } else { w.tabs[i].query.message = move reason }
             }
             .EditCommitted { row, col, value } => {
                 if is_table { app.stage_cell(mut w.tabs[i].table, row, col, value) }
@@ -1566,12 +1579,13 @@ priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Ms
                 else if w.apply.is_none() { app.cycle_sort(mut x, mut w, i, col, additive) }
             }
             .NearEnd { .. } => {}
+            .MoreRequested => if is_table && w.active == i { table_act(mut x, mut w, .NextPage) }
             .PasteRequested => {
                 if !is_table { continue }
                 if w.tabs[i].table.editable() {
                     x.outbox.push(app.Effect.Paste { win: w.id, tab })
                 } else {
-                    w.tabs[i].table.notice = w.tabs[i].table.data.read_only.clone() ?? "Wait for the table to load"
+                    w.tabs[i].table.refuse_change()
                 }
             }
             .FollowRequested { row, col, x: px, y: py } => {
@@ -1620,8 +1634,8 @@ priv fn put_out(mut x: app.Ctx, move text: str, value: bool = false) {
 /// Says so when nothing on the clipboard stands for the rows just copied.
 priv fn warn_blank_copy(mut t: app.Tab, selection: grid.Selection, text: str) {
     if !selection.whole_rows || !text.is_empty() { return }
-    let why = "The copied row shows as nothing (NULL, empty text or defaults), so it cannot be pasted"
-    if t.kind is .Table { t.table.notice = why } else { t.query.message = why }
+    let why = "The copied row has only NULL, empty or default values and cannot be pasted"
+    if t.kind is .Table { t.table.refuse(why) } else { t.query.message = why }
 }
 
 /// Selects the rows just added and brings them into view.
@@ -1700,12 +1714,6 @@ priv fn first_selected(w: app.Win) -> Option<u64> {
     }
 }
 
-/// A count as the server wrote it, in groups of three digits.
-priv fn grouped_text(n: str) -> str {
-    let value: Option<u64> = try std.num.parse_u64(n.clone())
-    match value { .Some(v) => app.grouped(v), .None => n.clone() }
-}
-
 /// Acts that load rows, or change which rows would be loaded.
 priv fn reads_rows(act: app.Act) -> bool {
     act is .NextPage | .PrevPage | .Reload | .RetryPage | .CountRows | .ClearWhere | .AddFilter | .AddFilterOr | .RemoveFilter { .. } | .JoinFilter { .. } | .ApplyWhere | .UseHistory { .. } | .FilterByCell { .. } | .ClearFilters | .SortCurrent { .. } | .ClearSort | .FollowKey | .FollowNth { .. }
@@ -1727,7 +1735,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
     w.tabs[i].grid.settle(w.tabs[i].table.data)
     let applying = w.apply.is_some()
     if applying && reads_rows(act) {
-        w.tabs[i].table.notice = "Wait for the changes being applied"
+        w.tabs[i].table.refuse("Wait for the changes being applied")
         return
     }
     match move act {
@@ -1895,26 +1903,20 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         }
         .RecordNull { row, id, col, page } => { if !applying && page == w.tabs[i].table.loaded && w.tabs[i].table.data.id_of(row) == id { app.stage_nulls(mut w.tabs[i].table, [row], [col]) } }
         .InsertRow => {
-            if applying { return }
-            if !w.tabs[i].table.editable() {
-                w.tabs[i].table.notice = w.tabs[i].table.data.read_only.clone() ?? "No row can be added now"
-                return
-            }
+            // Out of sight behind the structure it would seem that nothing happened.
+            w.tabs[i].table.show_structure = false
             add_and_show(mut w.tabs[i], .None)
         }
         .DuplicateRow => {
-            if !applying && first_selected(w) is .Some(r) { add_and_show(mut w.tabs[i], .Some(r)) }
+            if first_selected(w) is .Some(r) { add_and_show(mut w.tabs[i], .Some(r)) } else { w.tabs[i].table.refuse("Select a row to duplicate first") }
         }
         .DeleteRows => {
-            if applying { return }
             if rows_to_delete(w) is .Some(r) { app.delete_rows(mut w.tabs[i].table, r) }
-            else { w.tabs[i].table.notice = "${grid.PICK_ROWS}" }
+            else { w.tabs[i].table.refuse(grid.PICK_ROWS) }
         }
         .SetNull => {
-            if applying { return }
             let selection = w.tabs[i].grid.selection(w.tabs[i].table.data)
             if selection is .Some(s) {
-                if !w.tabs[i].table.editable() && !w.tabs[i].table.applying { return }
                 // A selected row is not a request to empty all of it: only the
                 // focused cell. A block of cells is taken as it is.
                 let row = w.tabs[i].grid.cursor.row
@@ -1934,7 +1936,7 @@ priv fn table_act(mut x: app.Ctx, mut w: app.Win, move act: app.Act) {
         .ImportDialog => {
             // Better said now than once the file has been mapped.
             if !w.tabs[i].table.editable() && !w.tabs[i].table.applying {
-                w.tabs[i].table.notice = "Nothing can be imported here. ${w.tabs[i].table.data.read_only.clone() ?? ""}"
+                w.tabs[i].table.refuse("Nothing can be imported here. ${w.tabs[i].table.data.read_only.clone() ?? ""}")
                 return
             }
             w.import_plan = .None
@@ -2016,7 +2018,7 @@ priv fn export(mut x: app.Ctx, mut w: app.Win, format: dbcore.ExportFormat) {
                 w.dialog = .Closed
                 return
             }
-            let note = if truncated { "only the first $n rows: the result was cut off" } else { "$n rows" }
+            let note = if truncated { "only the first $n rows: the result was truncated" } else { "$n rows" }
             x.outbox.push(app.Effect.WriteExport { win: w.id, tab: pair.0, path: move path, text, format, replace, note: move note })
         }
     }
@@ -2132,6 +2134,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                     .ScratchFolders { folders } => s.ctx.scratch_folders = move folders
                     _ => {}
                 }
+                settle_refusals(mut s, mut cmds)
                 app.settle_queues(mut s)
                 app.settle_locks(mut s)
                 app.settle_structures(mut s)
@@ -2146,6 +2149,8 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
             // Window 0 stands for whichever window there is.
             let found = if win == 0 && s.windows.len() > 0 { Option<u64>.Some(0) } else { s.find_window(win) }
             let .Some(i) = found else { return }
+            if hinted(mut s.windows[i], act, mut cmds) { return }
+            if closes_menus(act) && !(act is .CopyText { .. } | .Status { .. }) { s.windows[i].end_toast() }
             if closes_menus(act) {
                 s.windows[i].menu = .Closed
                 s.windows[i].form_menu = .Closed
@@ -2157,6 +2162,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                 focus_viewer(s.windows[w], before, mut cmds)
                 open_arrived(mut s.ctx, mut s.windows[w], mut cmds)
             }
+            settle_refusals(mut s, mut cmds)
             app.settle_queues(mut s)
             app.settle_locks(mut s)
             app.settle_structures(mut s)
@@ -2168,6 +2174,89 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
             app.save_session(mut s)
         }
     }
+}
+
+/// Words for what the pointer rests on. Apart from everything else, since the pointer
+/// passes over much without resting: nothing is settled or saved for it.
+priv fn hinted(mut w: app.Win, act: app.Act, mut cmds: ui.Cmds<app.Msg>) -> bool {
+    match act {
+        .HintOver { text, id, rect } => {
+            if w.hint is .Some(h) && h.id == id && h.text == text { return true }
+            w.hint_no += 1
+            w.hint = .Some(app.Hint { text: text.clone(), id, rect, no: w.hint_no })
+            cmds.after(std.time.millis(500), app.Msg { win: w.id, act: .HintShow { no: w.hint_no } })
+            true
+        }
+        .HintShow { no } => {
+            if std.mem.replace(mut w.hint, .None) is .Some(h) {
+                let hint = move h
+                if hint.no == no { hint.shown = true }
+                w.hint = .Some(move hint)
+            }
+            true
+        }
+        .HintOff => {
+            w.hint = .None
+            true
+        }
+        _ => {
+            // Something is being done: what it says may not be so any more.
+            if closes_menus(act) { w.hint = .None }
+            false
+        }
+    }
+}
+
+/// Puts what a table refused in front of the user, whichever way it was asked for.
+priv fn settle_refusals(mut s: app.App, mut cmds: ui.Cmds<app.Msg>) {
+    for i in 0..s.windows.len() {
+        for t in 0..s.windows[i].tabs.len() {
+            if s.windows[i].tabs[t].table.refused.is_empty() { continue }
+            s.windows[i].toast = std.mem.replace(mut s.windows[i].tabs[t].table.refused, "")
+            s.windows[i].toast_no += 1
+            cmds.after(std.time.millis(12000), app.Msg { win: s.windows[i].id, act: .ToastGone { no: s.windows[i].toast_no } })
+        }
+    }
+}
+
+/// The keychain may hold the password and does not give it: said beside the field.
+priv fn keychain_silent(mut w: app.Win) {
+    w.form.silent = true
+    w.form.keychain = "The keychain did not give the saved password. Enter it, or allow access and connect again"
+    w.status = "The keychain did not give the saved password: enter it, or allow access and press Reconnect"
+}
+
+/// Connects what the form shows, or goes to the password that has to be typed.
+priv fn connect_or_ask(mut s: app.App, i: u64, mut cmds: ui.Cmds<app.Msg>) {
+    let typed = s.windows[i].form.password_typed || !s.windows[i].form.keep_password
+    if !app.connect_loaded(mut s, i) {
+        s.windows[i].editing_connection = true
+        cmds.focus(app.form_id("password", s.windows[i].form_no))
+    } else if typed { connect(mut s.ctx, mut s.windows[i]) }
+}
+
+/// Reads a table again, its columns and keys with it. Staged changes hold on to those they
+/// were made against, so then only its rows are read.
+priv fn refresh_tab(mut x: app.Ctx, mut w: app.Win, t: u64) {
+    if w.meta_down { open_meta(mut x, mut w) }
+    w.tabs[t].table.forget_structure()
+    w.tabs[t].table.forget_count()
+    if w.tabs[t].table.meta.is_none() || w.tabs[t].table.staged.is_empty() {
+        if !w.tabs[t].table.loading || w.tabs[t].table.meta.is_none() { load_table(mut x, mut w, t) }
+    } else { app.load_page(mut x, mut w, t) }
+}
+
+/// From the sidebar: the table's tab when it is open, and its line in the list.
+priv fn refresh_table(mut x: app.Ctx, mut w: app.Win, rel: model.Relation) {
+    if !(w.conn is .Connected) { return }
+    for n in 0..w.sidebar.open.len() {
+        if w.sidebar.open[n].relations.any({ r => r.oid == rel.oid }) { load_schema(mut x, mut w, n) }
+    }
+    for t in 0..w.tabs.len() {
+        if !(w.tabs[t].kind is .Table) || w.tabs[t].table.rel.oid != rel.oid { continue }
+        if w.apply.is_some() { w.tabs[t].table.refuse("Wait for the changes being applied") } else { refresh_tab(mut x, mut w, t) }
+    }
+    w.status = "Refreshed ${rel.name}"
 }
 
 /// Which kind of text to read, or question to answer, is on the window's sheet, or 0.
@@ -2194,7 +2283,7 @@ priv fn focus_viewer(w: app.Win, before: u64, mut cmds: ui.Cmds<app.Msg>) {
 
 /// Anything the user does puts an open menu away; what arrives by itself does not.
 priv fn closes_menus(act: app.Act) -> bool {
-    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .PasswordRefused { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ScratchSeen { .. } | .ScratchReady { .. } | .ToolFound { .. } | .ToolDone { .. })
+    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .ImportGrid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ScratchSeen { .. } | .ScratchReady { .. } | .ToolFound { .. } | .ToolDone { .. })
 }
 
 /// The active tab, when there is one.
@@ -2224,12 +2313,12 @@ priv fn refuse_copy(mut t: app.Tab, format: app.CopyFormat, selection: grid.Sele
     let reason = "Not copied: the selection holds values that are ${app.NOT_TEXT}"
     if t.kind is .Table {
         if format is .Tsv && t.table.mixed_defaults(selection) is .Some(why) {
-            t.table.notice = why.clone()
+            t.table.refuse(why)
             return true
         }
         let keys: Vec<u64> = if format is .Update { t.table.key_columns() } else { [] }
         if !app.bad_within(t.table.bad, selection, keys) { return false }
-        t.table.notice = move reason
+        t.table.refuse(reason)
     } else {
         if t.query.shown >= t.query.results.len() { return false }
         // The rows selected are of those shown, which may be in another order.
@@ -2302,7 +2391,7 @@ priv fn committing(w: app.Win) -> bool {
 priv fn confirmed_leave(mut s: app.App, i: u64, quitting: bool, mut cmds: ui.Cmds<app.Msg>) {
     for k in 0..s.windows.len() {
         if (quitting || k == i) && committing(s.windows[k]) {
-            s.windows[i].status = "Changes are being committed: try again in a moment"
+            s.windows[i].status = "Changes are being committed. Try again when that finishes"
             return
         }
     }
@@ -2417,7 +2506,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
     let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .CopyStructure | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .RecordDrag { .. } | .RecordBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .EditorSide { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ListScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
-    let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
+    let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSeen { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
 }
@@ -2430,7 +2519,7 @@ priv fn keep_draft(mut t: app.Tab) {
     if t.kind is .Query || t.grid.editing is .None { return }
     for f in grid.update(mut t.grid, .CommitEdit { advance: false }, t.table.data) {
         if f is .EditCommitted { row, col, value } { app.stage_cell(mut t.table, row, col, value) }
-        if f is .EditRefused { reason } { t.table.notice = reason.clone() }
+        if f is .EditRefused { reason } { t.table.refuse(reason) }
     }
 }
 
@@ -2458,7 +2547,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .OpenSettings => {
             s.windows[i].palette = .None
             s.windows[i].dialog = .Settings { folder: s.ctx.scratch_dir.clone() }
-            cmds.focus(app.dialog_id().child("folder"))
+            cmds.focus(app.folder_field_id())
         }
         .TextSize { delta } => app.change_text(mut s.ctx, delta)
         .Appearance { light } => {
@@ -2479,10 +2568,15 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .FormPort { text } => s.windows[i].form.port = move text
         .FormUser { text } => s.windows[i].form.user = move text
         .FormPassword { text } => {
-            let next = model.unmask(s.windows[i].form.password, text)
-            let lost = next.is_empty() && (!text.is_empty() || s.windows[i].form.password_unsure)
+            // In plain sight there is no doubt about what was typed or taken out.
+            let plain = s.windows[i].form.reveal
+            let next = if plain { text.clone() } else { model.unmask(s.windows[i].form.password, text) }
+            let lost = !plain && next.is_empty() && (!text.is_empty() || s.windows[i].form.password_unsure)
             s.windows[i].form.password_lost = lost
             if lost { s.windows[i].form.password_unsure = true }
+            else if plain { s.windows[i].form.password_unsure = false }
+            s.windows[i].form.keychain = ""
+            s.windows[i].form.asks = false
             s.windows[i].form.leaving = ""
             s.windows[i].form.password = move next
             s.windows[i].form.password_typed = true
@@ -2501,7 +2595,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .TunnelReady { tunnel, port } => {
             // An answer for a connection since given up closes what it opened.
             if s.windows[i].trial.running && tunnel == s.windows[i].trial.tunnel {
-                app.trial_tunnel(mut s.ctx, s.windows[i], port)
+                app.trial_tunnel(mut s.ctx, mut s.windows[i], port)
                 return
             }
             if tunnel != s.windows[i].tunnel || !(s.windows[i].conn is .Connecting) {
@@ -2549,13 +2643,21 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .Connect => {
             app.stop_trial(mut s.ctx, mut s.windows[i])
+            // A saved connection without its password asks once; the next press goes without.
+            let f = s.windows[i].form
+            if !f.editing.is_empty() && !f.keep_password && f.password.is_empty() && !f.asks {
+                s.windows[i].form.asks = true
+                s.windows[i].editing_connection = true
+                cmds.focus(app.form_id("password", s.windows[i].form_no))
+                return
+            }
             connect(mut s.ctx, mut s.windows[i])
         }
         .ConnectProfile { index } => {
             if index >= s.profiles.len() { return }
             app.stop_trial(mut s.ctx, mut s.windows[i])
-            app.load_profile(mut s, i, index, true)
-            s.ctx.outbox.push(app.Effect.RestorePassword { win: s.windows[i].id, account: s.profiles[index].account(), connect: true })
+            app.load_profile(mut s, i, index)
+            connect_or_ask(mut s, i, mut cmds)
         }
         .TestConnection => app.test_connection(mut s.ctx, mut s.windows[i])
         .CancelConnect => {
@@ -2640,15 +2742,39 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .PickEnv { env } => s.windows[i].form.env = move env
         .PickColour { name } => s.windows[i].form.colour = if s.windows[i].form.colour == name { "" } else { move name }
-        .EditConnection { open } => s.windows[i].editing_connection = open
+        .EditConnection { open } => {
+            s.windows[i].hide_password()
+            s.windows[i].editing_connection = open
+        }
         .SaveProfile => app.save_profile(mut s, i)
-        .UseProfile { index } => app.load_profile(mut s, i, index, true)
-        .EditProfile { index } => app.load_profile(mut s, i, index, true)
+        .UseProfile { index } => app.load_profile(mut s, i, index)
+        .EditProfile { index } => app.load_profile(mut s, i, index)
         .DuplicateProfile { index } => app.duplicate_profile(mut s, i, index)
-        .NewConnection => s.windows[i].show_form(app.ConnForm { password_seen: s.ctx.password_at })
+        .NewConnection => app.new_connection(mut s, i)
+        .RevertForm => app.revert_form(mut s, i)
+        .ShowLog { reveal } => s.ctx.outbox.push(app.Effect.ShowLog { win: s.windows[i].id, reveal })
+        .ToggleKeepPassword => s.windows[i].form.keep_password = !s.windows[i].form.keep_password
+        .FormReveal => {
+            let on = !s.windows[i].form.reveal
+            if on {
+                s.windows[i].form.reveal = true
+                s.windows[i].form_no += 1
+            } else { s.windows[i].hide_password() }
+            cmds.focus(app.form_id("password", s.windows[i].form_no))
+        }
+        .PasswordDenied { account } => {
+            if app.form_account(s.windows[i].form) == account { keychain_silent(mut s.windows[i]) }
+        }
+        .RefreshTable { rel } => refresh_table(mut s.ctx, mut s.windows[i], rel)
+        .ToastOff => s.windows[i].end_toast()
+        .ToastGone { no } => { if s.windows[i].toast_no == no { s.windows[i].end_toast() } }
         .PasswordRefused { account } => {
             // Saving once more is another try.
             if s.windows[i].form.kept_for == account { s.windows[i].form.kept_for = "" }
+            if app.form_account(s.windows[i].form) == account {
+                s.windows[i].form.keychain = "The keychain refused the password, and it is not saved. Save again to retry"
+                s.windows[i].form.password_typed = true
+            }
             s.windows[i].status = app.PASSWORD_REFUSED
         }
         .ConnSearch { text } => s.windows[i].conn_search = move text
@@ -2669,6 +2795,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             // The form may be about another server by now, or have one typed in.
             if app.form_account(s.windows[i].form) == account {
                 s.windows[i].form.kept_for = account.clone()
+                s.windows[i].form.keychain = ""
+                s.windows[i].form.silent = false
                 if s.windows[i].form.password.is_empty() && !s.windows[i].form.password_typed { s.windows[i].form.password = move password }
             }
         }
@@ -2718,8 +2846,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if index >= s.profiles.len() { return }
             let id = s.add_window()
             let .Some(n) = s.find_window(id) else { return }
-            app.load_profile(mut s, n, index, true)
-            s.ctx.outbox.push(app.Effect.RestorePassword { win: id, account: s.profiles[index].account(), connect: true })
+            app.load_profile(mut s, n, index)
+            connect_or_ask(mut s, n, mut cmds)
         }
         .CloseWindow => {
             if s.windows[i].tabs.any({ t => t.query.saving > 0 }) { s.ctx.waiting.push(app.Closing.Window { win: s.windows[i].id }) }
@@ -3378,7 +3506,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if s.windows[i].find_tab(tab) is .Some(t) {
                 s.windows[i].tabs[t].query.file = file.clone()
                 s.windows[i].tabs[t].title = app.file_title(file)
-                app.withdraw_delete(mut s, file, "it is another file now")
+                app.withdraw_delete(mut s, file, "was replaced by another file")
                 if !s.ctx.scratch_files.contains(file) { s.ctx.scratch_files.push(move file) }
             }
         }
@@ -3420,7 +3548,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].query.conflicted {
                 s.windows[i].tabs[t].query.overwriting = true
                 // Said until the answer comes: there is none when there is nothing to replace.
-                s.windows[i].tabs[t].query.message = "The file cannot be read, or already holds this text: nothing was replaced"
+                s.windows[i].tabs[t].query.message = "Nothing was replaced: the file cannot be read or already holds this text"
                 app.check_file(mut s.ctx, s.windows[i], t, true)
                 focus_active(s.windows[i], mut cmds)
             }
@@ -3568,7 +3696,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                     d.running = false
                     d.stopping = false
                     s.windows[i].tool = .Some(move d)
-                    s.windows[i].status.push(". Open Dump or Restore again for all it said")
+                    s.windows[i].status.push(". Open Dump or Restore for the full output")
                 }
                 return
             }
@@ -3714,7 +3842,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if own && !password.is_empty() { s.windows[i].form.kept_for = account.clone() }
             if !s.windows[i].form.password_typed { s.windows[i].form.password = move password }
             // Without it the server would only be sent an empty one.
-            if denied { s.windows[i].status = "The keychain did not give the saved password: enter it, or allow access and press Reconnect" }
+            if denied { keychain_silent(mut s.windows[i]) }
             else if now { connect(mut s.ctx, mut s.windows[i]) }
         }
         .QueryHistory => {
@@ -3814,7 +3942,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
             let closed = std.mem.replace(mut s.windows[i].dialog, .Closed)
             if move closed is .Dump { dump } && dump.running {
-                s.windows[i].status = "${dump.program()} goes on: open Dump or Restore again to see it or stop it"
+                s.windows[i].status = "${dump.program()} is still running. Open Dump or Restore to view or stop it"
                 s.windows[i].tool = .Some(move dump)
             }
             focus_active(s.windows[i], mut cmds)

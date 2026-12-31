@@ -43,7 +43,7 @@ test "[IO-05] changing a dump's format asks again before another file is replace
         defer t.close()
         t.connect("dbx_ra_dump")
         t.run_command("dump with pg_dump")
-        t.fill(testkit.sheet().child("path"), "$root/orders.sql")
+        t.fill(app.path_field_id(), "$root/orders.sql")
         t.click(ra_button("run"))
         assert t.shows("orders.sql exists. Press Run again")
         t.click(testkit.sheet().child("options").child("format"))
@@ -51,7 +51,7 @@ test "[IO-05] changing a dump's format asks again before another file is replace
         t.click(ra_button("run"))
         assert t.shows("orders.dump exists. Press Run again") && r4_read("$root/orders.dump") == "old archive"
         // Another path is another question too.
-        t.fill(testkit.sheet().child("path"), "$root/orders.sql")
+        t.fill(app.path_field_id(), "$root/orders.sql")
         t.click(ra_button("run"))
         assert t.shows("orders.sql exists. Press Run again") && r4_read("$root/orders.sql") == "old text"
         t.click(ra_button("run"))
@@ -252,7 +252,7 @@ test "[DATA-04] excluding a value keeps the rows that have none" {
             t.chord('k')
             assert ra_table(t).base.len() == 4 && t.shows("Rows 1–4 of 4")
             t.run_command("count rows")
-            assert t.shows("4 rows")
+            assert t.shows("Rows 1–4 of 4") && ra_table(t).counted == .Some(4)
             let _ = t.keychain.insert(t.s.app.windows[0].profile.account(), testkit.PASSWORD.clone())
             let keys = std.mem.replace(mut t.keychain, [])
             t.cmd('q')
@@ -322,10 +322,10 @@ test "[IO-04] choosing the import file again reads it again" {
         ra_open(mut t, "dbx_ra_import", "item")
         t.more("import")
         t.picks = .Some("$root/in.csv")
-        t.click(ra_button("browse"))
+        t.click(app.browse_id())
         assert t.shows("wrong")
         std.sys.write_text("$root/in.csv", "name\nright\n")?
-        t.click(ra_button("browse"))
+        t.click(app.browse_id())
         assert r4_staged(t) == 0 && t.shows("right") && !t.shows("wrong")
         t.click(ra_button("import"))
         assert r4_staged(t) == 1
@@ -353,7 +353,7 @@ test "[IO-01] rows that leave a column to its default are not copied beside ones
         t.key(.Char { ch: ' ' }, ui.Mods { shift: true })
         t.clipboard = "as it was"
         t.cmd('c')
-        assert t.clipboard == "as it was" && t.shows("Not copied: some of the rows leave status to its default")
+        assert t.clipboard == "as it was" && t.shows("Not copied: some rows leave status to its default")
         // SQL has a word for it.
         t.chord('c')
         t.key(.Char { ch: '4' })
@@ -375,12 +375,12 @@ test "[IO-03] exact JSON brings a JSON null and an SQL NULL back as they were" {
         ra_open(mut t, "dbx_ra_json", "doc")
         t.export()
         assert t.shows("JSON null and an SQL NULL alike")
-        t.fill(testkit.sheet().child("path"), "$root/doc.json")
+        t.fill(app.path_field_id(), "$root/doc.json")
         t.click(ra_button("exact"))
         assert t.shows("Exported")
         t.click_table("doc_copy")
         t.more("import")
-        t.fill(testkit.sheet().child("path"), "$root/doc.json")
+        t.fill(app.path_field_id(), "$root/doc.json")
         t.key(.Enter)
         t.click(testkit.sheet().child("options").child("jsontext"))
         t.click(ra_button("import"))
@@ -404,7 +404,7 @@ test "[IO-04] a GENERATED ALWAYS identity survives an SQL export, an import and 
         assert t.clipboard.contains("generated always as identity")
         let ddl = t.clipboard.clone()
         t.export()
-        t.fill(testkit.sheet().child("path"), "$root/ticket.sql")
+        t.fill(app.path_field_id(), "$root/ticket.sql")
         t.click(ra_button("sql"))
         assert t.shows("Exported")
         testkit.exec("dbx_ra_identity", "drop table shop.ticket")
@@ -415,7 +415,7 @@ test "[IO-04] a GENERATED ALWAYS identity survives an SQL export, an import and 
         t.cmd('r')
         t.click_table("ticket")
         t.more("import")
-        t.fill(testkit.sheet().child("path"), "$root/in.csv")
+        t.fill(app.path_field_id(), "$root/in.csv")
         t.key(.Enter)
         t.click(ra_button("import"))
         r4_apply(mut t)
@@ -433,16 +433,16 @@ test "[DATA-03] a count goes when the rows may have changed" {
         defer t.close()
         ra_open(mut t, "dbx_ra_count", "item")
         t.click(testkit.status("count"))
-        assert t.shows("5 rows")
+        assert t.shows("of 5") && ra_table(t).counted == .Some(5)
         t.run_command("insert row")
         t.edit_cell(5, 1, "sixth")
         r4_apply(mut t)
-        assert t.shows("of 6") && !t.shows("5 rows")
+        assert t.shows("of 6") && !t.shows("of 5") && ra_table(t).counted.is_none()
         t.click(testkit.status("count"))
-        assert t.shows("6 rows")
+        assert t.shows("of 6") && ra_table(t).counted == .Some(6)
         testkit.exec("dbx_ra_count", "delete from shop.item where id < 3")
         t.run_command("reload page")
-        assert t.shows("of 4") && !t.shows("6 rows")
+        assert t.shows("of 4") && !t.shows("of 6") && ra_table(t).counted.is_none()
         t.click(testkit.status("count"))
         testkit.exec("dbx_ra_count", "delete from shop.item")
         t.cmd('r')
@@ -613,7 +613,7 @@ test "[SAFE-01] a read-only connection is not switched to writing by a statement
             t.cmd('a')
             t.type_text(sql)
             t.key(.Enter, ui.Mods { cmd: true })
-            assert t.shows("Not run: this would let the session write")
+            assert t.shows("Not run: this would allow writes")
         }
         t.cmd('a')
         t.type_text("show default_transaction_read_only")
@@ -694,9 +694,9 @@ test "[CONN-04] a URL does not weaken the SSL mode without saying so, and one th
         }
         t.fill(t.form("url"), "postgres://me@weak.test/shop?sslmode=disable")
         t.run_command("fill form from url")
-        assert t.s.app.windows[0].form.sslmode == "disable" && t.shows("SSL mode was verify-full and is disable now")
+        assert t.s.app.windows[0].form.sslmode == "disable" && t.shows("SSL mode changed from verify-full to disable")
         // A new connection starts where it always did.
-        t.run_command("new connection form")
+        t.run_command("discard edits in the form")
         assert t.s.app.windows[0].form.sslmode == "prefer"
     }
 }
@@ -849,12 +849,12 @@ test "[IO-04] a file read for another path, or before it was chosen again, is no
         defer t.close()
         ra_open(mut t, "dbx_ra_late", "item")
         t.more("import")
-        t.fill(testkit.sheet().child("path"), "$root/one.csv")
+        t.fill(app.path_field_id(), "$root/one.csv")
         t.key(.Enter)
         assert t.shows("first")
         let asked = t.s.app.windows[0].import_run
         // The path is changed: what was read is not what would be staged.
-        t.fill(testkit.sheet().child("path"), "$root/two.csv")
+        t.fill(app.path_field_id(), "$root/two.csv")
         assert !t.shows("first")
         r4_act(mut t, .ImportLoaded { tab: t.active_tab(), run: asked, text: "name\nlate\n" })
         t.pump()

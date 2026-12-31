@@ -48,7 +48,7 @@ test "[DATA-16] a text of several lines is edited at its place in the record sid
         t.click(rc_fields().child("n2").child("lines"))
         t.type_text("not kept")
         t.key(.Escape)
-        assert t.shows("Not staged yet")
+        assert t.shows("Not staged.")
         t.key(.Escape)
         assert rc_table(t).staged.count() == 1 && rc_table(t).data.value(2, 2) is .Some(p) && p == "plain"
         // Going to another row stages what was typed, in the row it was typed for.

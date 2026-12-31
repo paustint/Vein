@@ -32,6 +32,9 @@ pub struct Data {
     pub sort: Vec<grid.SortKey> = []
     /// Why editing is not allowed (no primary key, read-only connection), or `.None`.
     pub read_only: Option<str> = .None
+    /// Why the first `fixed_rows` rows cannot be edited, when those after them can.
+    pub fixed: Option<str> = .None
+    pub fixed_rows: u64 = 0
     /// Rows before this page, so row numbers continue across pages.
     pub row_offset: u64 = 0
     /// Columns shown right aligned, by data index; may be shorter than `columns`.
@@ -58,7 +61,13 @@ pub struct Data {
     pub searched: bool = false
     /// Tab moves on past the grid instead of through its cells, for one that is only read.
     pub tab_leaves: bool = false
+    /// What a line under the last row says, when there are rows beyond these. A press on it
+    /// asks for them (`Effect.MoreRequested`). Empty for no such line.
+    pub more: str = ""
 }
+
+/// Lines to scroll through: the rows, and the one that says there are more.
+pub fn Data.lines(d: grid.Data) -> u64 { d.rows.len() + if d.more.is_empty() || d.rows.is_empty() { 0 } else { 1 } }
 
 pub fn Data.is_numeric(d: grid.Data, col: u64) -> bool { col < d.numeric.len() && d.numeric[col] }
 

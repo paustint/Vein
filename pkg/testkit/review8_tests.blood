@@ -199,7 +199,7 @@ test "[EDIT-10] a row that may be another record under the same key is shown who
         t.edit_cell(0, 2, "mine")
         testkit.exec(db, "delete from shop.item where id = 1; insert into shop.item values (1, 'Bob', 'new')")
         r4_apply(mut t)
-        assert t.shows("Row id=1 was changed by someone else, or deleted and its key given to another record")
+        assert t.shows("Row id=1 was changed by another session, or its key now belongs to another record")
         assert t.shows("x: yours “mine”, theirs “new”") && t.shows("owner: “Bob”") && t.shows("id: “1”")
         assert t.shows("Change this row, even if it is another record") && !t.shows("Keep mine")
         // Applying again without choosing changes nothing.
@@ -255,6 +255,6 @@ test "[EDIT-10] a row with more columns than fit on the conflict bar says that t
         t.edit_cell(0, 1, "mine")
         testkit.exec(db, "delete from shop.item; insert into shop.item(id, a, owner) values (1, 'new', 'Bob')")
         r4_apply(mut t)
-        assert t.shows("a: yours “mine”, theirs “new”") && t.shows("9 columns in all: scroll the list to see the other 2")
+        assert t.shows("a: yours “mine”, theirs “new”") && t.shows("9 columns. Scroll for the other 2")
     }
 }

@@ -26,7 +26,7 @@ test "[DATA-17] opening a locked table says who holds it, keeps the other tabs u
         // With a default to be written out, and without: neither hangs.
         for name in ["item", "plain"] {
             t.click_table(name)
-            assert t.shows("Waiting for a lock on $name held by postgres in migration (pid ") && t.shows("doing nothing in an open transaction")
+            assert t.shows("Waiting for a lock on $name held by postgres in migration (pid ") && t.shows("idle in transaction")
             assert t.shows("Waiting…") && !t.s.app.ctx.session_busy(1)
         }
         // Everything else works meanwhile, at once.
@@ -100,7 +100,7 @@ test "[DATA-17] a table held by the window's own transaction is opened, or says 
         t.click_table("plain")
         assert t.shows("plain-1")
         t.click_table("item")
-        assert t.shows("held by this window's own open transaction: commit it or roll it back")
+        assert t.shows("held by this window's open transaction. Commit it or roll it back")
         t.run_command("roll back")
         t.wait(1000)
         t.wait(10000)

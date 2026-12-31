@@ -75,7 +75,7 @@ test "[CONN-09] F1 a server that gives another database than the one picked gets
         t.s.app.windows[0].db_awaited = .Some("sales")
         t.hold = false
         t.pump()
-        assert ff_win(t).conn is .Failed && t.shows("\"sales\" was picked, and the server gave \"dbx_ff_pool2\"")
+        assert ff_win(t).conn is .Failed && t.shows("\"sales\" was chosen, but the server connected to \"dbx_ff_pool2\"")
         assert ff_value("dbx_ff_pool2", "select coalesce(to_regclass('started')::text, 'no')") == "no"
         dl_drop("dbx_ff_pool")
         dl_drop("dbx_ff_pool2")
@@ -158,7 +158,7 @@ test "[CONN-09] F3 a restart does not take the password of a connection that goe
         defer again.close()
         let w = again.s.app.windows[0]
         assert w.profile.dbname == "dbx_ff_way2" && !(w.conn is .Connected) && w.form.password.is_empty()
-        assert again.shows("Not reconnected: Home was changed since")
+        assert again.shows("Not reconnected: Home was changed")
         // With its password it goes on from there.
         again.fill(again.form("password"), testkit.PASSWORD)
         again.click(again.form("actions").child("connect"))

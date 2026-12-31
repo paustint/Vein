@@ -287,18 +287,18 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
     let summary = ""
     if sql {
         let n = sqltext.split_statements(text).len()
-        summary = if n == 1 { "1 statement  ·  " } else { "$n statements  ·  " }
+        summary = if n == 1 { "1 statement.  " } else { "$n statements.  " }
     }
     summary.push(if lines == 1 { "1 line" } else { "$lines lines" })
-    if !seen.marks.is_empty() { summary.push("  ·  ${std.text.join(seen.legend, ", ")}") }
-    if width > across { summary.push("  ·  $width characters wide") }
+    if !seen.marks.is_empty() { summary.push(".  ${std.text.join(seen.legend, ", ")}") }
+    if width > across { summary.push(".  $width characters wide") }
     // As tall as the text while the window has room for it. What is under the sheet's
     // other lines, `taken`, is set aside, so its buttons are never pushed out.
     let room = std.num.max(((v.vp().h - taken) / app.TEXT_H).to_u64(), 5)
     let shown = std.num.min(std.num.max(count, 2), room)
     let place = app.Scroller { at: scroll.y, grab: scroll.grab }
     let top = place.first(count, shown)
-    if top > 0 && top < count { summary.push("  ·  from line ${pieces[top].line + 1}") }
+    if top > 0 && top < count { summary.push(".  from line ${pieces[top].line + 1}") }
     v.row("info", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 8.0, align: .Center }) { mut v =>
         v.text("summary", summary, l.note)
         app.gap(mut v, "fill")

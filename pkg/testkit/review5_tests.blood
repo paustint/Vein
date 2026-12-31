@@ -25,7 +25,7 @@ priv fn r5_text(t: testkit.Harness) -> str {
 /// Exports the table to a CSV file, replacing one that is there.
 priv fn r5_export(mut t: testkit.Harness, path: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     t.export()
-    t.fill(testkit.sheet().child("path"), path)
+    t.fill(app.path_field_id(), path)
     let csv = testkit.sheet().child("actions").child("csv")
     t.click(csv)
     if t.s.app.windows[0].dialog is .Export { .. } { t.click(csv) }
@@ -105,7 +105,7 @@ test "[EDIT-08] R55 rows read from an unknown server are not taken for the next 
         assert t.s.app.windows[0].conn is .Connected && r4_staged(t) == 1
         r4_apply(mut t)
         assert r4_value("dbx_r5_unknown", "select name from shop.item where id = 1") == "same session"
-        assert r4_staged(t) == 1 && t.shows("could not be checked")
+        assert r4_staged(t) == 1 && t.shows("could not be identified")
         r4_drop("dbx_r5_unknown")
         testkit.exec("postgres", "drop role if exists dbx_r5_user")
     }
@@ -274,7 +274,7 @@ test "[IO-04] R65 JSON columns take a JSON file's strings as JSON" {
         t.click_table("doc")
         t.more("import")
         let dialog = testkit.sheet()
-        t.fill(dialog.child("path"), "$root/doc.json")
+        t.fill(app.path_field_id(), "$root/doc.json")
         t.key(.Enter)
         assert t.previewed().contains("body=\"123\"")
         t.click(dialog.child("actions").child("import"))
@@ -342,7 +342,7 @@ test "[SQL-03] R68 saving and exporting do not open files to others" {
         t.pump()
         r4_act(mut t, .ExportDialog)
         t.pump()
-        t.fill(testkit.sheet().child("path"), "$root/result.csv")
+        t.fill(app.path_field_id(), "$root/result.csv")
         t.click(testkit.sheet().child("actions").child("csv"))
         assert r5_mode("$root/result.csv") == 384u16
         r4_act(mut t, .SelectTab { index: 0 })
@@ -497,7 +497,7 @@ test "[IO-05] R75 a script that changes database is not restored" {
         defer t.close()
         t.connect("dbx_r5_here")
         t.run_command("restore a dump")
-        t.fill(testkit.sheet().child("path"), "$root/all.sql")
+        t.fill(app.path_field_id(), "$root/all.sql")
         t.click(testkit.sheet().child("actions").child("run"))
         assert r4_value("dbx_r5_there", "select to_regclass('shop.item')::text") == "shop.item"
         assert r4_value("dbx_r5_here", "select to_regclass('one')::text") == "NULL"
@@ -623,7 +623,7 @@ test "[CONN-03] C5 a password that arrives late does not go to another server's 
         r4_act(mut t, .FormHost { text: "other.example" })
         t.pump()
         assert t.s.app.windows[0].form.password == ""
-        r4_act(mut t, .UseProfile { index: 0 })
+        r4_act(mut t, .RevertForm)
         t.pump()
         assert t.s.app.windows[0].form.password == "prod secret"
     }
@@ -701,7 +701,7 @@ test "[IO-05] A1 a restored script cannot run programs through psql" {
             let sql = "create table made$n(n int);\n${bad[n]}"
             std.sys.write_text("$root/bad.sql", sql)?
             t.run_command("restore a dump")
-            t.fill(testkit.sheet().child("path"), "$root/bad.sql")
+            t.fill(app.path_field_id(), "$root/bad.sql")
             t.click(testkit.sheet().child("actions").child("run"))
             assert t.shows("Failed") && t.shows("holds a psql command")
             let leaked: Option<std.sys.Stat> = try std.sys.Fs.stat("$root/leak")
@@ -712,7 +712,7 @@ test "[IO-05] A1 a restored script cannot run programs through psql" {
         // What pg_dump writes, its own pair and COPY data with backslashes, goes in.
         std.sys.write_text("$root/good.sql", "--\n-- PostgreSQL database dump\n--\n\n\\restrict Ab3\n\ncreate table good(a text);\ncopy good from stdin;\n\\N\n\\\\! echo x\n\\.\n\n\\unrestrict Ab3\n")?
         t.run_command("restore a dump")
-        t.fill(testkit.sheet().child("path"), "$root/good.sql")
+        t.fill(app.path_field_id(), "$root/good.sql")
         assert t.shows("restrict")
         t.click(testkit.sheet().child("actions").child("run"))
         assert t.shows("Finished")

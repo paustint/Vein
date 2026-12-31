@@ -298,10 +298,17 @@ pub fn editable(rel: model.Relation, meta: model.TableMeta) -> bool {
     (rel.kind == "r" || rel.kind == "p") && !meta.key.is_empty()
 }
 
-pub fn read_only_reason(rel: model.Relation, meta: model.TableMeta) -> str {
+/// Adding a row needs no key: any ordinary table takes one.
+pub fn insertable(rel: model.Relation) -> bool { rel.kind == "r" || rel.kind == "p" }
+
+/// Why the rows of a table that takes new ones cannot be changed, or `.None`.
+pub fn fixed_reason(rel: model.Relation, meta: model.TableMeta) -> Option<str> {
+    if model.insertable(rel) && meta.key.is_empty() { .Some("No primary key or non-null unique index. Rows can be added. Existing rows cannot be changed or deleted") } else { .None }
+}
+
+pub fn read_only_reason(rel: model.Relation) -> str {
     if rel.kind == "v" { return "Read-only: views cannot be edited" }
     if rel.kind == "m" { return "Read-only: materialized views cannot be edited" }
     if rel.kind == "f" { return "Read-only: foreign tables cannot be edited" }
-    if meta.key.is_empty() { return "Read-only: no primary key or non-null unique index" }
     ""
 }

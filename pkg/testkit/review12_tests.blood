@@ -180,13 +180,13 @@ test "[DDL-02] M2 a table that is still being looked up offers nothing that dest
         t.run_command("drop table")
         cx_press(mut t, "run")
         cx_press(mut t, "run")
-        assert t.shows("was not known yet") && cx_one(db, "select to_regclass('shop.sale') is not null") == "t"
+        assert t.shows("was not identified") && cx_one(db, "select to_regclass('shop.sale') is not null") == "t"
         // Nor is a dialog that was opened without knowing.
         rv_act(mut t, .CloseDialog)
         rv_act(mut t, .AskDdl { op: .DropTable, on: app.DdlOn { oid: "", schema: "shop", name: "sale", kind: "r" } })
         t.pump()
         cx_press(mut t, "run")
-        assert t.shows("was not known yet") && cx_one(db, "select to_regclass('shop.sale') is not null") == "t"
+        assert t.shows("was not identified") && cx_one(db, "select to_regclass('shop.sale') is not null") == "t"
         cx_drop(db)
     }
 }
@@ -199,7 +199,7 @@ test "[DDL-02] M3 truncate empties one table, and those below it only when that 
         let t = mr_start(dir.join(".")?, db, "create table shop.base (id int); create table other.child () inherits (shop.base); create table other.grandchild () inherits (other.child); insert into shop.base values (1); insert into other.child values (2); insert into other.grandchild values (3); create table shop.parts (id int) partition by range (id); create table shop.parts_1 partition of shop.parts for values from (0) to (9); insert into shop.parts values (1)")
         defer t.close()
         mr_ask(mut t, cx_table(t, "base"), "truncate")
-        assert t.shows("Left as it is: 2 tables that inherit from it") && t.shows("other.child") && t.shows("other.grandchild") && t.shows("TRUNCATE TABLE ONLY \"shop\".\"base\"")
+        assert t.shows("Unchanged: 2 tables that inherit from it") && t.shows("other.child") && t.shows("other.grandchild") && t.shows("TRUNCATE TABLE ONLY \"shop\".\"base\"")
         cx_press(mut t, "run")
         assert cx_one(db, "select string_agg(id::text, ',' order by id) from shop.base") == "2,3"
         mr_ask(mut t, cx_table(t, "base"), "truncate")

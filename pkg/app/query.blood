@@ -158,7 +158,7 @@ pub fn begin_if_manual(mut x: app.Ctx, mut w: app.Win, sql: str) {
 }
 
 pub const RUNNING: str = "Running…"
-pub const QUEUED: str = "Queued: it runs when what the window is running has ended"
+pub const QUEUED: str = "Queued: runs when the current statement finishes"
 
 /// The jobs of the window's session that are of `job`: itself, and the `begin` sent for it.
 priv fn with_begin(x: app.Ctx, job: u64) -> Vec<u64> {
@@ -234,7 +234,7 @@ pub fn run_sql(mut x: app.Ctx, mut w: app.Win, i: u64, sql: str, at: u64) {
         return
     }
     if w.profile.read_only && sqltext.lifts_read_only(sql) {
-        w.tabs[i].query.message = "Not run: this would let the session write, and the connection is read-only"
+        w.tabs[i].query.message = "Not run: this would allow writes, and the connection is read-only"
         return
     }
     if w.tabs[i].query.running { return }
@@ -317,7 +317,7 @@ pub fn explain(mut x: app.Ctx, mut w: app.Win, i: u64, analyze: bool) {
     let prefix = if analyze { app.EXPLAIN_ANALYZE } else { app.EXPLAIN }
     let full = "$prefix$sql"
     let reason = app.hazard_reason(full, w.profile.production())
-    if reason.is_empty() && analyze && sqltext.writes(full) { reason = "EXPLAIN ANALYZE runs the statement: what it changes stays changed." }
+    if reason.is_empty() && analyze && sqltext.writes(full) { reason = "EXPLAIN ANALYZE runs the statement and keeps its changes." }
     if !reason.is_empty() {
         w.dialog = .Confirm { tab: w.tabs[i].id, sql: move full, at, reason: move reason }
         return
@@ -368,7 +368,7 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
         t.query.message = if !unknown.is_empty() { "$unknown (${e.message})" } else { "ERROR$where_: ${e.message}" }
         t.query.report = if !unknown.is_empty() { "$unknown\n\n${e.report()}" } else { "ERROR$where_: ${e.report()}" }
         // Running all of it again would do that part twice.
-        if unknown.is_empty() && results.any({ r => r.tag == "COMMIT" }) { t.query.message.push(" — what came before the COMMIT in it was saved") }
+        if unknown.is_empty() && results.any({ r => r.tag == "COMMIT" }) { t.query.message.push(" Statements before its COMMIT were saved") }
         if !e.detail.is_empty() {
             let detail = e.detail.clone()
             t.query.message.push(" — $detail")

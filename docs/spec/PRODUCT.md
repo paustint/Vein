@@ -19,13 +19,15 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CONN-01 | P0 | Create, edit, duplicate, delete saved connections; folders, search, colour, environment tag (dev/staging/prod) |
 | CONN-02 | P0 | Paste a `postgres://` URL to fill the form; copy a connection as URL (password omitted) |
 | CONN-03 | P0 | Password in macOS Keychain, never in the config file or logs |
-| CONN-04 | P0 | SSL modes and root cert as libpq supports them, never weakened without a word, contradictions refused; connection errors shown verbatim (libpq gives no SQLSTATE for them), statement errors with their SQLSTATE in the log |
-| CONN-05 | P1 | SSH tunnel using system `ssh` (respects ~/.ssh/config, agent, jump hosts) |
+| CONN-04 | P0 | SSL modes and root cert as libpq supports them, `verify-full` for a new connection to another machine, never weakened without a word, contradictions refused; connection errors shown verbatim (libpq gives no SQLSTATE for them), but for the address of a tunnel, see CONN-05, statement errors with their SQLSTATE in the log |
+| CONN-05 | P1 | SSH tunnel using system `ssh` (respects ~/.ssh/config, agent, jump hosts). An error through it names the SSH host and the database's own address |
 | CONN-06 | P1 | Startup SQL per connection |
 | CONN-07 | P0 | Connect and disconnect never freeze the UI; lost connection is shown, while idle too and with the transaction it took, and can be reconnected; nothing is run again by itself |
 | CONN-08 | P1 | Test connection: tries the form's settings on a connection of its own, says what came of it, and can be stopped |
 | CONN-09 | P1 | The connection menu lists the server's databases, asked for when it opens; one is switched to under the same guards as disconnecting, or opened in a new window. A saved connection opens in a new window while connected |
 | CONN-10 | P1 | SSH port and identity file in the form, over what `~/.ssh/config` says; empty means what it says |
+| CONN-11 | P1 | A button at the password shows and hides it; hidden when the form opens |
+| CONN-12 | P1 | Save password, on by default, for each connection. What was typed in the form stays with its connection when another is chosen. A refusal by the keychain is shown in the form |
 
 ## Windows and navigation (WIN)
 | ID | P | Requirement |
@@ -40,6 +42,11 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | WIN-08 | P1 | Settings (cmd-,): text size of grid and editor (cmd-plus, cmd-minus, cmd-0), rows on a page, folder of saved queries; remembered |
 | WIN-09 | P1 | Drag a tab to another place in the row; by keyboard from the palette; the order is restored |
 | WIN-10 | P1 | Dark or light, a setting, remembered; every colour from one palette, readable in both |
+| WIN-11 | P1 | Shortcuts of macOS that Vein does not bind reach macOS: cycling windows, locking the screen, logging out |
+| WIN-12 | P1 | Dialogs stand in the middle of the window and scroll when it is too small for them; the palette stands near the top, menus at their button |
+| WIN-13 | P1 | Icon buttons have tooltips; only the control pressed or focused is outlined; text on filled buttons has a contrast of 4.5:1 in every state, in both appearances |
+| WIN-14 | P1 | Every error can be copied. A refused action says why, where it can be seen, until the reason is gone |
+| WIN-15 | P1 | The words of the app follow the UI text rules in CLAUDE.md |
 
 ## Catalog browsing (CAT)
 | ID | P | Requirement |
@@ -55,6 +62,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | CAT-09 | P1 | New table, view, materialized view, function, procedure from a template in a query tab, never run by itself; new schema |
 | CAT-10 | P1 | The definition of a routine, view or table opens in a query tab, by oid |
 | CAT-11 | P1 | Refresh the schema list, or one schema only |
+| CAT-12 | P1 | A refresh button on the row of a schema and of a table, shown on hover |
 
 ## Table data (DATA)
 | ID | P | Requirement |
@@ -76,6 +84,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | DATA-15 | P1 | From a row to the rows of other tables that point at it. The keys are read when first asked for |
 | DATA-16 | P1 | Record sidebar: resizable, texts of several lines edited in place, empty text and NULL told apart |
 | DATA-17 | P1 | What waits for a lock says so, for which table or statement and who holds it, and can be stopped. Opening a locked table leaves the other tabs usable |
+| DATA-18 | P1 | The toolbar and the status bar say which rows are shown and of how many, estimated from the catalog until counted; the end of a page says that more follow |
 
 ## Editing and transactions (EDIT)
 | ID | P | Requirement |
@@ -84,7 +93,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | EDIT-02 | P0 | Preview the exact SQL before applying |
 | EDIT-03 | P0 | Apply in one transaction (cmd-S); any mismatch rolls back everything |
 | EDIT-04 | P0 | Optimistic concurrency with `xmin`; a conflict names the row |
-| EDIT-05 | P0 | No primary key or non-null unique key means read-only, with the reason shown |
+| EDIT-05 | P0 | Without a primary key or non-null unique key, rows can be added (new row, paste, import) but none changed or deleted, with the reason shown |
 | EDIT-06 | P0 | Staged changes survive paging, sorting and filtering |
 | EDIT-07 | P0 | Manual-commit mode with Commit/Rollback; state (idle / in tx / failed) and age always visible |
 | EDIT-08 | P0 | Closing a window or quitting with staged changes or an open transaction asks first |
@@ -119,6 +128,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | LOG-02 | P0 | Log panel with filter by origin; log also written to a JSONL file with rotation |
 | LOG-03 | P1 | Searchable query history; reopen into a scratch tab |
 | LOG-04 | P1 | Log panel can be dragged taller and shorter; the height is remembered |
+| LOG-05 | P1 | A log of the app itself, without SQL, rows or passwords, opened from the Help menu and the palette; it says what was being done when the app stopped responding |
 
 ## Copy, export, import (IO)
 | ID | P | Requirement |
@@ -128,8 +138,9 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | IO-03 | P1 | Export table/query (with current filter) to CSV, JSON, SQL, streamed |
 | IO-04 | P1 | Import CSV and JSON: preview, column mapping, NULL vs empty control, one transaction, error with line number |
 | IO-05 | P1 | pg_dump / pg_restore wrapper with version check, showing the exact command |
-| IO-06 | P1 | File paths for import, export, dump, restore and SQL files, for the connection's key and certificate and for the folder of saved queries can be picked in the system's Open and Save panels |
+| IO-06 | P1 | File paths for import, export, dump, restore and SQL files, for the connection's key and certificate and for the folder of saved queries can be picked in the system's Open and Save panels, from a button inside the field; the app keeps running while a panel is open |
 | IO-07 | P1 | A CSV file goes straight into its table with COPY, however large: read piece by piece, all rows or none, an error with the line in the file, progress, stoppable |
+| IO-08 | P1 | A file that cannot be read or written says why: missing, a folder, denied (and where macOS allows it), not text |
 
 ## Safety (SAFE)
 | ID | P | Requirement |

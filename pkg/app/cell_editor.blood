@@ -197,13 +197,13 @@ priv fn stage_text(mut w: app.Win, value: Option<str>) -> str {
         }
         _ => return ""
     }
-    let .Some(i) = w.find_tab(tab) else { return "The table was closed: copy the text to keep it" }
+    let .Some(i) = w.find_tab(tab) else { return "The table is closed. Copy the text to keep it" }
     if !w.tabs[i].table.editable() { return w.tabs[i].table.data.read_only.clone() ?? "This table cannot be edited now" }
     let r = w.tabs[i].table.data.ids.len()
     for n in 0..w.tabs[i].table.data.ids.len() { if w.tabs[i].table.data.ids[n] == row { r = n } }
-    let .Some(col) = column_index(w.tabs[i].table.data.columns, column) else { return "The table has no column $column any more" }
-    if r == w.tabs[i].table.data.ids.len() { return "This row was changed by someone else or is not on this page any more. Copy the text to keep it" }
-    if w.tabs[i].table.data.value(r, col) != original { return "This cell was changed meanwhile. Copy the text to keep it" }
+    let .Some(col) = column_index(w.tabs[i].table.data.columns, column) else { return "The table no longer has a column $column" }
+    if r == w.tabs[i].table.data.ids.len() { return "This row was changed or is no longer on this page. Copy the text to keep it" }
+    if w.tabs[i].table.data.value(r, col) != original { return "This cell was changed by another edit. Copy the text to keep it" }
     if cell_refusal(w.tabs[i].table, r, col) is .Some(why) { return why.clone() }
     app.stage_cell(mut w.tabs[i].table, r, col, value)
     ""
@@ -259,7 +259,7 @@ pub fn leave_cell(mut w: app.Win) -> bool {
     if stay {
         app.edit_cell_text(mut w, { mut c => {
             c.leaving = true
-            c.error = "Not staged yet. Press Escape again to throw the text away, or ⌘S to stage it"
+            c.error = "Not staged. Press Escape again to discard the text, or ⌘S to stage it"
         } })
         return false
     }
@@ -279,7 +279,7 @@ pub fn cell_dialog(c: app.CellText, l: app.Look, mut v: ui.View<app.Act>) {
     let room = std.num.max(((v.vp().h - 300.0) / c.editor.line_h()).to_u64(), 4)
     cell_well(c, std.num.min(room, CELL_LINES), CELL_W - 40.0, l, mut v)
     if !c.error.is_empty() {
-        app.text_line(mut v, "error", c.error, if c.leaving { l.caution } else { l.bad })
+        app.error_line(mut v, "error", c.error, l, c.leaving)
     } else if c.json && c.editor.text_lf().len() < JSON_MOST && !(c.original is .None && !c.changed()) {
         let fault = sqltext.json_fault(c.editor.text_lf().to_owned())
         app.text_line(mut v, "json", match fault { .Some(n) => "Not valid JSON: see line $n", .None => "Valid JSON" }, if fault is .Some(_) { l.caution } else { l.note })
@@ -313,7 +313,7 @@ priv fn cell_well(c: app.CellText, rows: u64, inner: f32, l: app.Look, mut v: ui
 pub fn cell_beside(c: app.CellText, inner: f32, l: app.Look, mut v: ui.View<app.Act>) {
     v.col("beside", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
         cell_well(c, std.num.min(std.num.max(c.editor.line_count(), 4), 12), inner, l, mut v)
-        if !c.error.is_empty() { app.text_line(mut v, "error", c.error, if c.leaving { l.caution } else { l.bad }) }
+        if !c.error.is_empty() { app.error_line(mut v, "error", c.error, l, c.leaving) }
         v.row("actions", ui.Box { h: .Fixed(theme.CONTROL_H), gap: 6.0, align: .Center }) { mut v =>
             v.button_box("window", "Open in full", .Hug, .Fixed(22.0), l.dim, .CellWindow)
             app.gap(mut v, "fill")

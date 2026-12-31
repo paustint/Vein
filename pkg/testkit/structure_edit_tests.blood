@@ -201,7 +201,7 @@ test "[DDL-04] nothing is changed over a view read on another connection or from
         t.s.app.windows[0].tabs[0].table.loaded_on = "9/9"
         se_ask(mut t, "COLUMNS", "note", "drop")
         se_run(mut t)
-        assert se_note(t).contains("another server or database") && se_columns("dbx_se_other").contains("note")
+        assert se_note(t).contains("the server or database changed") && se_columns("dbx_se_other").contains("note")
         dl_drop("dbx_se_other")
     }
 }
@@ -225,14 +225,14 @@ test "[DDL-04] production asks once more, and a read-only connection offers no c
         se_run(mut t)
         se_run(mut t)
         assert hh_win(t).tx is .InTransaction && ci_one("dbx_se_prod", "select count(*) from pg_attribute where attrelid = 'item'::regclass and attname = 'note'") == "1"
-        assert t.shows("not committed yet") && t.shows("COLUMNS")
+        assert t.shows("not committed") && t.shows("COLUMNS")
         t.run_command("rollback")
-        assert se_columns("dbx_se_prod").contains("note") && !t.shows("not committed yet")
+        assert se_columns("dbx_se_prod").contains("note") && !t.shows("not committed")
         se_ask(mut t, "COLUMNS", "note", "drop")
         se_run(mut t)
         se_run(mut t)
         t.run_command("commit")
-        assert !se_columns("dbx_se_prod").contains("note") && !t.shows("not committed yet")
+        assert !se_columns("dbx_se_prod").contains("note") && !t.shows("not committed")
         for p in app.structure_lines(st_table(t)) { assert p.name != "note" }
         t.s.app.windows[0].profile.read_only = true
         t.paint()

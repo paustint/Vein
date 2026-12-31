@@ -114,7 +114,7 @@ test "[DDL-04] S3 a default or type taken as it was filled in means what it mean
         se_ask(mut t, "COLUMNS", "n", "default")
         assert hh_win(t).dialog is .Ddl { ddl } && ddl.value == "nextval('public.ids'::regclass)"
         se_run(mut t)
-        assert se_note(t).contains("nothing to change")
+        assert se_note(t).contains("No change")
         t.fill(testkit.sheet().child("value"), "nextval('public.ids'::regclass) + 1")
         se_run(mut t)
         assert hh_win(t).dialog is .Closed && ci_one(db, "select count(*) from pg_depend where refobjid = 'public.ids'::regclass and classid = 'pg_attrdef'::regclass") == "1"
@@ -178,7 +178,7 @@ test "[DDL-04] S5 an index is not built on another column that took the name of 
             sv_add_index(mut t, value)
             t.click(testkit.sheet().child("flag"))
             mr_race(mut t, db, "alter table item rename note to old_note; alter table item add note text")
-            assert se_note(t).contains("not the one shown here any more") && sv_indexes(db) == "0"
+            assert se_note(t).contains("has changed. Refresh") && sv_indexes(db) == "0"
             testkit.exec(db, "alter table item drop note; alter table item rename old_note to note")
             t.key(.Escape)
         }
@@ -189,14 +189,14 @@ test "[DDL-04] S5 an index is not built on another column that took the name of 
         testkit.exec(db, "drop index fresh")
         sv_add_index(mut t, "price")
         mr_race(mut t, db, "alter table item alter price type numeric(10,0)")
-        assert se_note(t).contains("not the one shown here any more") && sv_indexes(db) == "0"
+        assert se_note(t).contains("has changed. Refresh") && sv_indexes(db) == "0"
         t.key(.Escape)
         t.cmd('r')
         // A conversion reads other columns too.
         se_ask(mut t, "COLUMNS", "price", "type")
         t.fill(testkit.sheet().child("value"), "int using length(name)")
         mr_race(mut t, db, "alter table item rename name to was; alter table item add name text")
-        assert se_note(t).contains("not the one shown here any more") && se_columns(db).contains("price numeric(10,0)")
+        assert se_note(t).contains("has changed. Refresh") && se_columns(db).contains("price numeric(10,0)")
         dl_drop(db)
     }
 }
@@ -240,12 +240,12 @@ test "[DDL-02] S7 the tables that CASCADE empties are named, and no others are e
         defer t.close()
         let left = "select (select count(*) from shop.item) || ' ' || (select count(*) from shop.sale) || ' ' || (select count(*) from other.line) || ' ' || (select count(*) from other.late)"
         mr_ask(mut t, cx_table(t, "item"), "truncate")
-        assert t.shows("Not emptied unless CASCADE is ticked")
+        assert t.shows("Needs CASCADE")
         t.click(testkit.sheet().child("flag"))
         assert t.shows("Emptied too: 2 tables") && t.shows("shop.sale") && t.shows("other.line")
         // Another comes to refer to one of those.
         mr_race(mut t, db, "alter table other.late add foreign key (sale_id) references shop.sale")
-        assert t.shows("the tables that refer to this one") && cx_one(db, left) == "4 2 1 1"
+        assert t.shows("the tables that reference this one") && cx_one(db, left) == "4 2 1 1"
         cx_press(mut t, "close")
         // Staged edits of a table that would be emptied along stop it.
         t.click_table("sale")

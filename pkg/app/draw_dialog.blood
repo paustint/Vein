@@ -35,7 +35,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     match w.dialog {
         .Closed => {}
         .Review { preview, scroll, .. } => {
-            dialog_head(mut v, "Review changes", "These statements run in one transaction. If any fails, none is kept.", l)
+            dialog_head(mut v, "Review changes", "These statements run in one transaction. If one fails, all are rolled back.", l)
             viewer(mut v, preview, scroll, l, wide, true)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Back", l.outline, .CloseDialog)
@@ -51,7 +51,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
         }
         .CopyAs { tab, .. } => {
-            dialog_head(mut v, "Copy selection as", "Press the number, or click one.", l)
+            dialog_head(mut v, "Copy selection as", "Press a number or click a format.", l)
             app.wide(mut v, "tsv", "1  Tab separated", l.item, .CopyAs { format: .Tsv })
             app.wide(mut v, "csv", "2  CSV", l.item, .CopyAs { format: .Csv })
             app.wide(mut v, "json", "3  JSON", l.item, .CopyAs { format: .Json })
@@ -88,9 +88,9 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     title = if !q.results[q.shown].truncated {
                         "Export the $n rows of this result"
                     } else if app.rerunnable(q).is_some() {
-                        "Export every row: the query runs again, read-only, and is written as it arrives"
+                        "Export every row. The query runs again, read-only"
                     } else {
-                        "Export only the first $n rows: this result was cut off"
+                        "Export the first $n rows. The result was truncated"
                     }
                 }
             }
@@ -100,11 +100,9 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             let ending: dbcore.ExportFormat = if path.ends_with(".json") { .Json } else if path.ends_with(".sql") { .Sql } else { .Csv }
             let enter = match format { .Some(f) => if replace || f is .ExactJson && ending is .Json { f } else { ending }, .None => ending }
             if replace { app.text_line(mut v, "exists", "The file exists. Export again to replace it. Enter writes ${format_name(enter)}.", l.caution) }
-            v.field("path", "File path", path, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.DialogPath { text: x } })
-            v.on_key(.Enter, ui.Mods {}, app.Act.Export { format: enter })
+            app.path_input(mut v, l, "File path", path, .Export { format: enter }, true, "path", { move x => app.Act.DialogPath { text: x } })
             if json { app.text_line(mut v, "nulls", "JSON writes a JSON null and an SQL NULL alike. Exact JSON keeps them apart: JSON columns become strings.", l.note) }
             app.dialog_actions(mut v) { mut v =>
-                app.browse_button(mut v, l)
                 app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
                 app.button(mut v, "json", "Export JSON", l.outline, .Export { format: .Json })
                 if json { app.button(mut v, "exact", "Exact JSON", l.outline, .Export { format: .ExactJson }) }
@@ -117,7 +115,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             let .Some(t) = w.find_tab(tab) else { return }
             let name = grid.display_text(w.tabs[t].title, 60)
             let written = w.tabs[t].kind is .Query
-            dialog_head(mut v, if close { "Close $name without ${if written { "saving" } else { "applying" }}?" } else { "Discard the changes to $name?" }, if written { "What is typed in it could not be saved to its file." } else { "It has changes that have not been applied." }, l)
+            dialog_head(mut v, if close { "Close $name without ${if written { "saving" } else { "applying" }}?" } else { "Discard the changes to $name?" }, if written { "Its text could not be saved to its file." } else { "It has changes that have not been applied." }, l)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
                 app.button(mut v, "discard", if close { "Discard them and close" } else { "Discard them" }, l.danger, .DiscardAndClose)
@@ -156,11 +154,11 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             if w.unstopped.is_none() {
                 // Statements still running, which opened a transaction of their own.
                 dialog_head(mut v, "Disconnect while these statements run?", "", l)
-                app.text_line(mut v, "what", "They open a transaction. What they have not committed is lost.", l.soft)
+                app.text_line(mut v, "what", "They open a transaction. Uncommitted changes are lost.", l.soft)
                 app.text_line(mut v, "server", "Check the data afterwards.", l.soft)
             } else {
                 dialog_head(mut v, if commit { "Disconnect before the commit has answered?" } else { "Disconnect and lose the transaction?" }, "", l)
-                app.text_line(mut v, "what", if commit { "It may go through or not: check the data afterwards." } else { "What the open transaction changed is not saved." }, l.soft)
+                app.text_line(mut v, "what", if commit { "The commit may or may not succeed. Check the data afterwards." } else { "The open transaction is rolled back." }, l.soft)
                 if !commit { app.text_line(mut v, "server", "The statement may still be running on the server.", l.soft) }
             }
             app.dialog_actions(mut v) { mut v =>
@@ -206,41 +204,36 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             app.long_list(mut v, l, "list", w.list_scroll, history.len(), LIST_ROWS, l.c.chrome) { mut v, first, end =>
                 for n in first..end { app.wide(mut v, "h$n", history[n], if n == cursor { l.on } else { l.item }, .UseHistory { index: n }) }
             }
-            if history.is_empty() { app.text_line(mut v, "none", "Nothing yet", l.note) }
+            if history.is_empty() { app.text_line(mut v, "none", "No entries", l.note) }
             app.dialog_actions(mut v) { mut v => app.button(mut v, "close", "Cancel", l.outline, .CloseDialog) }
         }
         .FileName { from, text, error } => {
             dialog_head(mut v, if from.is_empty() { "Open a .sql file" } else { "Rename $from" }, if from.is_empty() { "A path, or the name of a saved query." } else { "" }, l)
-            v.field("name", "File name", text, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.NameText { text: x } })
-            v.on_key(.Enter, ui.Mods {}, app.Act.NameAccept)
-            v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
-            app.text_line(mut v, "error", error, l.bad)
+            app.path_input(mut v, l, "File name", text, .NameAccept, from.is_empty(), "name", { move x => app.Act.NameText { text: x } })
+            app.error_line(mut v, "error", error, l)
             app.dialog_actions(mut v) { mut v =>
-                if from.is_empty() { app.browse_button(mut v, l) }
                 app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
                 app.button(mut v, "ok", if from.is_empty() { "Open" } else { "Rename" }, l.primary, .NameAccept)
             }
         }
         .FolderName { from, text, error } => {
             dialog_head(mut v, if from.is_empty() { "New folder" } else { "Rename folder $from" }, "", l)
-            v.field("name", "Folder name", text, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.FolderText { text: x } })
-            v.on_key(.Enter, ui.Mods {}, app.Act.FolderAccept)
-            v.on_key(.Escape, ui.Mods {}, app.Act.CloseDialog)
-            app.text_line(mut v, "error", error, l.bad)
+            app.path_input(mut v, l, "Folder name", text, .FolderAccept, false, "name", { move x => app.Act.FolderText { text: x } })
+            app.error_line(mut v, "error", error, l)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
                 app.button(mut v, "ok", if from.is_empty() { "Create" } else { "Rename" }, l.primary, .FolderAccept)
             }
         }
         .DeleteFile { file, .. } => {
-            dialog_head(mut v, "Delete $file?", if app.holds_unsaved(s, file) { "This cannot be undone. A tab holds text that is not in the file: it stays open, without a file." } else { "This cannot be undone." }, l)
+            dialog_head(mut v, "Delete $file?", if app.holds_unsaved(s, file) { "This cannot be undone. A tab holds text that is not in the file. It stays open without a file." } else { "This cannot be undone." }, l)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
                 app.button(mut v, "confirm", "Delete the file", l.danger, .ConfirmDelete)
             }
         }
         .ForgetConnection { name, .. } => {
-            dialog_head(mut v, "Delete $name?", "The saved connection and its password are removed. The database is not touched.", l)
+            dialog_head(mut v, "Delete $name?", "Deletes the saved connection and its password.", l)
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
                 app.button(mut v, "confirm", "Delete connection", l.danger, .ConfirmDelete)
@@ -257,7 +250,7 @@ priv fn dump_dialog(w: app.Win, d: app.Dump, scroll: app.DialogScroll, l: app.Lo
     let what = if !d.table.is_empty() { "table ${d.schema}.${d.table}" } else if !d.schema.is_empty() { "schema ${d.schema}" } else { "database ${w.profile.dbname}" }
     let title = if d.restore { "Restore a dump into database ${w.profile.dbname}" } else { "Dump $what" }
     dialog_head(mut v, title, if d.restore { "This changes the database it runs against." } else { "" }, l)
-    v.field("path", if d.restore { "File to restore (.sql runs with psql)" } else { "Output file" }, d.path, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.DumpPath { text: x } })
+    app.path_input(mut v, l, if d.restore { "File to restore (.sql runs with psql)" } else { "Output file" }, d.path, .DumpRun, !d.running, "path", { move x => app.Act.DumpPath { text: x } })
     if !d.restore {
         app.bar(mut v, "options", l.raised) { mut v =>
             app.button(mut v, "format", if d.custom { "Custom format (pg_restore)" } else { "Plain SQL (psql)" }, l.outline, .DumpCycleFormat)
@@ -265,13 +258,13 @@ priv fn dump_dialog(w: app.Win, d: app.Dump, scroll: app.DialogScroll, l: app.Lo
         }
     }
     if d.searched && d.tool.is_empty() {
-        app.text_line(mut v, "missing", "${d.program()} was not found on PATH or in the usual macOS folders (brew install libpq)", l.bad)
+        app.error_line(mut v, "missing", "${d.program()} was not found on PATH or in the usual macOS folders (brew install libpq)", l)
     } else if !d.version.is_empty() {
         app.text_line(mut v, "version", d.version, l.note)
     }
     let warning = app.version_warning(d, w.server_version)
-    if !warning.is_empty() { app.text_line(mut v, "warning", warning, l.bad) }
-    app.text_line(mut v, "label", "Command (the password is passed as PGPASSWORD, never shown):", l.note)
+    if !warning.is_empty() { app.error_line(mut v, "warning", warning, l) }
+    app.text_line(mut v, "label", "Command (the password is passed in PGPASSWORD):", l.note)
     let command = app.dump_command(d, w.tool_profile())
     // A long file path must not push the output and controls off the window.
     v.scroll("command", ui.Box { h: .Fixed(3.0 * app.TEXT_H) }) { mut v =>
@@ -285,7 +278,6 @@ priv fn dump_dialog(w: app.Win, d: app.Dump, scroll: app.DialogScroll, l: app.Lo
         }
     }
     app.dialog_actions(mut v) { mut v =>
-        if !d.running { app.browse_button(mut v, l) }
         app.button(mut v, "copy", "Copy command", l.outline, .DumpCopy)
         app.button(mut v, "close", if d.running { "Hide" } else { "Close" }, l.outline, .CloseDialog)
         if d.running {
@@ -298,7 +290,7 @@ priv fn dump_dialog(w: app.Win, d: app.Dump, scroll: app.DialogScroll, l: app.Lo
     let e: u64 = 0
     for line in d.output.lines() {
         if line.contains("ERROR") && e < 5 {
-            app.text_line(mut v, "error$e", line.clone(), l.bad)
+            app.error_line(mut v, "error$e", line.clone(), l)
             e += 1
         }
     }

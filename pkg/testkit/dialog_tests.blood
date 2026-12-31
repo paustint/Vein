@@ -84,7 +84,7 @@ test "[EDIT-03] long dialog reviews every staged CSV insert and keeps Apply reac
         t.click_table("item")
         t.more("import")
         let dialog = testkit.sheet()
-        t.fill(dialog.child("path"), "$root/items.csv")
+        t.fill(app.path_field_id(), "$root/items.csv")
         t.key(.Enter)
         t.click(dialog.child("actions").child("import"))
         t.cmd('s')
@@ -165,7 +165,7 @@ test "[IO-05] long dialog keeps late dump and restore errors accessible and copy
         t.connect("postgres")
         for command in ["dump with pg_dump", "restore a dump"] {
             t.run_command(command)
-            t.fill(testkit.sheet().child("path"), "/tmp/${wide_text()}${wide_text()}.dump")
+            t.fill(app.path_field_id(), "/tmp/${wide_text()}${wide_text()}.dump")
             // Deliver deterministic stderr instead of invoking a restore.
             let output = ""
             for i in 0..80 { output.push("message $i\n") }

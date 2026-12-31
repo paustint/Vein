@@ -201,7 +201,7 @@ test "[EDIT-04] F6 undo after Keep mine takes back the choice first, and only th
         let was = hh_tab(t).table.staged.rows[0].row.xmin.clone()
         testkit.exec("dbx_fx_mine", "update item set qty = 21 where id = 2")
         r4_apply(mut t)
-        assert t.shows("was changed by someone else")
+        assert t.shows("was changed by another session")
         t.click(app.body_id().child("conflict").child("mine"))
         assert hh_tab(t).table.staged.rows[0].row.xmin != was
         let (x, y) = t.cell(1, 1)

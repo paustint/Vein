@@ -78,7 +78,7 @@ pub fn settle_structures(mut s: app.App) {
 }
 
 /// Why the catalog did not answer about a table.
-pub fn unread(e: dbcore.PgError) -> str { if e.sqlstate == "55P03" { "the table is locked by another session or an open transaction. Refresh to try again" } else { e.message.clone() } }
+pub fn unread(e: dbcore.PgError) -> str { if e.sqlstate == "55P03" { "the table is locked by another session or an open transaction. Refresh to retry" } else { e.message.clone() } }
 
 priv fn read_backs(mut s: app.App, i: u64, n: u64) {
     let w = s.windows[i]
@@ -140,7 +140,7 @@ pub fn structure_lines(t: app.TableTab) -> Vec<app.PartLine> {
         if !c.default.is_empty() { rest.push(if c.generated { "generated ${c.default}" } else { "default ${c.default}" }) }
         if c.identity { rest.push(if c.always { "identity, always" } else { "identity" }) }
         if said.lookup(c.name) is .Some(text) { rest.push(text.clone()) }
-        let words = std.text.join(rest, "  ·  ")
+        let words = std.text.join(rest, ", ")
         out.push(app.PartLine { title: "COLUMNS", key: "c$n", icon: if keyed { .Some(.KeyRound) } else { .None }, keyed, is: .Column { attnum: c.attnum.clone(), not_null: c.not_null, given: c.generated || c.identity }, name: c.name.clone(), kind: c.type_name.clone(), rest: words.clone(), copy: "${c.name} ${c.type_name}${if words.is_empty() { "" } else { "  $words" }}" })
     }
     for n in 0..t.fks.len() {
@@ -173,7 +173,7 @@ pub fn structure_lines(t: app.TableTab) -> Vec<app.PartLine> {
         for n in 0..z.children.len() { out.push(kin_line(title, "kid$n", z.children[n])) }
         let all: Option<u64> = try std.num.parse_u64(z.child_count.clone())
         let more = std.num.max(all ?? 0, z.children.len()) - z.children.len()
-        if more > 0 { out.push(app.PartLine { title: title.clone(), key: "more", rest: "and ${app.grouped(more)} more, not listed" }) }
+        if more > 0 { out.push(app.PartLine { title: title.clone(), key: "more", rest: "and ${app.grouped(more)} more" }) }
     }
     for p in parts {
         if p.kind == "view" { out.push(app.PartLine { title: "DEFINITION", key: "view", rest: p.definition.clone(), copy: p.definition.clone(), body: true }) }
@@ -227,9 +227,10 @@ priv fn part_row(mut v: ui.View<app.Act>, p: app.PartLine, tab: u64, read: u64, 
         if change {
             // The row's menu, for whoever does not look for one under the right button.
             let target: app.Target = .Part { tab, read, name: p.name.clone(), text: p.copy.clone(), open: p.open.clone(), is: p.is.clone() }
-            app.icon_button(mut v, "change", .Pencil, "Change ${p.name}", l.c.muted, l.reveal, .ContextClose, 21.0, 13.0)
-            v.on_input_masked(ui.InputMask.of(.Down), { move e =>
-                if e.kind is .Down { button: .Left, .. } { .Send(.OpenContext { target: target.clone(), x: e.rect.x, y: e.rect.y + e.rect.h }) } else { .Pass }
+            app.unhinted_button(mut v, "change", .Pencil, "Change ${p.name}", l.c.muted, l.reveal, .ContextClose, 21.0, 13.0)
+            let id = v.last_id()
+            v.on_input({ move e =>
+                if e.kind is .Down { button: .Left, .. } { .Send(.OpenContext { target: target.clone(), x: e.rect.x, y: e.rect.y + e.rect.h }) } else { app.hinting(e, id, "Change ${p.name}") }
             })
         }
         if !p.copy.is_empty() { app.icon_button(mut v, "copy", .Copy, "Copy ${if p.name.is_empty() { "this" } else { p.name.clone() }}", l.c.muted, l.reveal, .CopyText { text: p.copy.clone() }, 21.0, 13.0) }

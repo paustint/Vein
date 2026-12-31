@@ -26,6 +26,7 @@ Not part of `scripts/check.sh`.
 - A requirement is done when a test whose name starts with `[ID]` passes:
   `test "[EDIT-04] a concurrent update is reported as a conflict" { ... }`.
   `scripts/trace.sh` fails if ROADMAP.md ticks an ID that no test names.
+- `scripts/vein-keys-test.sh` compiles the table of system chords, `scripts/native-test.sh` the stall watcher; both are part of `check.sh`.
 - `scripts/check.sh` is the one command; it must pass before work is called done.
 - UI assertions go through events and visible text, not just direct state pokes.
 - After changing state outside an input event, call `w.invalidate()` before repainting.

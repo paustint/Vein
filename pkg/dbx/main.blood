@@ -49,7 +49,7 @@ priv fn password_of(account: str) -> Option<str> needs { ui.desktop.CredentialHo
 priv fn loaded(win: u64, account: str) -> app.Msg needs { ui.desktop.CredentialHost } {
     match password_of(account) {
         .Some(password) => app.Msg { win, act: .PasswordLoaded { account: account.clone(), password: password.clone() } }
-        .None => app.Msg { win, act: .Status { text: "The keychain did not give the saved password: enter it" } }
+        .None => app.Msg { win, act: .PasswordDenied { account: account.clone() } }
     }
 }
 
@@ -110,7 +110,7 @@ priv fn front(s: app.App) -> u64 {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { ui.WindowHost } {
-            provide { pq.Libpq } {
+            provide { pq.Libpq, native.Sys } {
                 provide { ui.desktop.KeychainSys } {
                     provide { ui.desktop.CredentialHost.Live } {
                         provide { ui.desktop.DesktopSys } {
@@ -123,10 +123,11 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+priv fn run() -> u8 needs { native.Sys, std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let dirs = folders()
     let h = host.open(dirs.0, dirs.1)
     defer h.shutdown()
+    h.log("started: Vein ${app.VERSION} on ${if std.os.target() is .MacOs { "macOS" } else { "Linux" }}, process ${std.sys.Process.pid()}")
     let s = app.App.new(h.load_profiles(), h.load_prefs())
     s.ctx.scratch_dir = h.scratch_dir.clone()
     match launch(setting("URL")) {
@@ -145,15 +146,20 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
             return 2
         }
     }
+    let _ = native.Sys.watch(h.log_path(), 2000)
+    let panel: Option<Panel> = .None
     let showing = setting("SHOW").is_some()
     let r = ui.app.Runner.open<u64, app.Msg>()
     defer r.close()
     loop {
-        perform(mut h, mut s, mut r)
+        native.Sys.doing("working through messages")
+        perform(mut h, mut s, mut r, mut panel)
         let watched = h.driver.watched()
         let timed = h.driver.needs_timer() || h.busy()
         let aging = false
         for w in s.windows { if w.timing() { aging = true } }
+        let asking = panel.is_some()
+        native.Sys.doing("")
         let more = r.next(mut s, { s, mut sh => {
             for w in s.windows {
                 let id = w.id
@@ -166,11 +172,13 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
                 sh.on_quit(app.Msg { win: front(s), act: .Quit })
                 if timed { sh.every("connect", std.time.millis(4), app.Msg { win: first, act: .Tick }) }
                 if h.tunnelled() { sh.every("tunnel", std.time.millis(1000), app.Msg { win: first, act: .Tick }) }
+                if asking { sh.every("panel", std.time.millis(50), app.Msg { win: first, act: .Tick }) }
                 if aging { sh.every("age", std.time.millis(1000), app.Msg { win: first, act: .Tick }) }
                 for fd in watched { sh.fd(fd, app.Msg { win: first, act: .Tick }) }
             }
         } }, draw, app.update)
         if !more {
+            h.log("quit")
             // The last update's effects: the final scratch and session saves.
             for p in h.drain(mut s) {
                 if p is .SavePassword { account, password, replaces, .. } { let _ = save_password(account, password, replaces) }
@@ -178,15 +186,16 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, pq.Libpq, ui.desktop.C
             }
             break
         }
+        native.Sys.doing("working through messages")
         // A screenshot ends by closing the window, staged changes and all.
         if showing && !s.windows.is_empty() && s.windows[0].dialog is .Leave { .. } { apply(mut s, .DiscardAndClose) }
-        perform(mut h, mut s, mut r)
+        perform(mut h, mut s, mut r, mut panel)
     }
     0
 }
 
 /// Runs queued effects and delivers what the database sent, until neither has more.
-priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.Msg>) needs { ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.Msg>, mut panel: Option<Panel>) needs { native.Sys, ui.WindowHost, pq.Libpq, ui.desktop.CredentialHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     for _ in 0..100 {
         let msgs: Vec<app.Msg> = []
         let platform: Vec<app.Effect> = []
@@ -199,7 +208,7 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
                         let win = front(s)
                         let done = false
                         let _ = r.with_window(win, { mut sh => { done = sh.clipboard_write(text) } })
-                        if !done { msgs.push(app.Msg { win, act: .Status { text: "Not copied: the clipboard refused the text. Cmd-Z brings back what was cut" } }) }
+                        if !done { msgs.push(app.Msg { win, act: .Status { text: "Not copied: the clipboard refused the text. Cmd-Z restores a cut" } }) }
                     }
                 }
                 .Paste { win, tab } => {
@@ -223,12 +232,14 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
                 .SetCursor { win, shape } => {
                     let _ = r.with_window(win, { mut sh => { let _ = sh.set_cursor(shape) } })
                 }
-                .Pick { ask } => { if picked(ask, h.start_folder(ask.start)) is .Some(act) { msgs.push(app.Msg { win: ask.win, act: move act }) } }
+                .Pick { ask } => { if show_panel(h, ask, mut panel) is .Some(act) { msgs.push(app.Msg { win: ask.win, act: move act }) } }
+                .ShowLog { win, reveal } => { if !show_log(h, reveal) { msgs.push(app.Msg { win, act: .Status { text: "Could not open the log at ${h.log_path()}" } }) } }
                 .ReadClock { win } => msgs.push(app.Msg { win, act: .Clock { ms: now_ms() } })
                 _ => {}
             }
         }
         h.tick(mut msgs)
+        if panel_answer(h, mut panel) is .Some(m) { msgs.push(m) }
         for w in s.windows {
             // Only a change of the shown second needs a redraw.
             if w.timing() && now_ms() / 1000 != w.now / 1000 { msgs.push(app.Msg { win: w.id, act: .Clock { ms: now_ms() } }) }
@@ -238,22 +249,58 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
     }
 }
 
-/// Shows the system's file panel and waits for it. Nothing when it was cancelled.
-priv fn picked(ask: app.PickFile, start: str) -> Option<app.Act> needs { ui.desktop.Host } {
-    let kinds = [k.clone() for k in ask.kinds]
-    let path: Option<str> = .None
-    let from: Option<str> = if start.is_empty() { .None } else { .Some(start.clone()) }
-    try {
-        if ask.save {
-            path = ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some(ask.title.clone()), default_name: if ask.name.is_empty() { .None } else { .Some(ask.name.clone()) }, allowed_extensions: move kinds })?
-        } else if ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(ask.title.clone()), directory: move from, can_choose_files: !ask.folder, can_choose_directories: ask.folder, allowed_extensions: move kinds })? is .Some(paths) && !paths.is_empty() {
-            path = .Some(paths[0].clone())
+/// The file panel that is open, and what for.
+priv struct Panel {
+    win: u64
+    to: app.PickFor
+    since: u64
+}
+
+/// Shows the system's file panel; `panel_answer` hears what came of it. The app goes on
+/// meanwhile. An act when there is no panel to show.
+priv fn show_panel(h: host.Host, ask: app.PickFile, mut panel: Option<Panel>) -> Option<app.Act> needs { native.Sys, std.sys.Fs, std.sys.Clock } {
+    let flags = if ask.save { native.SAVE } else if ask.folder { native.FOLDER } else { 0i32 }
+    let shown = native.Sys.panel_open(ask.title, h.start_folder(ask.start), ask.name, std.text.join(ask.kinds, "\n"), flags)
+    if shown == 1i32 { panel = .Some(Panel { win: ask.win, to: ask.to, since: now_ms() }) }
+    if shown != 0i32 { return .None }
+    h.log("file panel: not available")
+    .Some(.Status { text: "No file panel on this system. Enter the path" })
+}
+
+priv fn panel_answer(h: host.Host, mut panel: Option<Panel>) -> Option<app.Msg> needs { native.Sys, std.sys.Fs, std.sys.Clock } {
+    let .Some(p) = panel else { return .None }
+    let buf: [u8; 16384] = [0u8; 16384]
+    let n = native.Sys.panel_take(mut buf[..])
+    if n == -1i64 { return .None }
+    let took = now_ms() - p.since
+    let answer: Option<app.Msg> = if n > 0i64 {
+        h.log("file panel: chosen after $took ms")
+        match try std.text.from_utf8(buf[0..n.to_u64()].to_vec()) {
+            .Ok(path) => .Some(app.Msg { win: p.win, act: .FilePicked { path: path.clone(), to: p.to } })
+            .Err(_) => .None
         }
-    } catch {
-        ui.desktop.Error.Unsupported => return .Some(.Status { text: "This system has no file panel here: type the path" }),
-        _ => return .Some(.Status { text: "The file panel could not be opened: type the path" }),
+    } else if n == 0i64 {
+        h.log("file panel: cancelled after $took ms")
+        .None
+    } else {
+        h.log("file panel: failed after $took ms")
+        .Some(app.Msg { win: p.win, act: .Status { text: "The file panel failed. Enter the path" } })
     }
-    match path { .Some(p) => .Some(.FilePicked { path: p.clone(), to: ask.to }), .None => .None }
+    panel = .None
+    answer
+}
+
+/// Opens the app log, or shows it in its folder.
+priv fn show_log(h: host.Host, reveal: bool) -> bool needs { ui.desktop.Host, std.sys.Process } {
+    if reveal {
+        let shown = try ui.desktop.reveal_file(h.log_path())
+        return shown is .Ok(_)
+    }
+    let open = std.sys.command(if std.os.target() is .MacOs { "/usr/bin/open" } else { "/usr/bin/xdg-open" })
+    open.args = [h.log_path()]
+    open.timeout_ns = 5000000000
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(open)
+    ran.is_some()
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } {

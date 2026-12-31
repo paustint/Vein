@@ -59,6 +59,8 @@ Not ticked on purpose: PERF-06 (memory, see STATUS).
 - [x] DATA-12  - [x] DATA-13  - [x] DATA-14  - [x] DATA-15  - [x] DATA-16  - [x] EDIT-12  - [x] WIN-08  (CAT-07 grew triggers, comments, partitions, sizes)
 - [x] CONN-10  - [x] EDIT-13  - [x] DATA-17  - [x] IO-07  (CAT-05 and IO-06 grew)
 - [x] DDL-04  - [x] WIN-09  - [x] WIN-10
+- [x] DATA-18  - [x] WIN-12  - [x] WIN-13  - [x] WIN-14  - [x] WIN-15  - [x] CONN-11  - [x] CONN-12  - [x] CAT-12  - [x] IO-08  - [x] LOG-05
+- [ ] WIN-11  (written; the decision table is tested, the rest needs a Mac)
 - [ ] Still open from that list: one table in two tabs, an appearance that follows the system's
 
 ## Risks

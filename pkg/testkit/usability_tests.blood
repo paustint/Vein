@@ -117,7 +117,7 @@ test "[EDIT-09] what is typed in the big editor is not lost by Escape, a paste g
         app.load_page(mut t.s.app.ctx, mut t.s.app.windows[0], 0)
         t.pump()
         t.cmd('s')
-        assert z_text(t) == "pasted\nlines" && t.shows("changed by someone else") && r4_staged(t) == 0 && w == 1
+        assert z_text(t) == "pasted\nlines" && t.shows("This row was changed") && r4_staged(t) == 0 && w == 1
         t.click(z_foot("close"))
         assert t.s.app.windows[0].dialog is .Closed && r4_staged(t) == 0
         // Quitting stages it and then asks, as for a cell of the grid.
@@ -234,12 +234,12 @@ test "[EDIT-10] a conflict is settled for its own row, theirs or mine, and the o
         t.edit_cell(2, 1, "mine-3")
         testkit.exec(db, "update shop.item set x = 'theirs', y = 'also' where id < 3")
         r4_apply(mut t)
-        assert t.shows("Row id=1 was changed by someone else, or deleted and its key given to another record") && t.shows("y: “also”") && t.shows("x: yours “mine-1”, theirs “theirs”")
+        assert t.shows("Row id=1 was changed by another session, or its key now belongs to another record") && t.shows("y: “also”") && t.shows("x: yours “mine-1”, theirs “theirs”")
         assert r4_staged(t) == 3
         t.click(z_bar("theirs"))
         assert r4_staged(t) == 2 && t.w.rect_of(z_bar("mine")) is .None && t.s.app.windows[0].tabs[0].table.data.rows[0][1] == .Some("theirs")
         r4_apply(mut t)
-        assert t.shows("Row id=2 was changed by someone else")
+        assert t.shows("Row id=2 was changed by another session")
         // Choosing mine saves nothing by itself, and a newer change still stops it.
         t.click(z_bar("mine"))
         assert r4_staged(t) == 2 && r4_value(db, "select x from shop.item where id = 2") == "theirs"
@@ -271,13 +271,13 @@ test "[EDIT-10] a conflict with a deleted row, with a deletion, and off the page
         testkit.exec(db, "delete from shop.item where id = 1; update shop.item set x = 'theirs' where id = 2")
         // Deletions go first.
         r4_apply(mut t)
-        assert t.shows("Row id=2 was changed by someone else after you marked it for deletion")
+        assert t.shows("Row id=2 was changed by another session after you marked it for deletion")
         // The rows on screen need not hold it.
         r4_act(mut t, .FilterByCell { exclude: false })
         t.pump()
         t.click(z_bar("mine"))
         r4_apply(mut t)
-        assert t.shows("Row id=1 was deleted by someone else") && t.w.rect_of(z_bar("mine")) is .None
+        assert t.shows("Row id=1 was deleted by another session") && t.w.rect_of(z_bar("mine")) is .None
         assert r4_value(db, "select count(*)::text from shop.item") == "2"
         t.click(z_bar("theirs"))
         assert r4_staged(t) == 1
@@ -286,7 +286,7 @@ test "[EDIT-10] a conflict with a deleted row, with a deletion, and off the page
         assert r4_staged(t) == 2
         r4_act(mut t, .KeepTheirs)
         r4_apply(mut t)
-        assert t.shows("Row id=1 was deleted by someone else")
+        assert t.shows("Row id=1 was deleted by another session")
         t.click(z_bar("theirs"))
         r4_apply(mut t)
         assert t.shows("Applied 1 change") && r4_value(db, "select string_agg(id::text, ',') from shop.item") == "3"
@@ -391,7 +391,7 @@ test "[CONN-01] undo in the connection form does not bring back the connection s
         t.fill(t.form("password"), "alpha")
         t.fill(t.form("password"), "gamma")
         let before = t.form("password")
-        r4_act(mut t, .NewConnection)
+        r4_act(mut t, .RevertForm)
         t.pump()
         assert t.w.rect_of(before) is .None
         t.fill(t.form("password"), "omega")
@@ -450,10 +450,10 @@ test "[IO-06] Browse asks the system for the file of each dialog, and typing a p
         // Import: the file is read as soon as it is picked, and its `;` is seen.
         t.more("import")
         assert ui.Scene.focused(t.w) == app.path_field_id()
-        t.click(z_foot("browse"))
+        t.click(app.browse_id())
         assert t.asked == "open  [csv,tsv,txt,json]" && t.s.app.windows[0].dialog is .Import { path, .. } && path.is_empty()
         t.picks = .Some("$root/in.csv")
-        t.click(z_foot("browse"))
+        t.click(app.browse_id())
         assert t.shows("Fields: Semicolon") && t.mapped().contains("id  →  id") && t.mapped().contains("name  →  Skip")
         t.click(app.target_id(1))
         assert t.shows("← y")
@@ -468,7 +468,7 @@ test "[IO-06] Browse asks the system for the file of each dialog, and typing a p
         t.picks = .Some("$root/out.csv")
         t.export()
         assert ui.Scene.focused(t.w) == app.path_field_id()
-        t.click(z_foot("browse"))
+        t.click(app.browse_id())
         assert t.asked.starts_with("save ") && t.asked.contains("item.csv [csv,json,sql]")
         assert t.s.app.windows[0].dialog is .Export { path, .. } && path == "$root/out.csv"
         t.click(app.path_field_id())
@@ -477,13 +477,13 @@ test "[IO-06] Browse asks the system for the file of each dialog, and typing a p
         // Open: the picked query opens.
         t.picks = .Some("$root/mine.sql")
         t.cmd('o')
-        t.click(z_foot("browse"))
+        t.click(app.browse_id("name"))
         assert z_sql(t) == "select 42 as answer"
         // A dump keeps to its format.
         r4_act(mut t, .DumpDialog { restore: false })
         t.pump()
         t.picks = .Some("$root/all.sql")
-        t.click(z_foot("browse"))
+        t.click(app.browse_id())
         assert t.asked.ends_with(".sql [sql]") && t.s.app.windows[0].dialog is .Dump { dump, .. } && dump.path == "$root/all.sql"
     }
 }
@@ -497,7 +497,7 @@ test "[IO-04] a table that cannot be edited refuses an import before a file is a
         let t = testkit.start(root)
         defer r4_drop(db)
         defer t.close()
-        u_open(mut t, db, "create table shop.item(id int, x text)")
+        u_open(mut t, db, "create view shop.item as select 1 as id")
         r4_act(mut t, .ImportDialog)
         t.pump()
         assert t.s.app.windows[0].dialog is .Closed && t.shows("Nothing can be imported here")
@@ -651,7 +651,7 @@ test "[SQL-04] several results say how many rows each has, and an error keeps th
         t.cmd('t')
         t.type_text("select 1; select generate_series(1, 1200)")
         t.key(.Enter, ui.Mods { cmd: true, shift: true })
-        assert t.shows("Result 1 · 1 row") && t.shows("Result 2 · 1,000+ rows")
+        assert t.shows("Result 1: 1 row") && t.shows("Result 2: 1,000+ rows")
         t.cmd('a')
         t.type_text("select lenth('a')")
         t.key(.Enter, ui.Mods { cmd: true })

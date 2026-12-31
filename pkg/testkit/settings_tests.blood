@@ -118,7 +118,7 @@ test "[WIN-08] the rows on a page are as many as was chosen, page after page" {
         t.run_command("next page")
         assert t.shows("Rows 301–600")
         t.cmd(',')
-        assert t.shows("Rows on a page")
+        assert t.shows("Rows per page")
         t.click(app.dialog_id().child("rows").child("rows100"))
         assert se_tab(t).table.base.len() == 100 && se_tab(t).table.query.page == 0
         t.key(.Escape)
@@ -147,11 +147,11 @@ test "[WIN-08] saved queries go to the folder that was chosen, and open tabs kee
         std.sys.Fs.make_dir_all("$root/mine/team")?
         std.sys.write_text("$root/mine/query-1.sql", "select 'theirs'")?
         t.cmd(',')
-        let folder = app.dialog_id().child("folder")
+        let folder = app.folder_field_id()
         // Not a whole path, and a place where no folder can be.
         t.fill(folder, "mine")
         t.key(.Enter)
-        assert t.shows("Enter the whole path")
+        assert t.shows("Enter a full path")
         t.fill(folder, "$root/mine/query-1.sql")
         t.key(.Enter)
         assert t.shows("not a folder") && t.s.app.ctx.scratch_dir == "$root/scratch"

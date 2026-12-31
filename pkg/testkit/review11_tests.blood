@@ -70,7 +70,7 @@ test "[SQL-02] a question about deleting a file is not answered for another of i
         t.key(.Enter)
         assert r4_read("$root/scratch/keep.sql") == "select 'first'"
         ra_window(mut t, 1)
-        assert !t.shows("Delete $file?") && t.shows("Not deleted: $file was being asked about, and it is called keep.sql now")
+        assert !t.shows("Delete $file?") && t.shows("Not deleted: $file is now keep.sql")
         ra_window(mut t, 2)
         t.cmd('t')
         t.type_text("select 'second'")
@@ -150,7 +150,7 @@ test "[CONN-01] typing a saved connection again asks before it replaces its sett
         t.run_command("new connection form")
         t.fill(t.form("name"), "alpha")
         rb_save(mut t)
-        assert t.shows("Not saved: alpha is saved already") && t.s.app.profiles[0].env == "prod"
+        assert t.shows("Not saved: alpha exists") && t.s.app.profiles[0].env == "prod"
         // Another name after that is another connection, and leaves the first alone.
         t.fill(t.form("name"), "beta")
         rb_save(mut t)
@@ -187,7 +187,7 @@ test "[CONN-03] saving other settings does not put an old password back" {
         // One typed over it is a question, once.
         t.fill(t.form("password"), "third")
         rb_save(mut t)
-        assert t.shows("was changed in another window since") && t.keychain.get_cloned(account) == .Some("new one")
+        assert t.shows("was changed in another window") && t.keychain.get_cloned(account) == .Some("new one")
         rb_save(mut t)
         assert t.keychain.get_cloned(account) == .Some("third")
         // Nor does it bring back one that was taken out.
@@ -262,8 +262,7 @@ test "[CONN-03] a URL without a password does not take the saved one away" {
         t.run_command("fill form from url")
         assert t.s.app.windows[0].form.password.is_empty()
         // Taking it out by hand is another matter.
-        t.run_command("new connection form")
-        t.run_command("edit connection")
+        t.run_command("discard edits in the form")
         t.fill(t.form("password"), "")
         rb_save(mut t)
         assert t.keychain.is_empty()
@@ -338,13 +337,13 @@ test "[DATA-03] a count and an export are of the rows on screen while others are
         assert t.w.rect_of(testkit.in_body("chips")).is_none()
         t.click(testkit.status("count"))
         t.export()
-        t.fill(testkit.sheet().child("path"), "$root/all.csv")
+        t.fill(app.path_field_id(), "$root/all.csv")
         t.key(.Enter)
         rb_until(mut t, "lock timeout")
         let _ = other.run("rollback")
         t.hold = false
         t.pump()
-        assert t.shows("5 rows in total") && ra_table(t).base.len() == 5
+        assert t.shows("of 5") && ra_table(t).base.len() == 5
         assert std.text.split(r4_read("$root/all.csv").trim().clone(), "\n").len() == 6
         // When they do come, a count of the ones before says nothing of them.
         let _ = other.run("begin; lock table shop.item")
@@ -357,7 +356,7 @@ test "[DATA-03] a count and an export are of the rows on screen while others are
         t.pump()
         assert ra_table(t).base.len() == 1 && !t.shows("in total") && !t.shows("rows found") && t.w.rect_of(testkit.in_body("chips")).is_some()
         t.click(testkit.status("count"))
-        assert t.shows("1 row found")
+        assert t.shows("Rows 1–1 of 1")
         // The chip that is dropped is the one that was pressed.
         t.click(testkit.in_body("chips").child("chip0").child("x"))
         assert ra_table(t).base.len() == 5
@@ -376,11 +375,11 @@ test "[IO-03] Enter replaces a file with the format that was asked for" {
         defer t.close()
         ra_open(mut t, "dbx_rb_exact", "doc")
         t.export()
-        t.fill(testkit.sheet().child("path"), "$root/doc.json")
+        t.fill(app.path_field_id(), "$root/doc.json")
         t.click(ra_button("exact"))
         assert t.shows("The file exists") && t.shows("Enter writes Exact JSON") && r4_read("$root/doc.json") == "old"
         // Another file of the kind is asked about too, and gets the same.
-        t.fill(testkit.sheet().child("path"), "$root/second.json")
+        t.fill(app.path_field_id(), "$root/second.json")
         t.key(.Enter)
         assert t.shows("Enter writes Exact JSON")
         t.key(.Enter)
@@ -390,7 +389,7 @@ test "[IO-03] Enter replaces a file with the format that was asked for" {
         t.type_text("select id, body from shop.doc order by id")
         t.key(.Enter, ui.Mods { cmd: true })
         t.export()
-        t.fill(testkit.sheet().child("path"), "$root/rows.json")
+        t.fill(app.path_field_id(), "$root/rows.json")
         t.click(ra_button("sql"))
         assert t.shows("Enter writes SQL") && r4_read("$root/rows.json") == "old"
         t.key(.Enter)
@@ -467,7 +466,7 @@ test "[IO-05] what a dump or restore says has the keyboard once it is there" {
         defer t.close()
         t.connect("dbx_rb_tool")
         t.run_command("restore a dump")
-        t.fill(testkit.sheet().child("path"), "$root/talk.sql")
+        t.fill(app.path_field_id(), "$root/talk.sql")
         t.click(ra_button("run"))
         assert t.shows("said 0") && !t.shows("said 199")
         t.key(.End)
@@ -475,7 +474,7 @@ test "[IO-05] what a dump or restore says has the keyboard once it is there" {
         t.key(.Escape)
         // A question leaves it where it can be answered.
         t.run_command("dump with pg_dump")
-        t.fill(testkit.sheet().child("path"), "$root/out.sql")
+        t.fill(app.path_field_id(), "$root/out.sql")
         t.click(ra_button("run"))
         assert t.shows("exists. Press Run again") && t.w.focused() != testkit.sheet().child("text")
         t.click(ra_button("run"))

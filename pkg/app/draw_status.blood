@@ -19,6 +19,7 @@ pub fn status_bar(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
         if picked > 1 { v.row("picked", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", "${app.grouped(picked)} rows selected", l.soft) } }
         // The message gives way first; what follows it is never cut off.
         v.row("message", ui.Box { h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("t", w.status, l.note) }
+        if !w.status.is_empty() && !w.status.starts_with("Copied") && !w.status.starts_with("Refreshed") { app.copy_button(mut v, l, w.status) }
         if w.conn is .Connected { transaction_controls(w, l, mut v) }
         app.icon_button(mut v, "logbtn", .ScrollText, "Statement log", if w.show_log { l.c.accent_text } else { l.c.muted }, l.ghost, .ToggleLog, 24.0, 14.0)
     }
@@ -32,16 +33,23 @@ priv fn selected_rows(w: app.Win) -> u64 {
 }
 
 priv fn paging(t: app.TableTab, l: app.Look, mut v: ui.View<app.Act>) {
-    let here = t.here().query
-    let from = here.page * here.page_size
-    // The last page knows how many there are.
-    let of = if t.has_more { "" } else { " of ${app.grouped(from + t.base.len())}" }
-    let range = if t.lock_wait is .Some(_) { "Waiting…" } else if t.loading { "Loading…" } else if t.base.is_empty() { "No rows" } else { "Rows ${app.grouped(from + 1)}–${app.grouped(from + t.base.len())}$of" }
-    app.icon_button(mut v, "prev", .ChevronLeft, "Previous page", if here.page > 0 { l.c.text } else { l.c.header_rule }, l.ghost, .PrevPage, 24.0, 15.0)
+    let range = if t.lock_wait is .Some(_) { "Waiting…" } else if t.loading { "Loading…" } else if t.base.is_empty() { "No rows" } else { t.extent() }
+    app.icon_button(mut v, "prev", .ChevronLeft, "Previous page", if t.here().query.page > 0 { l.c.text } else { l.c.header_rule }, l.ghost, .PrevPage, 24.0, 15.0)
     v.text("range", range, l.soft)
-    app.icon_button(mut v, "next", .ChevronRight, "Next page", if t.has_more { l.c.text } else { l.c.header_rule }, l.ghost, .NextPage, 24.0, 15.0)
-    if t.count.is_empty() { v.button_box("count", if t.count_job != 0 { "Counting…" } else { "Count" }, .Hug, .Fixed(22.0), l.dim, .CountRows) }
-    else { v.button_box("count", t.count, .Hug, .Fixed(22.0), l.dim, .CountRows) }
+    // In words where there are pages to turn; it keeps its place on the last one.
+    if t.paged() {
+        let ink = if t.has_more { l.c.text } else { l.c.disabled }
+        v.row("next", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 3.0, align: .Center, style: if t.has_more { l.outline } else { l.ghost } }) { mut v =>
+            v.text("text", "Next page", v.style(ui.Style { color: .Some(theme.rgb(ink)), font: theme.font(12.0, 1) }))
+            v.decorative()
+            theme.icon(mut v, "icon", .ChevronRight, ink, 14.0)
+        }
+        v.on_click(.NextPage)
+        v.describe_label("Next page")
+    } else {
+        app.icon_button(mut v, "next", .ChevronRight, "Next page", l.c.header_rule, l.ghost, .NextPage, 24.0, 15.0)
+    }
+    v.button_box("count", if t.count_job != 0 { "Counting…" } else if t.counted.is_some() { "Count again" } else { "Count" }, .Hug, .Fixed(22.0), l.dim, .CountRows)
 }
 
 priv fn transaction_controls(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {

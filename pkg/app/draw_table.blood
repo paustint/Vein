@@ -25,9 +25,12 @@ pub fn table_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         let here = t.here().query
         let filters = here.filters.len() + if here.raw_where.trim().is_empty() { 0 } else { 1 }
         let lit = t.filter_open || filters > 0
-        app.labelled(mut v, "filter", .ListFilter, if filters > 0 { "Filter · $filters" } else { "Filter" }, if lit { l.c.text } else { l.c.secondary }, if t.filter_open { l.lit } else { l.ghost }, .ToggleFilterRow)
+        app.labelled(mut v, "filter", .ListFilter, if filters > 0 { "Filter ($filters)" } else { "Filter" }, if lit { l.c.text } else { l.c.secondary }, if t.filter_open { l.lit } else { l.ghost }, .ToggleFilterRow)
         app.labelled(mut v, "insert", .Plus, "Row", if locked { l.c.disabled } else { l.c.secondary }, l.ghost, .InsertRow)
-        app.gap(mut v, "fill")
+        // Up here too when there is more than the page, for who does not look at the pager.
+        v.row("fill", ui.Box { h: .Hug, justify: .End, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if t.paged() && !t.base.is_empty() && !t.loading { v.text("extent", t.extent(), l.note) }
+        }
         app.icon_button(mut v, "refresh", .RefreshCw, "Refresh", l.c.secondary, l.ghost, .Refresh)
         app.labelled(mut v, "columns", .Columns3, "Columns", l.c.secondary, if w.dialog is .Columns { .. } { l.lit } else { l.ghost }, .ColumnsDialog)
         app.icon_button(mut v, "more", .Ellipsis, "More actions", l.c.secondary, more, .Menu { menu: .More })
@@ -35,7 +38,7 @@ pub fn table_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     if t.filter_open && !t.show_structure { filter_row(tab, t, l, mut v) }
     if !t.show_structure { chips(t, l, mut v) }
     app.rule_h(mut v, "rule", l)
-    note(w.tabs[w.active], l, mut v)
+    note(w.tabs[w.active], w.toast, l, mut v)
     app.conflict_bar(t, l, mut v)
     if t.show_structure {
         app.structure(w, t, l, mut v)
@@ -134,7 +137,7 @@ priv fn chip_button(mut v: ui.View<app.Act>, key: str, text: str, style: ui.Styl
 }
 
 /// Why the table is as it is, on a line above the rows.
-priv fn note(tab: app.Tab, l: app.Look, mut v: ui.View<app.Act>) {
+priv fn note(tab: app.Tab, toast: str, l: app.Look, mut v: ui.View<app.Act>) {
     let t = tab.table
     if t.lock_wait is .Some(who) {
         v.row("note", ui.Box { h: .Hug, min_h: 32.0, gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 7.0) }) { mut v =>
@@ -148,13 +151,15 @@ priv fn note(tab: app.Tab, l: app.Look, mut v: ui.View<app.Act>) {
         v.row("note", ui.Box { h: .Hug, min_h: 32.0, gap: 8.0, align: .Center, style: l.alarm, pad: ui.Insets.xy(12.0, 7.0) }) { mut v =>
             theme.icon(mut v, "icon", .CircleAlert, l.c.accent_text, 14.0)
             v.row("words", ui.Box { h: .Hug }) { mut v => v.text("t", t.error, l.text) }
+            app.copy_button(mut v, l, t.error)
             if t.failed.is_some() && !t.loading { v.button_box("retry", "Try again", .Hug, .Fixed(24.0), l.outline, .RetryPage) }
         }
         return
     }
     let parts: Vec<str> = []
     if t.data.read_only is .Some(reason) { parts.push(reason.clone()) }
-    if !t.notice.is_empty() && !parts.contains(t.notice) { parts.push(t.notice.clone()) }
+    if !t.notice.is_empty() && t.notice != toast && !parts.contains(t.notice) { parts.push(t.notice.clone()) }
+    if t.data.read_only is .None && t.data.fixed is .Some(reason) && !parts.contains(reason) { parts.push(reason.clone()) }
     let hidden = t.data.columns.len() - tab.grid.visible_columns(t.data).len()
     if hidden > 0 { parts.push(if hidden == 1 { "1 column hidden" } else { "$hidden columns hidden" }) }
     // An empty page says why, and offers the way on.
@@ -165,7 +170,7 @@ priv fn note(tab: app.Tab, l: app.Look, mut v: ui.View<app.Act>) {
     let locked = t.data.read_only is .Some(_)
     v.row("note", ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center, style: l.chrome, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         theme.icon(mut v, "icon", if locked { .Lock } else { .Info }, l.c.muted, 14.0)
-        v.row("words", ui.Box { h: .Hug }) { mut v => v.text("t", std.text.join(parts, "   ·   "), l.note) }
+        for n in 0..parts.len() { v.row("words$n", ui.Box { w: if n + 1 == parts.len() { .Fill } else { .Hug }, h: .Hug, pad: ui.Insets { left: if n == 0 { 0.0 } else { 12.0 }, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v => v.text("t", parts[n], l.note) } }
         if empty && filtered { v.button_box("clear", "Clear filters", .Hug, .Fixed(24.0), l.outline, .ClearFilters) }
         else if empty && !locked { v.button_box("first", "Insert the first row", .Hug, .Fixed(24.0), l.outline, .InsertRow) }
         else if hidden > 0 { v.button_box("show", "Show all columns", .Hug, .Fixed(24.0), l.dim, .ShowAllColumns) }
@@ -384,7 +389,7 @@ priv const LONG_VALUE: u64 = 60
 priv fn result_name(r: dbcore.ResultSet, n: u64) -> str {
     if r.columns.is_empty() { return "Result ${n + 1}" }
     let rows = r.rows.len()
-    "Result ${n + 1} · ${app.grouped(rows)}${if r.truncated { "+" } else { "" }} ${if rows == 1 { "row" } else { "rows" }}"
+    "Result ${n + 1}: ${app.grouped(rows)}${if r.truncated { "+" } else { "" }} ${if rows == 1 { "row" } else { "rows" }}"
 }
 
 pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
@@ -394,7 +399,7 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     app.bar(mut v, "actions", l.chrome) { mut v =>
         // Stop takes Run's place, so the two are never both offered.
         if t.query.running {
-            app.labelled(mut v, "cancel", .Square, "Stop  ⌘.", l.c.accent_text, l.danger, .Cancel)
+            app.labelled(mut v, "cancel", .Square, "Stop  ⌘.", l.c.on_accent, l.danger, .Cancel)
             // In the place of Run all, which can do nothing now, so that nothing moves.
             v.row("age", ui.Box { w: .Fixed(66.0), h: .Hug, justify: .Center }) { mut v => v.text("t", if t.query.waiting { "Queued" } else { w.run_age(t.query) }, l.soft) }
         } else {
@@ -441,9 +446,10 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     v.row("head", ui.Box { h: .Hug, min_h: 34.0, gap: 8.0, align: .Center, style: if failed { l.alarm } else { l.chrome }, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
         if failed { theme.icon(mut v, "icon", .CircleAlert, l.c.accent_text, 14.0) }
         v.row("message", ui.Box { h: .Hug }) { mut v => v.text("t", if t.query.message.is_empty() { "Results appear here" } else { grid.display_text(t.query.message, 1000) }, if failed { l.text } else { l.note }) }
+        if failed { app.copy_button(mut v, l, if t.query.report.is_empty() { t.query.message } else { t.query.report }) }
         if !t.query.report.is_empty() {
             app.labelled(mut v, "details", .AlignLeft, "Details", l.c.secondary, l.ghost, .ShowText { title: "What the server said", text: t.query.report.clone() })
-            v.describe_label("Read or copy all of the error")
+            v.describe_label("Show the full error")
         }
         if t.query.data.searched && !app.is_plan(t.query) {
             let note = t.query.shown_note()

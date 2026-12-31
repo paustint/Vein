@@ -98,7 +98,7 @@ test "[IO-06] the form's files are picked in the system's panel, for the connect
         assert t.asked == "open  [crt,pem,cer]" && t.s.app.windows[0].form.sslrootcert == "/etc/ssl/ours.pem"
         // Another connection has come into the form since: the path is not for it.
         let no = t.form_no()
-        t.click(testkit.root().child("connect").child("saved").child("head").child("new"))
+        t.click(t.form("revert"))
         r4_act(mut t, .FilePicked { path: "/k", to: .SshKey { form: no } })
         assert t.form_no() != no && t.s.app.windows[0].form.ssh_key.is_empty()
     }
@@ -115,13 +115,13 @@ test "[IO-06] the folder of saved queries is picked in the system's panel" {
         defer t.close()
         t.connect("postgres")
         t.cmd(',')
-        let browse = app.dialog_id().child("actions").child("browse")
+        let browse = app.browse_id("folder")
         // Cancelled, nothing changes.
         t.click(browse)
         assert t.asked == "folder  []" && t.s.app.ctx.scratch_dir == "$root/scratch"
         t.picks = .Some("$root/mine")
         t.click(browse)
         assert t.s.app.ctx.scratch_dir == "$root/mine" && t.s.app.ctx.scratch_files.contains("theirs.sql")
-        assert t.shows("Saved queries are kept there now") && t.s.app.windows[0].dialog is .Settings { .. }
+        assert t.shows("Saved queries are now stored there") && t.s.app.windows[0].dialog is .Settings { .. }
     }
 }

@@ -88,7 +88,7 @@ test "[DATA-02] a table shows 300 rows at a time and pages forward and back" {
         t.click(testkit.action("prev"))
         assert t.shows("Rows 301–600") && t.shows("item-301")
         t.click(testkit.action("count"))
-        assert t.shows("650 rows in total")
+        assert t.shows("Rows 301–600 of 650")
         let catalog: u64 = 0
         for e in t.s.app.log { if e.sql.contains("count(*)") { catalog += 1 } }
         assert catalog == 1
@@ -139,7 +139,7 @@ test "[EDIT-04] a row changed by someone else is not overwritten" {
     }
 }
 
-test "[EDIT-05] a table without a key is read-only and says why" {
+test "[EDIT-05] a table without a key takes new rows, and says why its others cannot be changed" {
     provide { pq.Libpq, std.sys.Host } {
         seed("dbx_e2e_ro")
         let dir = std.r#test.TempDir.with_prefix("dbx")?
@@ -149,9 +149,11 @@ test "[EDIT-05] a table without a key is read-only and says why" {
         t.connect("dbx_e2e_ro")
         t.click_schema("shop")
         t.click_table("loose")
-        assert t.shows("Read-only: no primary key or non-null unique index")
-        t.click(testkit.action("insert"))
+        assert t.shows("No primary key or non-null unique index. Rows can be added.")
+        t.edit_cell(0, 0, "changed")
         assert t.s.app.windows[0].tabs[0].table.staged.is_empty()
+        t.click(testkit.action("insert"))
+        assert t.s.app.windows[0].tabs[0].table.staged.inserts.len() == 1
         drop("dbx_e2e_ro")
     }
 }
@@ -207,7 +209,10 @@ test "[CONN-01] a saved connection keeps its password in the keychain, not in fi
         assert !std.sys.Fs.read_text("$root/config/log.jsonl")?.contains("secret")
         assert t.keychain.len() == 1
         t.fill(t.form("password"), "x")
+        // The one that is loaded already: what was typed stays, until it is discarded.
         t.click(app.saved_id(0))
+        assert t.s.app.windows[1].form.password == "x"
+        t.click(t.form("revert"))
         assert t.s.app.windows[1].form.password == "sup3r-secret"
         drop("dbx_e2e_save")
     }

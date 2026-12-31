@@ -134,7 +134,7 @@ priv fn record(d: runtime.Driver, entry: dbcore.LogEntry, mut events: Vec<dbcore
     events.push(dbcore.Event.Logged { entry: copy_entry(entry) })
 }
 
-priv fn rotate(path: str, max: u64) needs { std.sys.Fs } {
+pub fn rotate(path: str, max: u64) needs { std.sys.Fs } {
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
     if found is .Some(st) && st.len >= max { let _ = try std.sys.Fs.rename(path, "$path.1") }
 }
@@ -144,7 +144,7 @@ priv fn copy_entry(e: dbcore.LogEntry) -> dbcore.LogEntry {
 }
 
 /// `append` to a file that, when this makes it, only the user can read.
-priv fn append_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn append_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Append, 384u32)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, text)?
@@ -219,7 +219,7 @@ priv fn start_next(mut l: Link, mut events: Vec<dbcore.Event>) needs { pq.Libpq,
             continue
         }
         if job.statement.in_tx && tx is .Idle {
-            unsent(l.key, job.job, "Not sent: the transaction it was to run in is not open, so it would have been committed at once", "25P01", tx, mut events)
+            unsent(l.key, job.job, "Not sent: its transaction is no longer open", "25P01", tx, mut events)
             continue
         }
         // Values written or read under another encoding would be garbled.
@@ -406,7 +406,7 @@ pub fn Driver.tick(mut d: runtime.Driver, mut events: Vec<dbcore.Event>) needs {
                     if elapsed_ms(d.links[i].cancel_ns) >= d.cancel_timeout_ms {
                         // Not with a transaction open, which would be lost: that is for the user to say.
                         if keeps_work(d.links[i]) {
-                            if !d.links[i].told { events.push(dbcore.Event.Unstopped { key: d.links[i].key, job: running_job(d.links[i]), why: "the request is still on its way, and nothing else can be sent before it arrives" }) }
+                            if !d.links[i].told { events.push(dbcore.Event.Unstopped { key: d.links[i].key, job: running_job(d.links[i]), why: "the cancel request is still being delivered" }) }
                             d.links[i].told = true
                             break
                         }

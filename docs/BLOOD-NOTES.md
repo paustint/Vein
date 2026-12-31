@@ -145,3 +145,9 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - A list opened from inside a dialog is cut off by the dialog's clip: draw it from `sheet`, over the dialog, at the press's coordinates.
 - `grid.draw` takes Tab for its cells: a grid inside a form sets `Data.tab_leaves`.
 - On macOS run the tests with `PG_BIN` and `PATH` pointing at `postgresql@16/bin`.
+- An overlay whose container has `blocks_input: true` is a modal backdrop: everything under it loses the keyboard. Leave it out for notices.
+- Two clicks at one place within 400 ms are a double click, in tests too.
+- `StrokeStyle` has butt caps by default, which draw nothing for a line of no length: the dots of Lucide icons need `ui.CAP_ROUND`.
+- Default arguments cannot be left out where a function is passed on as a value or called from another package; write a second function.
+- After a change in `vendor/` or of a `package.blood`: `rm package.lock && blood pkg lock`.
+- `perform` runs on the main thread. Anything in it that waits for the user (a modal panel) stops the window.

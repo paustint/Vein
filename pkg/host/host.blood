@@ -99,7 +99,7 @@ priv fn try_scratch(h: host.Host, win: u64, path: str) -> app.Msg needs { std.sy
     private_dirs(dir)
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat(dir)
     let error = ""
-    if !(found is .Some(st) && !(st.kind is .File)) { error = "That is not a folder, and one could not be made there" } else {
+    if !(found is .Some(st) && !(st.kind is .File)) { error = "That is not a folder, and it could not be created" } else {
         let probe = unused_path("$dir/.vein-test")
         if !write_private(probe, "") { error = "Files cannot be written in that folder" }
         let _ = try std.sys.Fs.remove(probe)
@@ -119,10 +119,25 @@ priv fn make_dirs(path: str) needs { std.sys.Fs } {
 }
 
 priv fn read(path: str) -> Option<str> needs { std.sys.Fs } {
-    let data: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
+    let why = ""
+    read_or(path, mut why)
+}
+
+/// The text of a file, or in `why` the reason that there is none.
+priv fn read_or(path: str, mut why: str) -> Option<str> needs { std.sys.Fs } {
+    let data = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
     match data {
-        .Some(b) => match try std.text.from_utf8(b.view_of().to_vec()) { .Ok(s) => .Some(s), .Err(_) => .None }
-        .None => .None
+        .Ok(b) => match try std.text.from_utf8(b.view_of().to_vec()) {
+            .Ok(s) => .Some(s)
+            .Err(_) => {
+                why = "it is not UTF-8 text"
+                .None
+            }
+        }
+        .Err(e) => {
+            why = if size_of(path).0 > MAX_FILE { "it is larger than ${app.file_size(MAX_FILE)}" } else { runtime.reason(e) }
+            .None
+        }
     }
 }
 
@@ -134,25 +149,45 @@ priv fn size_of(path: str) -> (u64, str) needs { std.sys.Fs } {
 
 priv const HEAD: u64 = 262144
 
-/// The first records of a file; empty when they are not text, or none ends in the part read.
-priv fn read_head(path: str) -> str needs { std.sys.Fs } {
+/// The first records of a file; empty, with the reason in `why`, when they cannot be read, are
+/// not text, or none ends in the part read.
+priv fn read_head(path: str, mut why: str) -> str needs { std.sys.Fs } {
     let bytes = std.bytes.Bytes.new()
-    let got: Option<u64> = try head_into(path, mut bytes)
-    if got is .None { return "" }
+    let got = try head_into(path, mut bytes)
+    if got is .Err(e) {
+        why = runtime.reason(e)
+        return ""
+    }
     // The cut may go through a character: whatever follows the last line end is left out.
     let end = bytes.len()
     while end > 0 && bytes.view_of()[end - 1] != '\n' { end -= 1 }
-    match try std.text.from_utf8(bytes.view_of()[0..end].to_vec()) { .Ok(s) => sqltext.whole_records(s), .Err(_) => "" }
+    match try std.text.from_utf8(bytes.view_of()[0..end].to_vec()) {
+        .Ok(s) => {
+            let head = sqltext.whole_records(s)
+            if head.is_empty() { why = "no row ends within its first ${app.file_size(HEAD)}" }
+            head
+        }
+        .Err(_) => {
+            why = "it is not UTF-8 text"
+            ""
+        }
+    }
 }
 
-priv fn head_into(path: str, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn head_into(path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.read_at(fd, 0, HEAD, mut into)?
+    // One read may give less than was asked for.
+    while into.len() < HEAD {
+        if std.sys.Fs.read_at(fd, into.len(), HEAD - into.len(), mut into)? == 0 { break }
+    }
 }
 
 /// A file that is there keeps its permissions; a new one gets `fresh`.
-priv fn write(path: str, text: str, fresh: u32 = 420u32) -> bool needs { std.sys.Fs } {
+priv fn write(path: str, text: str, fresh: u32 = 420u32) -> bool needs { std.sys.Fs } { write_or(path, text, fresh).is_empty() }
+
+/// `write`, answering why it failed, or nothing.
+priv fn write_or(path: str, text: str, fresh: u32) -> str needs { std.sys.Fs } {
     let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
     write_mode(path, text, match found { .Some(st) => if st.kind is .Symlink { fresh } else { (st.mode & 511u16).to_u32() }, .None => fresh })
 }
@@ -160,19 +195,23 @@ priv fn write(path: str, text: str, fresh: u32 = 420u32) -> bool needs { std.sys
 /// Readable by the user alone: the app's own files quote their data and servers.
 priv const PRIVATE: u32 = 384u32
 
-priv fn write_private(path: str, text: str) -> bool needs { std.sys.Fs } { write_mode(path, text, host.PRIVATE) }
+priv fn write_private(path: str, text: str) -> bool needs { std.sys.Fs } { write_mode(path, text, host.PRIVATE).is_empty() }
 
-priv fn write_mode(path: str, text: str, mode: u32) -> bool needs { std.sys.Fs } {
-    let made: Option<std.sys.AtomicFile> = try std.sys.AtomicFile.create(path, mode)
-    let .Some(f) = made else { return false }
-    let file = move f
-    let put = try std.sys.AtomicFile.write_all(file, std.bytes.of_str(text).view_of())
-    if put is .Err(_) {
-        std.sys.AtomicFile.abort(move file)
-        return false
+priv fn write_mode(path: str, text: str, mode: u32) -> str needs { std.sys.Fs } {
+    let made = try std.sys.AtomicFile.create(path, mode)
+    match move made {
+        .Err(e) => runtime.reason(e)
+        .Ok(f) => {
+            let file = move f
+            let put = try std.sys.AtomicFile.write_all(file, std.bytes.of_str(text).view_of())
+            if put is .Err(e) {
+                std.sys.AtomicFile.abort(move file)
+                return runtime.reason(e)
+            }
+            let done = try std.sys.AtomicFile.commit(move file)
+            match done { .Ok(_) => "", .Err(e) => runtime.reason(e) }
+        }
     }
-    let done = try std.sys.AtomicFile.commit(move file)
-    done is .Ok(_)
 }
 
 /// The file a symbolic link leads to, so that writing it keeps the link.
@@ -371,10 +410,11 @@ priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str,
                 h.copies.push(Rename { win, tab, from: path.clone(), to: copy.clone() })
             }
             // The original may have been closed to others.
-            let done = write(copy, text, host.PRIVATE)
+            let failed = write_or(copy, text, host.PRIVATE)
+            let done = failed.is_empty()
             let shown = std.text.split(copy, "/")
             let last = shown[shown.len() - 1].clone()
-            let reason = if done { "$name changed on disk or cannot be read; your text is being saved to $last" } else { "Could not save $name or a copy of it" }
+            let reason = if done { "$name changed on disk or cannot be read. Your text is saved to $last" } else { "Could not save $name or a copy of it: $failed" }
             out.push(app.Msg { win, act: .ScratchConflict { tab, reason: move reason, lost: !done } })
             return
         }
@@ -384,10 +424,11 @@ priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str,
     // A scratch file's folder may have been removed meanwhile.
     let folder = app.folder_of(name)
     if !app.is_path(name) && !folder.is_empty() { make_dirs("${h.scratch_dir}/${folder[0..folder.len() - 1]}") }
-    if write(follow(path), text, host.PRIVATE) {
+    let failed = write_or(follow(path), text, host.PRIVATE)
+    if failed.is_empty() {
         out.push(app.Msg { win, act: .ScratchSaved { tab } })
     } else {
-        out.push(app.Msg { win, act: .ScratchConflict { tab, reason: "Could not save $name", lost: true } })
+        out.push(app.Msg { win, act: .ScratchConflict { tab, reason: "Could not save $name: $failed", lost: true } })
     }
 }
 
@@ -422,13 +463,13 @@ priv fn delete_scratch(h: host.Host, win: u64, file: str, stamp: str, mut out: V
     if !app.safe_parts(file) { return }
     let path = "${h.scratch_dir}/$file"
     if stamp_of(path) != stamp {
-        out.push(app.Msg { win, act: .Status { text: "Not deleted: $file was changed or replaced after you were asked. Delete it again if you still want to" } })
+        out.push(app.Msg { win, act: .Status { text: "Not deleted: $file was changed or replaced during the confirmation. Delete it again to confirm" } })
         return
     }
     let text = read(path)
     let r = try std.sys.Fs.remove(path)
     if r is .Ok(_) { out.push(app.Msg { win, act: .ScratchDeleted { file: file.clone(), text: move text } }) }
-    else { out.push(app.Msg { win, act: .Status { text: "Could not delete $file" } }) }
+    else if r is .Err(e) { out.push(app.Msg { win, act: .Status { text: "Could not delete $file: ${runtime.reason(e)}" } }) }
 }
 
 priv fn make_folder(h: host.Host, win: u64, name: str, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
@@ -509,6 +550,13 @@ priv fn catalog_path(h: host.Host, account: str) -> str {
 
 /// Runs one effect. Messages for the app go to `out`; effects only the platform can do go to `platform`.
 pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.Msg>, mut platform: Vec<app.Effect>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    log_effect(h, effect)
+    let from = out.len()
+    carry_out(mut h, move effect, mut out, mut platform)
+    log_messages(h, out, from)
+}
+
+priv fn carry_out(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.Msg>, mut platform: Vec<app.Effect>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     match move effect {
         .Db { command } => {
             // `~` in an export path is the shell's doing, and no shell reads it.
@@ -565,10 +613,11 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
                 out.push(app.Msg { win, act: .Status { text: "Could not open $file: only .sql files" } })
                 return
             }
-            if read(path) is .Some(text) {
+            let why = ""
+            if read_or(path, mut why) is .Some(text) {
                 out.push(app.Msg { win, act: .ScratchLoaded { file: file.clone(), text: text.clone() } })
             } else {
-                out.push(app.Msg { win, act: .Status { text: "Could not read $file" } })
+                out.push(app.Msg { win, act: .Status { text: "Could not read $file: $why" } })
             }
         }
         .TryScratch { win, path } => out.push(try_scratch(h, win, path))
@@ -581,7 +630,7 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
         }
         .RunTool { win, run, program, args, password, env, creates, replace } => {
             if !creates.is_empty() && not_a_file(follow(expand(h, creates))) {
-                out.push(app.Msg { win, act: .ToolDone { run, ok: false, output: "$creates is a folder, not a file: add a file name" } })
+                out.push(app.Msg { win, act: .ToolDone { run, ok: false, output: "$creates is a folder. Add a file name" } })
                 return
             }
             if !creates.is_empty() && !replace && exists(expand(h, creates)) {
@@ -602,28 +651,30 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
             let (size, mark) = size_of(at)
             // JSON has no beginning that could be read by itself.
             if size > h.large_import && !std.text.ascii_lower_str(path.clone()).ends_with(".json") {
-                let head = read_head(at)
-                out.push(app.Msg { win, act: if head.is_empty() { .ImportFailed { run, reason: "Could not read the start of $path as lines of UTF-8 text" } } else { .ImportLoaded { tab, run, text: move head, size, mark: mark.clone(), partial: true } } })
+                let why = ""
+                let head = read_head(at, mut why)
+                out.push(app.Msg { win, act: if head.is_empty() { .ImportFailed { run, reason: "Could not read $path: $why" } } else { .ImportLoaded { tab, run, text: move head, size, mark: mark.clone(), partial: true } } })
                 return
             }
-            match read(at) {
+            let why = ""
+            match read_or(at, mut why) {
                 .Some(text) => out.push(app.Msg { win, act: .ImportLoaded { tab, run, text: text.clone(), size, mark: mark.clone() } })
-                .None => out.push(app.Msg { win, act: .ImportFailed { run, reason: "Could not read $path as UTF-8 text" } })
+                .None => out.push(app.Msg { win, act: .ImportFailed { run, reason: "Could not read $path: $why" } })
             }
         }
         .WriteExport { win, tab, path, text, format, replace, note } => {
             // A link stays, and what it leads to is written.
             let target = follow(expand(h, path))
             if not_a_file(target) {
-                out.push(app.Msg { win, act: .Status { text: "Not exported: $path is a folder, not a file" } })
+                out.push(app.Msg { win, act: .Status { text: "Not exported: $path is a folder. Add a file name" } })
                 return
             }
             if !replace && exists(target) {
                 out.push(app.Msg { win, act: .ExportExists { tab, path: path.clone(), format } })
                 return
             }
-            let done = write(target, text, host.PRIVATE)
-            out.push(app.Msg { win, act: .Status { text: if done { "Exported $note to $path" } else { "Could not write $path" } } })
+            let failed = write_or(target, text, host.PRIVATE)
+            out.push(app.Msg { win, act: .Status { text: if failed.is_empty() { "Exported $note to $path" } else { "Could not write $path: $failed" } } })
         }
         other => platform.push(move other)
     }
@@ -642,6 +693,12 @@ priv fn deliver(move events: Vec<dbcore.Event>, mut out: Vec<app.Msg>) {
 
 /// Collects whatever the database has sent, without blocking.
 pub fn Host.tick(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let from = out.len()
+    tick_quietly(mut h, mut out)
+    log_messages(h, out, from)
+}
+
+priv fn tick_quietly(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     collect_tools(mut h, mut out)
     let events: Vec<dbcore.Event> = []
     h.driver.tick(mut events)
@@ -652,6 +709,12 @@ pub fn Host.tick(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.
 
 /// Blocks until the database is idle. For tests and tools.
 pub fn Host.settle(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let from = out.len()
+    settle_quietly(mut h, mut out)
+    log_messages(h, out, from)
+}
+
+priv fn settle_quietly(mut h: host.Host, mut out: Vec<app.Msg>) needs { pq.Libpq, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let events: Vec<dbcore.Event> = []
     h.driver.run_until_idle(mut events)
     deliver(move events, mut out)

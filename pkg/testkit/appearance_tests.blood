@@ -3,7 +3,7 @@ namespace testkit
 
 /// Every colour of a set.
 priv fn lm_all(c: theme.Colors) -> Vec<ui.Color> {
-    let hex: Vec<u32> = [c.window, c.canvas, c.field, c.sidebar, c.chrome, c.raised, c.hover, c.selection, c.statement, c.separator, c.grid_rule, c.header_rule, c.text, c.secondary, c.muted, c.disabled, c.accent, c.accent_hover, c.accent_pressed, c.accent_text, c.accent_surface, c.on_accent, c.danger_hover, c.warning, c.warning_surface, c.success, c.sql_keyword, c.sql_string, c.sql_number, c.sql_comment, c.row_edited, c.row_inserted, c.row_deleted, c.row_conflict, c.wash, c.shade, c.red, c.orange, c.yellow, c.green, c.teal, c.purple]
+    let hex: Vec<u32> = [c.window, c.canvas, c.field, c.sidebar, c.chrome, c.raised, c.hover, c.selection, c.statement, c.separator, c.grid_rule, c.header_rule, c.text, c.secondary, c.muted, c.disabled, c.accent, c.accent_hover, c.accent_pressed, c.accent_text, c.accent_surface, c.on_accent, c.danger_pressed, c.warning, c.warning_surface, c.success, c.sql_keyword, c.sql_string, c.sql_number, c.sql_comment, c.row_edited, c.row_inserted, c.row_deleted, c.row_conflict, c.wash, c.shade, c.red, c.orange, c.yellow, c.green, c.teal, c.purple]
     [theme.rgb(h) for h in hex]
 }
 

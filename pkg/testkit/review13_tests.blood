@@ -67,7 +67,7 @@ test "[DDL-02] G1 a column that took the name of the one shown is not dropped, r
         t.run_command("drop column")
         t.fill(testkit.sheet().child("name"), "cost")
         cx_press(mut t, "run")
-        assert t.shows("shows no column cost") && cx_one(db, shape) == before
+        assert t.shows("has no column cost") && cx_one(db, shape) == before
         cx_press(mut t, "close")
         t.click_table("item")
         t.cmd('r')
@@ -146,9 +146,9 @@ test "[DDL-02] G2 a partitioned table is not dropped while its partitions are un
         rv_act(mut t, .AskDdl { op: .DropTable, on: app.DdlOn { oid, schema: "shop", name: "parts", kind: "p" } })
         let held = rv_hold(mut t)
         t.paint()
-        assert t.shows("Looking for tables below")
+        assert t.shows("Reading the tables below")
         cx_press(mut t, "run")
-        assert t.shows("Still looking for the tables below")
+        assert t.shows("Still reading the tables below")
         rv_act(mut t, .Db { event: dbcore.Event.Finished { key: held.0, job: held.1, results: [dbcore.ResultSet { error: .Some(dbcore.PgError { message: "no luck" }) }], tx: .Idle, notices: "", ms: 0 } })
         t.pump()
         assert t.shows("could not be read") && t.shows("no luck")
@@ -247,7 +247,7 @@ test "[DDL-02] G4 a schema filled in from an old tab is not another of that name
         testkit.exec(db, "create schema shop")
         cx_press(mut t, "run")
         cx_press(mut t, "run")
-        assert t.shows("none of this name is listed") && cx_one(db, "select to_regnamespace('shop') is not null") == "t"
+        assert t.shows("No schema of this name is listed") && cx_one(db, "select to_regnamespace('shop') is not null") == "t"
         cx_press(mut t, "close")
         // Listed by now, it is still not the one the tab's table is in.
         t.run_command("schemas: refresh the list")

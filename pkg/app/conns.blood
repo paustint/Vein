@@ -16,8 +16,49 @@ pub fn form_profile(form: app.ConnForm, port: u64) -> model.Profile {
         startup_sql: form.startup_sql.trim().clone()
         colour: form.colour.clone(), ssh: form.ssh.trim().clone(), ssh_key: form.ssh_key.trim().clone()
         ssh_port: std.num.parse_u64(form.ssh_port.trim()) catch { _ => 0 }
-        extra: model.copy_params(form.extra)
+        save_password: form.keep_password, extra: model.copy_params(form.extra)
     }
+}
+
+/// What the form says of its connection, to tell whether that was changed.
+pub fn form_mark(form: app.ConnForm) -> str {
+    app.form_profile(form, std.num.parse_u64(form.port.trim()) catch { _ => 0 }).mark()
+}
+
+/// Whether leaving the form would lose something that is saved nowhere.
+pub fn ConnForm.edited(f: app.ConnForm) -> bool {
+    if !f.url.is_empty() || (f.keep_password && (f.password_typed || f.password_lost)) { return true }
+    app.form_mark(f) != f.clean
+}
+
+/// Lays the form aside for when its connection is chosen again.
+pub fn Win.lay_aside(mut w: app.Win, move form: app.ConnForm) {
+    if !form.edited() && (form.password.is_empty() || !form.password_typed) { return }
+    let _ = w.take_draft(form.editing)
+    let f = move form
+    f.reveal = false
+    w.drafts.push(move f)
+}
+
+pub fn Win.take_draft(mut w: app.Win, name: str) -> Option<app.ConnForm> {
+    for k in 0..w.drafts.len() {
+        if w.drafts[k].editing == name { return try w.drafts.remove(k) }
+    }
+    .None
+}
+
+/// A saved connection with edits that are not saved, in front or laid aside.
+pub fn Win.has_edits(w: app.Win, name: str) -> bool {
+    if w.form.editing == name { return w.form.edited() }
+    w.drafts.any({ d => d.editing == name && d.edited() })
+}
+
+/// What libpq said of a connection through a tunnel names the tunnel's own end, which means
+/// nothing to anyone: the server and the way to it instead.
+pub fn through_tunnel(p: model.Profile, port: u64, message: str) -> str {
+    if port == 0 || p.ssh.is_empty() { return message.clone() }
+    let said = message.replace(" (127.0.0.1), port $port", ", port ${p.port}").replace(", port $port", ", port ${p.port}")
+    "Through SSH to ${p.ssh}: $said"
 }
 
 /// Why the form's tunnel settings cannot be used, or empty.
@@ -44,10 +85,10 @@ priv fn name_taken(s: app.App, name: str) -> bool {
     false
 }
 
-/// How many saved connections use that account's password.
+/// How many saved connections use that account's password from the keychain.
 priv fn account_uses(s: app.App, account: str) -> u64 {
     let n: u64 = 0
-    for p in s.profiles { if p.account() == account { n += 1 } }
+    for p in s.profiles { if p.save_password && p.account() == account { n += 1 } }
     n
 }
 
@@ -90,9 +131,34 @@ priv fn password_clash(x: app.Ctx, mut form: app.ConnForm, account: str) -> str 
     for c in x.passwords {
         if c.dropped || c.at <= form.password_seen || c.account != account && c.account != form.kept_for { continue }
         form.password_seen = x.password_at
-        return "Not saved: the password of ${c.account} was changed in another window since this was opened here. Open it again to use that one, or save again to replace it with what is here"
+        return "Not saved: the password of ${c.account} was changed in another window. Discard the edits to use that one, or save again to replace it"
     }
     ""
+}
+
+/// The password typed for a saved connection got in: now it is worth keeping.
+pub fn keep_worked(mut x: app.Ctx, mut w: app.Win) {
+    let same = w.form.password == w.password && app.form_account(w.form) == w.profile.account()
+    if same { w.form.failed = "" }
+    if !std.mem.replace(mut w.keep_after, false) { return }
+    let account = w.profile.account()
+    password_changed(mut x, account)
+    x.outbox.push(app.Effect.SavePassword { win: w.id, account: account.clone(), password: w.password.clone(), replaces: "" })
+    if !same { return }
+    w.form.kept_for = move account
+    w.form.password_typed = false
+    w.form.password_unsure = false
+    w.form.password_seen = x.password_at
+    w.form.keychain = ""
+}
+
+/// Notes a password that did not get in, for whichever reason: it is not to replace one
+/// that may have.
+pub fn note_failed(mut w: app.Win, account: str, password: str) {
+    w.keep_after = false
+    if password.is_empty() || w.form.password != password { return }
+    w.form.failed = password.clone()
+    w.form.failed_for = account.clone()
 }
 
 /// Removes a saved password unless another saved connection still uses it.
@@ -117,7 +183,7 @@ priv fn clash(s: app.App, mut form: app.ConnForm, p: model.Profile) -> str {
             let now = other.mark()
             if now == p.mark() || now == form.replacing { continue }
             form.replacing = move now
-            return "Not saved: ${p.name} is saved already, with other settings. Save again to replace it with this, or choose another name"
+            return "Not saved: ${p.name} exists with other settings. Save again to replace it, or choose another name"
         }
         let place = if other.folder.is_empty() { "" } else { " in folder ${other.folder}" }
         return "Not saved: a connection named ${p.name} already exists$place. Choose another name, or edit that one"
@@ -142,15 +208,19 @@ pub fn save_profile(mut s: app.App, i: u64) {
     let account = p.account()
     let empty = s.windows[i].form.password.is_empty()
     // A password that was only loaded here is not written back: it may be an old one.
-    let writes = !empty && (s.windows[i].form.password_typed || s.windows[i].form.kept_for != account || password_dropped(s.ctx, account))
-    let clears = empty && !s.windows[i].form.password_lost && s.windows[i].form.password_typed && s.windows[i].form.kept_for == account
+    let keeps = p.save_password
+    let writes = keeps && !empty && (s.windows[i].form.password_typed || s.windows[i].form.kept_for != account || password_dropped(s.ctx, account))
+    // One that failed to connect does not take the place of one that may work.
+    let held = writes && s.windows[i].form.failed == s.windows[i].form.password && s.windows[i].form.failed_for == account && (s.windows[i].form.kept_for == account || s.windows[i].form.silent || account_used(s, account))
+    if held { writes = false }
+    let clears = keeps && empty && !s.windows[i].form.password_lost && s.windows[i].form.password_typed && s.windows[i].form.kept_for == account
     if refusal.is_empty() && (writes || clears) { refusal = password_clash(s.ctx, mut s.windows[i].form, account) }
     // What was typed over the hidden password cannot be told, and the account it is filed
     // under is about to be another: that is for the user to say.
-    let behind = if s.windows[i].form.password_lost && s.windows[i].form.kept_for != account { s.windows[i].form.kept_for.clone() } else { "" }
+    let behind = if keeps && s.windows[i].form.password_lost && s.windows[i].form.kept_for != account { s.windows[i].form.kept_for.clone() } else { "" }
     if refusal.is_empty() && !behind.is_empty() && !s.windows[i].form.editing.is_empty() && s.windows[i].form.leaving != account {
         s.windows[i].form.leaving = account.clone()
-        refusal = "Not saved: the password was cleared, and as changed this is another account to the keychain. Type the password, or save again to save this without one; the keychain keeps the old one under $behind"
+        refusal = "Not saved: the password was cleared, and these settings use another keychain account. Enter the password, or save again without one. The keychain keeps the password of $behind"
     }
     if !refusal.is_empty() {
         s.windows[i].form.error = refusal.clone()
@@ -158,6 +228,7 @@ pub fn save_profile(mut s: app.App, i: u64) {
         return
     }
     s.windows[i].form.error = ""
+    s.windows[i].form.keychain = ""
     // Editing replaces the entry that was loaded, even when its name changed.
     let target = if s.windows[i].form.editing.is_empty() { p.name.clone() } else { s.windows[i].form.editing.clone() }
     let old = ""
@@ -175,9 +246,9 @@ pub fn save_profile(mut s: app.App, i: u64) {
     if writes {
         if !old.is_empty() { password_changed(mut s.ctx, old, true) }
         password_changed(mut s.ctx, account)
-        s.ctx.outbox.push(app.Effect.SavePassword { win: s.windows[i].id, account: account.clone(), password: s.windows[i].form.password.clone(), replaces: move old })
+        s.ctx.outbox.push(app.Effect.SavePassword { win: s.windows[i].id, account: account.clone(), password: s.windows[i].form.password.clone(), replaces: old.clone() })
         s.windows[i].form.kept_for = account.clone()
-    } else if !old.is_empty() && s.windows[i].form.password_typed && !s.windows[i].form.password_unsure && s.windows[i].form.kept_for == old {
+    } else if keeps && !held && !old.is_empty() && s.windows[i].form.password_typed && !s.windows[i].form.password_unsure && s.windows[i].form.kept_for == old {
         // It was shown here and has been taken out. One that was not read, or was refused,
         // may be the only copy there is.
         drop_password(mut s, old)
@@ -191,13 +262,25 @@ pub fn save_profile(mut s: app.App, i: u64) {
             s.windows[i].form.kept_for = ""
         }
     }
-    if s.windows[i].form.password_lost && s.windows[i].form.kept_for == account { said = "Saved. The keychain keeps the password it had: none was typed in its place" }
+    if held { said = "Saved without the new password: it did not connect. The keychain keeps the previous one until the new one connects" }
+    if !keeps {
+        if account_used(s, account) { said = "Saved. The password stays in the keychain: another saved connection uses it" } else { drop_password(mut s, account) }
+        if !old.is_empty() { drop_password(mut s, old) }
+        s.windows[i].form.kept_for = ""
+    }
+    if keeps && s.windows[i].form.password_lost && s.windows[i].form.kept_for == account { said = "Saved. The keychain keeps its current password" }
     if writes || clears { s.windows[i].form.password_seen = s.ctx.password_at }
-    s.windows[i].form.password_typed = false
+    // Still to be kept, or kept by nobody but this form.
+    if keeps && !held { s.windows[i].form.password_typed = false }
     s.windows[i].form.password_unsure = false
+    s.windows[i].form.saved_account = account.clone()
+    // Saved with this mode, which stays whatever host is typed after.
+    s.windows[i].form.ssl_chosen = true
+    s.windows[i].form.url = ""
     s.windows[i].form.replacing = ""
     s.windows[i].form.editing = p.name.clone()
     s.windows[i].form.editing_mark = p.mark()
+    s.windows[i].form.clean = app.form_mark(s.windows[i].form)
     store(mut s)
     s.windows[i].status = move said
 }
@@ -212,23 +295,79 @@ priv fn changed_since(s: app.App, mut form: app.ConnForm) -> str {
         let now = p.mark()
         if now == form.editing_mark { return "" }
         form.editing_mark = move now
-        return "Not saved: $name was changed in another window since it was opened here. Open it again to see what it is now, or save again to replace it with this"
+        return "Not saved: $name was changed in another window. Discard the edits to load it, or save again to replace it"
     }
     form.editing = ""
     form.editing_mark = ""
-    "Not saved: $name was renamed or deleted in another window since it was opened here. Save again to add this as a new connection"
+    "Not saved: $name was renamed or deleted in another window. Save again to add it as a new connection"
 }
 
-pub fn load_profile(mut s: app.App, i: u64, index: u64, editing: bool) {
+/// Shows a saved connection in the form. What was typed there and not saved stays: in the
+/// form when it is that connection's, else laid aside until its own is chosen again.
+pub fn load_profile(mut s: app.App, i: u64, index: u64) {
     if index >= s.profiles.len() { return }
-    let form = app.form_of(s.profiles[index])
-    if editing {
-        form.editing = s.profiles[index].name.clone()
-        form.editing_mark = s.profiles[index].mark()
+    let name = s.profiles[index].name.clone()
+    let f = s.windows[i].form
+    if f.editing == name && (f.edited() || (f.password_typed && !f.password.is_empty())) { return }
+    leave_form(mut s.windows[i])
+    if s.windows[i].take_draft(name) is .Some(draft) {
+        let asks = draft.keep_password && !draft.password_typed && !draft.password_lost
+        s.windows[i].show_form(move draft)
+        if asks { s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: app.form_account(s.windows[i].form) }) }
+        return
     }
+    open_profile(mut s, i, index)
+}
+
+/// Lays what is in the form aside, to show another.
+priv fn leave_form(mut w: app.Win) {
+    w.lay_aside(std.mem.replace(mut w.form, app.ConnForm {}))
+}
+
+priv fn open_profile(mut s: app.App, i: u64, index: u64) {
+    let form = app.form_of(s.profiles[index])
+    form.editing = s.profiles[index].name.clone()
+    form.editing_mark = s.profiles[index].mark()
     form.password_seen = s.ctx.password_at
     s.windows[i].show_form(move form)
-    s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: s.profiles[index].account() })
+    if s.profiles[index].save_password { s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: s.profiles[index].account() }) }
+}
+
+/// The form as it was before anything was typed in it.
+pub fn revert_form(mut s: app.App, i: u64) {
+    let name = s.windows[i].form.editing.clone()
+    if !name.is_empty() { for k in 0..s.profiles.len() {
+        if s.profiles[k].name == name {
+            open_profile(mut s, i, k)
+            return
+        }
+    } }
+    s.windows[i].show_form(app.ConnForm { password_seen: s.ctx.password_at })
+}
+
+pub fn new_connection(mut s: app.App, i: u64) {
+    if s.windows[i].form.editing.is_empty() && s.windows[i].form.edited() {
+        s.windows[i].status = "This new connection has unsaved edits. Save or discard them first"
+        return
+    }
+    leave_form(mut s.windows[i])
+    if s.windows[i].take_draft("") is .Some(draft) { s.windows[i].show_form(move draft) }
+    else { s.windows[i].show_form(app.ConnForm { password_seen: s.ctx.password_at }) }
+}
+
+/// Goes on to connect what `load_profile` has shown. False when the password has to be
+/// typed first; asking again goes without one, which some servers allow.
+pub fn connect_loaded(mut s: app.App, i: u64) -> bool {
+    let f = s.windows[i].form
+    if f.keep_password && !f.password_typed {
+        s.ctx.outbox.push(app.Effect.RestorePassword { win: s.windows[i].id, account: app.form_account(f), connect: true })
+        return true
+    }
+    if f.password.is_empty() && !f.asks {
+        s.windows[i].form.asks = true
+        return false
+    }
+    true
 }
 
 pub fn duplicate_profile(mut s: app.App, i: u64, index: u64) {
@@ -243,12 +382,13 @@ pub fn duplicate_profile(mut s: app.App, i: u64, index: u64) {
     p.name = name.clone()
     s.profiles.push(p.duplicate())
     store(mut s)
+    leave_form(mut s.windows[i])
     let form = app.form_of(p)
     form.editing = name.clone()
     form.editing_mark = p.mark()
     form.password_seen = s.ctx.password_at
     s.windows[i].show_form(move form)
-    s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: p.account() })
+    if p.save_password { s.ctx.outbox.push(app.Effect.LoadPassword { win: s.windows[i].id, account: p.account() }) }
 }
 
 /// Deletes the saved connection the user was asked about, if it still is that one.
@@ -256,12 +396,13 @@ pub fn forget_profile(mut s: app.App, i: u64, name: str, mark: str) {
     let index = s.profiles.len()
     for k in 0..s.profiles.len() { if s.profiles[k].name == name && s.profiles[k].mark() == mark { index = k } }
     if index == s.profiles.len() {
-        s.windows[i].form.error = "Not deleted: $name was changed in another window meanwhile"
+        s.windows[i].form.error = "Not deleted: $name was changed in another window"
         s.windows[i].status = s.windows[i].form.error.clone()
         return
     }
     let account = s.profiles[index].account()
     let _ = try s.profiles.remove(index)
+    for k in 0..s.windows.len() { let _ = s.windows[k].take_draft(name) }
     drop_password(mut s, account)
     store(mut s)
 }
@@ -314,18 +455,21 @@ pub fn test_connection(mut x: app.Ctx, mut w: app.Win) {
     w.trial.running = true
     w.trial.ok = false
     w.trial.message = "Testing…"
+    w.trial.password = w.form.password.clone()
+    w.trial.port = 0
     if p.ssh.is_empty() {
         x.outbox.push(app.Effect.Db { command: dbcore.Command.Connect { key: w.trial_key(), conninfo: p.conninfo(w.form.password), label: "test" } })
+        w.trial.profile = move p
         return
     }
     w.trial.tunnel = x.new_job()
     app.ask_tunnel(mut x, w.id, w.trial.tunnel, p)
-    w.trial.password = w.form.password.clone()
     w.trial.profile = move p
 }
 
 /// The trial's own tunnel is up.
-pub fn trial_tunnel(mut x: app.Ctx, w: app.Win, port: u64) {
+pub fn trial_tunnel(mut x: app.Ctx, mut w: app.Win, port: u64) {
+    w.trial.port = port
     x.outbox.push(app.Effect.Db { command: dbcore.Command.Connect { key: w.trial_key(), conninfo: w.trial.profile.conninfo(w.trial.password, port), label: "test" } })
 }
 
@@ -337,6 +481,13 @@ priv fn end_trial(mut x: app.Ctx, mut w: app.Win) {
     w.trial.tunnel = 0
     w.trial.password = ""
     w.trial.running = false
+}
+
+/// The trial's server, or the way to it, said no.
+pub fn trial_failed(mut x: app.Ctx, mut w: app.Win, message: str) {
+    if !w.trial.running { return }
+    app.note_failed(mut w, w.trial.profile.account(), w.trial.password.clone())
+    trial_done(mut x, mut w, false, app.through_tunnel(w.trial.profile, w.trial.port, message))
 }
 
 pub fn trial_done(mut x: app.Ctx, mut w: app.Win, ok: bool, message: str) {

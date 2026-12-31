@@ -23,7 +23,7 @@ Built and used on a Mac by its owner (`FEEDBACK-2026-12-30.md` says what was con
     ./vein
 
 A local database to try it against: any Postgres. `VEIN_URL=postgres://user:pw@host/db ./vein`
-connects on start. Settings live in `~/Library/Application Support/Vein`, scratch SQL in
+connects on start. Settings and `app.log` live in `~/Library/Application Support/Vein`, scratch SQL in
 `~/Documents/Vein`. `VEIN_HOME=/tmp/vein-try ./vein` keeps a trial run away from both.
 Folders and Keychain items from when the app was called `dbx` move to the new names by
 themselves; a folder moves only while the new one does not exist. `DBX_*` variables still work.
@@ -42,7 +42,7 @@ which are untried on macOS; expect those tests to fail there until the scripts a
 
 It bundles libpq and its libraries and signs ad hoc, so it is for this Mac only (not
 notarised). Because the signature changes with every build, macOS may ask again before
-letting the new build read a saved password. The icon PNGs are committed; after changing the
+letting the new build read a saved password, or a file in Documents, Desktop or Downloads. The icon PNGs are committed; after changing the
 art run `python3 scripts/art.py && scripts/icon.sh`. The menu bar and About panel come from
 a patch over the toolkit, see `vendor/README.md`.
 
@@ -68,3 +68,10 @@ a patch over the toolkit, see `vendor/README.md`.
 - [ ] A CSV of some hundred MB imports with the window responsive, and Stop ends it at once.
 - [ ] Settings, Light: the native title bar and the traffic lights go light with the rest, at once and after a restart; text in fields is dark.
 - [ ] Dragging a tab with the trackpad and the mouse, also past the end of the row; the window itself does not move along.
+- [ ] ``cmd-` `` and ``cmd-shift-` `` cycle the windows; ctrl-cmd-Q locks the screen; shift-cmd-Q offers to log out; ctrl-cmd-F, cmd-H, cmd-M and
+      the ctrl-F keys work. No shortcut of Vein runs twice or beeps.
+- [ ] Browse… opens the panel as a sheet, for import, export, dump, SSH key, certificate and folder. The window stays alive behind it. A file picked in
+      Desktop, Documents or Downloads can be read; a typed path there brings up the question of macOS or the message that names the setting.
+- [ ] Help, Open Log and Reveal Log in Finder. If the app ever hangs: the end of `app.log`, and `app.log.stall.txt` beside it.
+- [ ] A connection saved without its password asks for it; refusing the Keychain's question is reported in the form.
+- [ ] No button label is cut off in the system font.

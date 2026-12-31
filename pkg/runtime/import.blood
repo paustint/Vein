@@ -57,19 +57,22 @@ priv fn still_same(mut r: Reader) -> bool needs { std.sys.Fs } {
 
 /// Why the file cannot be read, or empty.
 priv fn open_reader(from: dbcore.ImportFrom, mut r: Reader) -> str needs { std.sys.Fs } {
-    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(from.path))
-    let .Some(st) = found else { return "${from.path} is not there any more" }
+    let found = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(from.path))
+    if found is .Err(e) { return "Could not read ${from.path}: ${runtime.reason(e)}" }
+    let .Ok(st) = found else { return "" }
     if !(st.kind is .File) { return "${from.path} is not a file" }
-    let opened: Option<std.os.Fd> = try std.sys.Fs.open(from.path, std.sys.OpenHow.Read)
-    let .Some(fd) = move opened else { return "${from.path} could not be opened" }
-    r.fd = std.os.into_raw(move fd)
+    let opened = try std.sys.Fs.open(from.path, std.sys.OpenHow.Read)
+    match move opened {
+        .Ok(fd) => r.fd = std.os.into_raw(move fd)
+        .Err(e) => return "Could not read ${from.path}: ${runtime.reason(e)}"
+    }
     let .Some(now) = mark_of(r.fd) else {
         close_reader(mut r)
         return "${from.path} could not be read"
     }
     if !from.mark.is_empty() && now.0 != from.mark {
         close_reader(mut r)
-        return "The file changed since it was previewed: choose it again"
+        return "The file changed since the preview. Choose it again"
     }
     r.mark = now.0.clone()
     r.size = now.1
@@ -81,12 +84,12 @@ priv fn open_reader(from: dbcore.ImportFrom, mut r: Reader) -> str needs { std.s
 priv fn read_piece(mut r: Reader, mut into: std.bytes.Bytes) needs { std.sys.Fs } {
     if !still_same(mut r) { return }
     let fd = std.os.from_raw(r.fd)
-    let got: Option<u64> = try std.sys.Fs.read_at(fd, r.at, PIECE, mut into)
+    let got = try std.sys.Fs.read_at(fd, r.at, PIECE, mut into)
     let _ = std.os.into_raw(move fd)
-    let n = got ?? 0
+    let n = match got { .Ok(k) => k, .Err(_) => 0 }
     r.at += n
     if n == 0 {
-        r.failed = if got is .None { "The file could not be read any further" } else { "The file ended early" }
+        r.failed = if got is .Err(e) { "Could not read the rest of the file: ${runtime.reason(e)}" } else { "The file ended early" }
         r.code = FILE_FAILED
     }
 }

@@ -96,7 +96,7 @@ test "[CAT-07] a line of the structure, all of it, or its DDL is copied as it is
         assert t.clipboard == "CREATE INDEX item_name ON shop.item USING btree (name)"
         t.right_click(st_line(t, "COLUMNS", "price"))
         t.click(testkit.context("copy"))
-        assert t.clipboard == "price numeric  default 1  ·  Without tax"
+        assert t.clipboard == "price numeric  default 1, Without tax"
         t.right_click(st_line(t, "COLUMNS", "price"))
         t.click(testkit.context("copy_name"))
         assert t.clipboard == "price"
@@ -105,7 +105,7 @@ test "[CAT-07] a line of the structure, all of it, or its DDL is copied as it is
         assert t.clipboard == "CREATE TRIGGER stamp BEFORE UPDATE ON shop.item FOR EACH ROW EXECUTE FUNCTION shop.touch()"
         t.click(testkit.action("copy_all"))
         let all = t.clipboard.clone()
-        assert all.starts_with("shop.item\n") && all.contains("Rows\tabout 1,234") && all.contains("\nTRIGGERS\n") && all.contains("price\tnumeric\tdefault 1  ·  Without tax")
+        assert all.starts_with("shop.item\n") && all.contains("Rows\tabout 1,234") && all.contains("\nTRIGGERS\n") && all.contains("price\tnumeric\tdefault 1, Without tax")
         for p in app.structure_lines(st_table(t)) { assert all.contains(p.rest) }
         // The DDL makes the same table again, with its comments and with the disabled trigger off.
         t.click(testkit.action("ddl"))

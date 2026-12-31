@@ -33,7 +33,7 @@ test "[DDL-02] T1 CASCADE names what refers to the whole table a partition is of
         assert !t.shows("shop.b2") && !t.shows("shop.b\n")
         // A partition that comes to it afterwards is not emptied without having been shown.
         mr_race(mut t, db, "alter table shop.c attach partition shop.c2 for values from (10) to (20)")
-        assert t.shows("the tables that refer to this one") && cx_one(db, left) == "1 1 1 1 1 1"
+        assert t.shows("the tables that reference this one") && cx_one(db, left) == "1 1 1 1 1 1"
         cx_press(mut t, "close")
         mr_ask(mut t, cx_table(t, "base"), "truncate")
         t.click(testkit.sheet().child("flag"))
@@ -44,7 +44,7 @@ test "[DDL-02] T1 CASCADE names what refers to the whole table a partition is of
     }
 }
 
-test "[DDL-02] T2 a role that may not ask for the server's number changes things as ever, but not on another server or database" {
+test "[DDL-02] T2 a role that may not ask for the server's number changes things as ever, but not on the server or database changed" {
     provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
         let dir = std.r#test.TempDir.with_prefix("dbx")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -76,7 +76,7 @@ test "[DDL-02] T2 a role that may not ask for the server's number changes things
         t.s.app.windows[0].server = "${here}0"
         mr_ask(mut t, cx_table(t, "spare"), "drop")
         cx_press(mut t, "run")
-        assert se_note(t).contains("another server or database") && dg_there(db, "spare")
+        assert se_note(t).contains("the server or database changed") && dg_there(db, "spare")
         cx_press(mut t, "close")
         t.edit_cell(1, 1, "elsewhere")
         r4_apply(mut t)
@@ -211,7 +211,7 @@ test "[IO-07] T2 a file is not copied into a table of a server that says nothing
         ci_preview(mut t, "$root/rows.csv")
         t.click(ci_id("direct"))
         t.click(ra_button("import"))
-        assert t.shows("Nothing was imported: this server does not say which one it is") && ci_one(db, "select count(*) from item") == "2"
+        assert t.shows("Nothing was imported: the server cannot be identified") && ci_one(db, "select count(*) from item") == "2"
         dg_drop(db, "dbx_dg_copier")
     }
 }

@@ -23,7 +23,7 @@ priv fn v_draft(mut t: testkit.Harness, row: u64, col: u64, text: str) needs { p
 
 priv fn v_restore(mut t: testkit.Harness, path: str) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     t.run_command("restore a dump")
-    t.fill(testkit.sheet().child("path"), path)
+    t.fill(app.path_field_id(), path)
     t.click(testkit.sheet().child("actions").child("run"))
 }
 
@@ -413,7 +413,7 @@ test "[IO-05] V10 a folder is no place for a dump or an export" {
         r4_sh("ln -s '$root/existing.sql' '$root/link.sql'")
         for name in ["existing.sql", "link.sql"] {
             t.run_command("dump with pg_dump")
-            t.fill(testkit.sheet().child("path"), "$root/$name")
+            t.fill(app.path_field_id(), "$root/$name")
             let run = testkit.sheet().child("actions").child("run")
             t.click(run)
             if t.w.rect_of(run) is .Some(_) { t.click(run) }

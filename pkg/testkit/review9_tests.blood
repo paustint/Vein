@@ -99,7 +99,7 @@ test "[SAFE-02] a typed commit whose answer is lost is reported as unknown" {
         }
         // One that had answered is not in doubt, nor is what failed with the server's word for it.
         r9_run(mut t, "begin; insert into item values (1, 'x'); commit; select 1/0")
-        assert t.shows("ERROR [22012]") && t.shows("before the COMMIT in it was saved") && !t.s.app.windows[0].tabs[0].query.message.contains("UNKNOWN")
+        assert t.shows("ERROR [22012]") && t.shows("Statements before its COMMIT were saved") && !t.s.app.windows[0].tabs[0].query.message.contains("UNKNOWN")
         r9_drop("dbx_r9_lost")
     }
 }
@@ -143,11 +143,11 @@ test "[SQL-06] a statement that goes on after every Stop is said to, and can be 
         r9_run(mut t, "select stubborn()")
         assert r9_until(mut t, { _ => r9_asleep("dbx_r9_stuck") == "1" })
         t.cmd('.')
-        assert r9_until(mut t, { h => h.shows("It may still be running on the server") })
+        assert r9_until(mut t, { h => h.shows("The statement may still be running on the server") })
         // Nothing was closed, and Stop can be pressed again.
         assert t.s.app.windows[0].conn is .Connected && t.s.app.windows[0].in_transaction()
         t.click(testkit.banner("again"))
-        assert r9_until(mut t, { h => h.shows("It may still be running on the server") })
+        assert r9_until(mut t, { h => h.shows("The statement may still be running on the server") })
         t.click(testkit.banner("leave"))
         assert t.shows("Disconnect and lose the transaction?")
         t.click(r9_dialog("close"))
@@ -215,9 +215,9 @@ test "[IO-05] a restore stopped and hidden keeps what it says of the data" {
         defer t.close()
         t.connect("dbx_r9_hidden")
         for file in ["part", "none"] {
-            let warning = if file == "part" { "PART OF THE FILE WAS SAVED" } else { "unless this came at the very end" }
+            let warning = if file == "part" { "PART OF THE FILE WAS SAVED" } else { "unless the commit had already been sent" }
             t.run_command("restore a dump")
-            t.fill(testkit.sheet().child("path"), "$root/$file.sql")
+            t.fill(app.path_field_id(), "$root/$file.sql")
             t.hold = true
             t.click(r9_dialog("run"))
             assert r9_until(mut t, { _ => r9_asleep("dbx_r9_hidden") == "1" })
@@ -376,7 +376,7 @@ test "[IO-04] an import that loses its connection is not saved before the commit
         t.click_schema("public")
         t.click_table("slow")
         t.more("import")
-        t.fill(testkit.sheet().child("path"), "$root/slow.csv")
+        t.fill(app.path_field_id(), "$root/slow.csv")
         t.key(.Enter)
         t.click(r9_dialog("import"))
         t.hold = true
@@ -419,7 +419,7 @@ test "[IO-05] a restore that loses its connection is unknown only when it was co
         t.click(testkit.sheet().child("options").child("content"))
         t.click(testkit.sheet().child("options").child("content"))
         assert t.shows("--data-only") && t.shows("--format=custom")
-        t.fill(testkit.sheet().child("path"), "$root/slow.dump")
+        t.fill(app.path_field_id(), "$root/slow.dump")
         t.click(r9_dialog("run"))
         assert t.shows("Finished")
         t.click(r9_dialog("close"))
@@ -430,7 +430,7 @@ test "[IO-05] a restore that loses its connection is unknown only when it was co
             if turn == "early.dump" { let _ = other.run("begin; lock table slow") }
             t.run_command("restore a dump")
             let file = if turn.ends_with(".dump") { "slow.dump" } else { turn }
-            t.fill(testkit.sheet().child("path"), "$root/$file")
+            t.fill(app.path_field_id(), "$root/$file")
             t.hold = true
             t.click(r9_dialog("run"))
             assert r9_until(mut t, { _ => r9_asleep("dbx_r9_restore") == "1" || r9_blocked("dbx_r9_restore") == "1" })

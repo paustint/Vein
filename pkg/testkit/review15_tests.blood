@@ -44,7 +44,7 @@ test "[WIN-08] C1 a file's menu does not outlive the folder it is about, and del
         assert hh_win(t).context.is_some()
         hh_go(mut t, 2)
         t.cmd(',')
-        t.fill(app.dialog_id().child("folder"), "$root/mine")
+        t.fill(app.folder_field_id(), "$root/mine")
         t.click(app.dialog_id().child("actions").child("use"))
         assert t.s.app.ctx.scratch_dir == "$root/mine"
         hh_go(mut t, 1)
@@ -86,7 +86,7 @@ test "[WIN-08] C2 a row's menu goes when another window changes the rows on a pa
         t.s.app.windows[0].tabs[0].grid.anchor = grid.CellRef { row: 0, col: 1 }
         t.paint()
         t.click(testkit.context("delete"))
-        assert hh_tab(t).table.staged.is_empty() && t.shows("Other rows are selected now")
+        assert hh_tab(t).table.staged.is_empty() && t.shows("The selection changed")
         // And it still does what it says.
         t.press_with(x, y + 1.0, testkit.RIGHT_BUTTON)
         t.click(testkit.context("delete"))
@@ -116,6 +116,9 @@ test "[EDIT-02] C3 redo does not bring back a new row that was discarded in the 
         t.chord('z')
         assert hh_tab(t).table.staged.inserts.len() == 1 && hh_tab(t).table.staged.inserts[0].is_empty() && !t.shows("discarded")
         // Undo and redo still go both ways after it.
+        // Elsewhere first: two clicks at one place are a double click.
+        let (x, y) = t.cell(0, 0)
+        t.click_at(x, y)
         t.edit_cell(0, 1, "kept")
         t.cmd('z')
         t.chord('z')
@@ -176,10 +179,10 @@ test "[SQL-06] A9 a statement behind another is shown as queued, and stopping it
         hh_run(mut t, "select 2")
         hh_run(mut t, "select 3")
         t.wait(3000)
-        assert hh_tab(t).query.waiting && t.shows("Queued: it runs when") && !t.shows("Running…") && hh_win(t).run_age(hh_tab(t).query) == ""
+        assert hh_tab(t).query.waiting && t.shows("Queued: runs when") && !t.shows("Running…") && hh_win(t).run_age(hh_tab(t).query) == ""
         // Neither the one before it nor the one it was behind.
         t.cmd('3')
-        assert t.shows("Queued: it runs when")
+        assert t.shows("Queued: runs when")
         t.click(testkit.in_body("actions").child("cancel"))
         assert !hh_tab(t).query.running && t.shows("Cancelled before it ran")
         assert hh_win(t).tabs[1].query.running && !hh_win(t).tabs[1].query.waiting && hh_win(t).tabs[3].query.waiting
@@ -268,7 +271,7 @@ test "[EDIT-02] A5 nothing can be staged before the first rows are there, and wh
         while hh_tab(t).table.meta is .None { t.wait(1) }
         assert hh_tab(t).table.loading
         t.click(testkit.in_body("actions").child("insert"))
-        assert hh_tab(t).table.staged.is_empty() && t.shows("Nothing can be changed before the rows are here")
+        assert hh_tab(t).table.staged.is_empty() && t.shows("Editing is available when the rows arrive")
         t.run_command("import")
         assert hh_win(t).dialog is .Closed && t.shows("Nothing can be imported here")
         // Stopped, it still has none to go by, and says so.
@@ -312,7 +315,7 @@ test "[CONN-07] A2 a connection that ends while idle is shown at once, with the 
             t.wait(10)
         }
         assert hh_win(t).conn is .Disconnected && !hh_win(t).in_transaction()
-        assert t.shows("Connection lost") && t.shows("terminating connection") && t.shows("what was not committed is rolled back")
+        assert t.shows("Connection lost") && t.shows("terminating connection") && t.shows("uncommitted work was rolled back")
         // Only when it is asked for, and then without what was lost.
         assert t.s.app.log.len() == logged && !t.s.app.ctx.pending.any({ p => !p.meta })
         t.click(testkit.banner("reconnect"))
@@ -341,7 +344,7 @@ test "[CONN-03] A7 deleting one hidden character says that the password is clear
         t.key(.Backspace)
         assert hh_win(t).form.password.is_empty() && t.shows("The password was cleared")
         t.click(t.form("actions").child("save"))
-        assert t.keychain.len() == 1 && t.shows("keeps the password it had")
+        assert t.keychain.len() == 1 && t.shows("keeps its current password")
         t.click(t.form("password"))
         t.type_text("n")
         assert !t.shows("The password was cleared")

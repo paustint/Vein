@@ -19,7 +19,7 @@ pub fn is_number(type_oid: u32) -> bool {
     type_oid == 20 || type_oid == 21 || type_oid == 23 || type_oid == 26 || type_oid == 700 || type_oid == 701 || type_oid == 790 || type_oid == 1700
 }
 
-pub const ROLLED_BACK: str = "The open transaction was rolled back with the connection: rows shown here may hold changes that were not saved"
+pub const ROLLED_BACK: str = "The open transaction was rolled back with the connection. Rows shown may include unsaved changes"
 
 pub fn bad_at(bad: Vec<dbcore.CellPos>, row: u64, col: u64) -> bool {
     for p in bad { if p.row == row && p.col == col { return true } }
@@ -68,11 +68,33 @@ priv fn row_ref(t: app.TableTab, row: u64) -> model.RowRef {
     model.RowRef { key: key_of(t, row), xmin: if row < t.xmins.len() { t.xmins[row].clone() } else { "" } }
 }
 
+/// Whether changes can be staged here at all. Rows that are there already need a key as
+/// well: `cell_refusal` and `delete_rows` see to those.
 pub fn TableTab.editable(t: app.TableTab) -> bool {
     // A change is tied to the server and the columns that rows were read with: before any
     // were, there is nothing to tie it to, and it could never be applied.
     if t.locked || t.applying || t.odd || t.columns_result is .None { return false }
-    match t.meta { .Some(m) => model.editable(t.rel, m), .None => false }
+    t.meta.is_some() && model.insertable(t.rel)
+}
+
+/// Says why what was asked for is not done: in the bar over the rows, and in front of
+/// everything, since that bar is easily overlooked (`app.settle_refusals`).
+pub fn TableTab.refuse(mut t: app.TableTab, why: str) {
+    t.notice = why.clone()
+    t.passing = why.clone()
+    t.refused = why.clone()
+}
+
+/// Takes the reason away again: it may not hold any more.
+pub fn TableTab.unrefuse(mut t: app.TableTab) {
+    if !t.passing.is_empty() && t.notice == t.passing { t.notice = "" }
+    t.passing = ""
+}
+
+/// The same when it is the table that takes no changes, now or ever.
+pub fn TableTab.refuse_change(mut t: app.TableTab) {
+    let why = t.data.read_only.clone() ?? "Wait for the table to load"
+    t.refuse(why)
 }
 
 /// What a row on screen is, whatever its place; empty for a table without a key.
@@ -89,8 +111,8 @@ priv fn row_id(t: app.TableTab, row: u64) -> str {
     id
 }
 
-pub const ROWS_FIRST: str = "Loading… Nothing can be changed before the rows are here"
-pub const NO_ROWS_READ: str = "The rows could not be read, so nothing can be changed. Try again first"
+pub const ROWS_FIRST: str = "Loading… Editing is available when the rows arrive"
+pub const NO_ROWS_READ: str = "The rows could not be read. Reload before editing"
 
 /// Rebuilds what the grid shows: server values with staged changes on top.
 pub fn TableTab.refresh(mut t: app.TableTab) {
@@ -175,19 +197,22 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
     // Another page may be on its way: the marks are about the rows that are here.
     let here = t.here().query
     t.data.row_offset = here.page * here.page_size
+    t.data.more = if t.has_more { "More rows on the next page  →" } else { "" }
     t.data.sort = []
     for s in here.sort {
         if column_index(t.data.columns, s.column) is .Some(c) { t.data.sort.push(grid.SortKey { col: c, desc: s.descending }) }
     }
+    t.data.fixed = if t.meta is .Some(m) { model.fixed_reason(t.rel, m) } else { .None }
+    t.data.fixed_rows = t.base.len()
     t.data.read_only = if t.applying {
         .Some("Applying changes…")
     } else if t.locked {
         .Some("Read-only: this connection is read-only")
     } else if t.odd {
-        .Some("Read-only: this table is being changed, maybe by an open transaction. Reload once that is done")
+        .Some("Read-only: the table definition is changing, possibly in an open transaction. Reload when it finishes")
     } else {
         match t.meta {
-            .Some(m) => if model.editable(t.rel, m) { if t.columns_result is .Some { .None } else if t.failed is .Some { .Some(app.NO_ROWS_READ) } else { .Some(app.ROWS_FIRST) } } else { .Some(model.read_only_reason(t.rel, m)) }
+            .Some(_) => if model.insertable(t.rel) { if t.columns_result is .Some { .None } else if t.failed is .Some { .Some(app.NO_ROWS_READ) } else { .Some(app.ROWS_FIRST) } } else { .Some(model.read_only_reason(t.rel)) }
             .None => .Some("Loading…")
         }
     }
@@ -213,6 +238,23 @@ pub fn TableTab.here(t: app.TableTab) -> app.Asked {
 pub fn TableTab.filtered(t: app.TableTab) -> bool {
     let q = t.here().query
     !q.filters.is_empty() || !q.raw_where.trim().is_empty()
+}
+
+/// Whether what matches takes more than one page.
+pub fn TableTab.paged(t: app.TableTab) -> bool { t.has_more || t.here().query.page > 0 }
+
+/// Which rows are on screen and out of how many: exactly on the last page and once counted,
+/// else by the planner's guess, marked "~". A guess says nothing of a filter, and one that
+/// the rows on screen already contradict is not shown.
+pub fn TableTab.extent(t: app.TableTab) -> str {
+    let here = t.here().query
+    let from = here.page * here.page_size
+    let seen = from + t.base.len()
+    let range = "Rows ${app.grouped(from + 1)}–${app.grouped(seen)}"
+    if !t.has_more { return "$range of ${app.grouped(seen)}" }
+    if t.counted is .Some(n) && n > seen { return "$range of ${app.grouped(n)}" }
+    if !t.filtered() && t.estimate is .Some(n) && n > seen { return "$range of ~${app.grouped(n)}" }
+    "$range, more follow"
 }
 
 /// Puts a filter in the filter row, to be changed there.
@@ -293,7 +335,7 @@ pub fn retry_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
 
 /// The rows may be others by now, so their number is not known, whoever is counting them.
 pub fn TableTab.forget_count(mut t: app.TableTab) {
-    t.count = ""
+    t.counted = .None
     t.count_job = 0
 }
 
@@ -345,7 +387,7 @@ pub fn page_arrived(mut t: app.TableTab, result: dbcore.ResultSet) {
     t.loading = false
     if result.error is .Some(e) {
         t.error = e.message.clone()
-        if e.sqlstate == "25006" && t.guarded() { t.error.push(". This WHERE was not typed now, so it ran read-only: press Filter to run it as it is") }
+        if e.sqlstate == "25006" && t.guarded() { t.error.push(". This restored WHERE ran read-only. Press Filter to run it normally") }
         t.fall_back()
         if t.columns_result is .None { t.refresh() }
         return
@@ -376,7 +418,7 @@ pub fn page_arrived(mut t: app.TableTab, result: dbcore.ResultSet) {
         base.push(move row)
     }
     t.bad = [dbcore.CellPos { row: p.row, col: p.col - hidden } for p in result.invalid if p.row < take && p.col >= hidden]
-    if !t.bad.is_empty() { t.notice = "Some values are ${app.NOT_TEXT} and are shown as bytes: they cannot be edited, copied or exported" }
+    if !t.bad.is_empty() { t.notice = "Some values are ${app.NOT_TEXT} and are shown as bytes. They cannot be edited, copied or exported" }
     t.data.columns = move columns
     t.base = move base
     t.xmins = move xmins
@@ -396,7 +438,7 @@ pub fn next_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let last = w.tabs[i].table.base.len()
     if last == 0 { return }
     if w.tabs[i].table.key_is_bad(last - 1) {
-        w.tabs[i].table.notice = "Cannot page on: the last row's key is ${app.NOT_TEXT}. Sort by another column"
+        w.tabs[i].table.refuse("Cannot page on: the last row's key is ${app.NOT_TEXT}. Sort by another column")
         return
     }
     let key = key_of(w.tabs[i].table, last - 1)
@@ -417,7 +459,8 @@ pub fn prev_page(mut x: app.Ctx, mut w: app.Win, i: u64) {
 /// Why the cell may not be written, or `.None`.
 priv fn cell_refusal(t: app.TableTab, row: u64, col: u64) -> Option<str> {
     if t.applying { return .Some("Wait for the changes being applied") }
-    if row >= t.base.len() + t.staged.inserts.len() || col >= t.data.columns.len() { return .Some("That cell is no longer there") }
+    if row >= t.base.len() + t.staged.inserts.len() || col >= t.data.columns.len() { return .Some("That cell no longer exists") }
+    if row < t.base.len() && t.meta is .Some(m) && model.fixed_reason(t.rel, m) is .Some(why) { return .Some(why.clone()) }
     let name = t.data.columns[col].clone()
     if t.meta is .Some(m) {
         for c in m.columns {
@@ -428,7 +471,7 @@ priv fn cell_refusal(t: app.TableTab, row: u64, col: u64) -> Option<str> {
         let what = if app.bad_at(t.bad, row, col) { "this value" } else { "this row's key" }
         return .Some("Not editable: $what is ${app.NOT_TEXT}")
     }
-    if row < t.base.len() && t.staged.find(key_of(t, row)) is .Some(i) && t.staged.rows[i].delete { return .Some("This row is marked for deletion: take that back first") }
+    if row < t.base.len() && t.staged.find(key_of(t, row)) is .Some(i) && t.staged.rows[i].delete { return .Some("This row is marked for deletion. Undo that first") }
     .None
 }
 
@@ -467,7 +510,7 @@ pub fn TableTab.type_name_of(t: app.TableTab, column: str) -> str {
 /// Records a committed cell edit.
 pub fn stage_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
     if cell_refusal(t, row, col) is .Some(reason) {
-        t.notice = reason.clone()
+        t.refuse(reason)
         return
     }
     t.staged.remember()
@@ -480,7 +523,7 @@ pub fn stage_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
 /// only its own cell is put on screen again: there may be a thousand rows around it.
 pub fn type_cell(mut t: app.TableTab, row: u64, col: u64, value: Option<str>) {
     if cell_refusal(t, row, col) is .Some(reason) {
-        t.notice = reason.clone()
+        t.refuse(reason)
         return
     }
     t.staged.remember_typing("${row_id(t, row)} $col")
@@ -515,13 +558,16 @@ pub fn stage_values(mut t: app.TableTab, rows: Vec<u64>, cols: Vec<u64>, text: s
             }
         }
     }
-    t.notice = refused
+    if refused.is_empty() { t.notice = "" } else { t.refuse(refused) }
     if begun { t.refresh() }
 }
 
 /// Sets the cells to NULL as one change, leaving out those that cannot be.
 pub fn stage_nulls(mut t: app.TableTab, rows: Vec<u64>, cols: Vec<u64>) {
-    if !t.editable() { return }
+    if !t.editable() {
+        t.refuse_change()
+        return
+    }
     let refused = ""
     let begun = false
     for r in rows {
@@ -537,14 +583,23 @@ pub fn stage_nulls(mut t: app.TableTab, rows: Vec<u64>, cols: Vec<u64>) {
             }
         }
     }
-    t.notice = refused
+    if refused.is_empty() { t.notice = "" } else { t.refuse(refused) }
     if begun { t.refresh() }
 }
 
 /// Stages the rows, given top to bottom, for deletion; new rows among them are dropped.
 /// When every one of them is already marked, they are kept after all.
 pub fn delete_rows(mut t: app.TableTab, rows: Vec<u64>) {
-    if !t.editable() || rows.is_empty() { return }
+    if rows.is_empty() { return }
+    if !t.editable() {
+        t.refuse_change()
+        return
+    }
+    // Without a key nothing says which row is meant; those not saved yet can go.
+    if t.meta is .Some(m) && model.fixed_reason(t.rel, m) is .Some(why) && rows.any({ r => r < t.base.len() }) {
+        t.refuse("Not deleted. $why")
+        return
+    }
     t.notice = ""
     t.staged.remember()
     // Deleting again undoes it, but only when it would delete nothing new.
@@ -559,7 +614,7 @@ pub fn delete_rows(mut t: app.TableTab, rows: Vec<u64>) {
         k -= 1
         let row = rows[k]
         if row < t.base.len() && t.key_is_bad(row) {
-            t.notice = "Not deleted: the row's key is ${app.NOT_TEXT}"
+            t.refuse("Not deleted: the row's key is ${app.NOT_TEXT}")
         } else if row < t.base.len() {
             t.staged.set_delete(row_ref(t, row), fresh)
         } else if row - t.base.len() < t.staged.inserts.len() {
@@ -572,12 +627,12 @@ pub fn delete_rows(mut t: app.TableTab, rows: Vec<u64>) {
 /// Takes back the last staged change.
 pub fn undo(mut t: app.TableTab) {
     if t.applying {
-        t.notice = "Wait for the changes being applied"
+        t.refuse("Wait for the changes being applied")
         return
     }
     if !t.editable() { return }
     if !t.staged.undo() {
-        t.notice = "Nothing to undo"
+        t.refuse("Nothing to undo")
         return
     }
     t.conflict = []
@@ -588,12 +643,12 @@ pub fn undo(mut t: app.TableTab) {
 /// Makes the change again that undo took back.
 pub fn redo(mut t: app.TableTab) {
     if t.applying {
-        t.notice = "Wait for the changes being applied"
+        t.refuse("Wait for the changes being applied")
         return
     }
     if !t.editable() { return }
     if !t.staged.redo() {
-        t.notice = "Nothing to redo"
+        t.refuse("Nothing to redo")
         return
     }
     t.conflict = []
@@ -625,7 +680,7 @@ pub fn TableTab.touched(t: app.TableTab, rows: Vec<u64>, cols: Option<Vec<u64>>)
 pub fn revert(mut t: app.TableTab, rows: Vec<u64>, cols: Option<Vec<u64>>) {
     if t.applying || !t.editable() { return }
     if !t.touched(rows, cols) {
-        t.notice = "Nothing is staged there"
+        t.refuse("Nothing is staged there")
         return
     }
     t.staged.remember()
@@ -687,7 +742,7 @@ pub fn TableTab.mixed_defaults(t: app.TableTab, selection: grid.Selection) -> Op
         if left == 0 || left == rows.len() { continue }
         let name = t.data.columns[c].clone()
         if meta.columns.any({ info => info.name == name && left_to_server(meta, info) }) { continue }
-        return .Some("Not copied: some of the rows leave $name to its default, which plain text cannot say: pasted, it would be NULL. Copy those rows on their own, or as INSERT")
+        return .Some("Not copied: some rows leave $name to its default, which plain text cannot represent. Copy those rows separately, or as INSERT")
     }
     .None
 }
@@ -708,13 +763,16 @@ priv fn new_cells(t: app.TableTab, meta: model.TableMeta, source: Vec<model.Cell
 
 /// A new row, empty or a copy of the row `from`.
 pub fn add_row(mut t: app.TableTab, from: Option<u64>) {
-    if !t.editable() { return }
+    if !t.editable() {
+        t.refuse_change()
+        return
+    }
     let .Some(meta) = t.meta else { return }
     let cells: Vec<model.CellEdit> = []
     if from is .Some(row) {
         for p in t.bad {
             if p.row == row {
-                t.notice = "Not duplicated: the row holds a value that is ${app.NOT_TEXT}"
+                t.refuse("Not duplicated: the row holds a value that is ${app.NOT_TEXT}")
                 return
             }
         }
@@ -754,17 +812,17 @@ priv fn rows_of_text(t: app.TableTab, text: str) -> Vec<Vec<model.CellEdit>> {
 /// they would be inserted with defaults alone.
 pub fn paste_rows(mut t: app.TableTab, text: str) -> Option<(u64, u64)> {
     if !t.editable() {
-        t.notice = t.data.read_only.clone() ?? "Wait for the table to load"
+        t.refuse_change()
         return .None
     }
     let .Some(meta) = t.meta else { return .None }
     if text.is_empty() {
-        t.notice = "Nothing to paste: the clipboard holds no text"
+        t.refuse("Nothing to paste: the clipboard holds no text")
         return .None
     }
     let source = rows_of_text(t, text)
     if source.is_empty() {
-        t.notice = "Nothing to paste: copy whole rows first (click a row, cmd-C)"
+        t.refuse("Nothing to paste: copy whole rows first (click a row, cmd-C)")
         return .None
     }
     let ready: Vec<Vec<model.CellEdit>> = []
@@ -778,14 +836,14 @@ pub fn paste_rows(mut t: app.TableTab, text: str) -> Option<(u64, u64)> {
             }
             for k in 0..n {
                 if row[k].column == name {
-                    t.notice = "Not pasted: the copied rows have two columns named $name"
+                    t.refuse("Not pasted: the copied rows have two columns named $name")
                     return .None
                 }
             }
         }
         let cells = new_cells(t, meta, row)
         if cells.is_empty() {
-            t.notice = "Not pasted: the rows hold nothing for this table but columns that the database fills in"
+            t.refuse("Not pasted: the rows hold only columns that the database generates")
             return .None
         }
         ready.push(move cells)
@@ -794,8 +852,8 @@ pub fn paste_rows(mut t: app.TableTab, text: str) -> Option<(u64, u64)> {
     let n = ready.len()
     t.staged.remember()
     for cells in ready { t.staged.push_insert([model.CellEdit { column: c.column.clone(), value: c.value.clone() } for c in cells], "") }
-    let left = if unknown.is_empty() { "" } else { " Not in this table, left out: ${std.text.join(unknown, ", ")}." }
-    t.notice = if n == 1 { "1 new row staged.$left Review, then apply." } else { "$n new rows staged.$left Review, then apply." }
+    let left = if unknown.is_empty() { "" } else { "Columns not in this table, ignored: ${std.text.join(unknown, ", ")}." }
+    t.notice = if n == 1 { "1 new row staged.$left Review and apply." } else { "$n new rows staged.$left Review and apply." }
     t.refresh()
     .Some((first, first + n - 1))
 }
