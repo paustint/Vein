@@ -333,7 +333,8 @@ CloseWindow=key;ShowText=tab;ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab
 OpenCell=View cell value;SwapValue=tab;CellSave=key;CellNull=tab;CellEmpty=tab;CellFormat=tab;CellEscape=key;Find=Find and replace;FindText=field;FindStep=key;FindExact=tab;FindClose=key;ReplaceText=field;ReplaceOne=key;ReplaceAll=tab;ReadTheirs=tab;KeepTheirs=tab;KeepMine=tab
 NameText=field;NameAccept=key;FolderText=field;FolderAccept=key
 DumpPath=field;DumpCycleFormat=tab;DumpCycleContent=tab;DumpRun=tab;DumpStop=tab
-Browse=tab;ImportDelimiter=tab;ImportTarget=tab;DialogPath=field;Import=key;Export=tab;AlterPart=Drop column;TabDrag=Move tab;TabBy=Move tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab
+Browse=tab;ImportDelimiter=tab;ImportTarget=tab;DialogPath=field;Import=key;Export=tab;AlterPart=Drop column;TabDrag=Move tab;TabBy=Move tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab;ImportMapAt=tab
+ImportFind=field;ImportPickMove=key;ImportPickAccept=key;ImportPickClose=key;ImportGrid=tab
 DdlSchema=field;DdlTable=field;DdlName=field;DdlValue=field;DdlFlag=tab;DdlTree=tab;DdlRun=tab
 QueryLogText=field;QueryLogMove=key;QueryLogAccept=key;UseQuery=key
 CompleteText=field;CompleteMove=key;CompleteAccept=key;CompletePick=key;CompleteClose=key
@@ -502,7 +503,7 @@ test "[WIN-04] Tab reaches the form, the record sidebar and the buttons of every
         t.fill(gp_path(), "$here/in.csv")
         t.key(.Enter)
         let options = testkit.sheet().child("options")
-        gp_reaches(mut t, [gp_path(), options.child("header"), options.child("nulls"), options.child("nulltext"), testkit.sheet().child("plan").child("map0"), gp_dialog("import"), gp_dialog("close")])
+        gp_reaches(mut t, [gp_path(), options.child("header"), options.child("nulls"), options.child("nulltext"), app.target_id(0), gp_dialog("import"), gp_dialog("close")])
         t.key(.Escape)
         t.run_command("dump with pg_dump")
         let dump = testkit.sheet().child("options")

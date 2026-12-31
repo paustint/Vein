@@ -11,6 +11,7 @@ pub fn dialog_width(d: app.Dialog) -> f32 {
         .Columns { .. } => 280.0
         .Export { .. } => 660.0
         .Settings { .. } => 520.0
+        .Import { .. } => 900.0
         _ => app.CELL_W
     }
 }

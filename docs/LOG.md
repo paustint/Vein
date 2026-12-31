@@ -180,3 +180,14 @@ All five findings of `reviews/2026-12-30-codex-ddl-fixes-review.md` were real; i
 name, and a role denied `pg_control_system()` had its statements sent without any look at which database they reached. Found beside them: the palette's Rename and Drop schema
 never compared the server. Tests T1 to T5 in `testkit/review20_tests.blood`, seen failing with the fixes taken out. Changed on purpose: R55 denies the start time as well, since
 a server is now known by it.
+
+## 2026-12-30 import mapping and preview as tables
+The mapping is a bordered table; a press on the target cell opens a searchable list, and a column is skipped by its cross or cmd-Backspace. The preview is
+the data grid with 100 rows instead of 8 lines of `name=value`. Tests in `testkit/spec_tests.blood`. Looked at with `--headless-render` on the Mac.
+Full `blood test` on the Mac (PG 16 tools first on PATH): 677 of 679; `CAT-07` (fails without this change too) and `R`-restore-hidden in `review9_tests`
+(passed one run, failed another) remain. With Homebrew's pg_dump 19 on PATH four dump/restore tests also fail.
+
+## 2026-12-30 verified TLS for new remote connections, delimiter from more than one line
+`model.default_sslmode`: `verify-full` for another machine, `prefer` for localhost and sockets; the form follows the host until a mode is picked, saved or
+named by a URL. libpq and the pg tools get the system's authorities where there is no root file. The delimiter is the one the first 20 records agree on.
+Full `blood test` (PG 16 first on PATH): 680 of 682; `CAT-06` and `CAT-07` fail without these changes too.

@@ -142,3 +142,6 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - Postgres: names of `pg_catalog` are written without it even under an empty search path. A session whose path puts another schema before `pg_catalog` reads them differently.
 - Postgres: TRUNCATE CASCADE climbs from a partition's foreign key to the partitioned table (`conparentid`) and empties what refers to that. `LOCK TABLE` takes heirs along, `CREATE INDEX` does not.
 - Postgres: the right to call a function is checked when the statement starts, so `case when has_function_privilege(…)` does not spare one that is denied. Send it as a statement of its own, last.
+- A list opened from inside a dialog is cut off by the dialog's clip: draw it from `sheet`, over the dialog, at the press's coordinates.
+- `grid.draw` takes Tab for its cells: a grid inside a form sets `Data.tab_leaves`.
+- On macOS run the tests with `PG_BIN` and `PATH` pointing at `postgresql@16/bin`.

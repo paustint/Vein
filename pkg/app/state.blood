@@ -292,6 +292,8 @@ pub struct ConnForm {
     pub password: str = ""
     pub dbname: str = "postgres"
     pub sslmode: str = "prefer"
+    /// The mode was picked, saved or named by a URL: until then it follows the host.
+    pub ssl_chosen: bool = false
     pub sslrootcert: str = ""
     pub env: str = "dev"
     pub read_only: bool = false
@@ -1002,6 +1004,14 @@ pub enum Act {
     ImportJsonText
     /// Opens or closes the list of table columns for a file column.
     ImportMap { col: u64 }
+    /// The same from the pointer, with where the list is to hang.
+    ImportMapAt { col: u64, x: f32, y: f32 }
+    ImportFind { text: str }
+    ImportPickMove { delta: i64 }
+    ImportPickAccept
+    ImportPickClose
+    /// The grid that previews the file.
+    ImportGrid { msg: grid.Msg }
     ImportTarget { col: u64, name: str }
     ImportDelimiter
     ExportDialog
@@ -1260,7 +1270,7 @@ pub fn form_of(p: model.Profile) -> app.ConnForm {
         port: "${p.port}"
         user: p.user.clone()
         dbname: p.dbname.clone(), db_exact: p.dbname.clone()
-        sslmode: p.sslmode.clone()
+        sslmode: p.sslmode.clone(), ssl_chosen: true
         sslrootcert: p.sslrootcert.clone()
         env: p.env.clone()
         read_only: p.read_only

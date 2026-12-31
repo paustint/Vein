@@ -17,6 +17,15 @@ test "[CONN-02] a postgres URL fills a profile and keeps the password apart" {
     assert model.profile_from_url("mysql://x").is_none()
 }
 
+test "[CONN-04] a server elsewhere starts at verify-full, one on this machine at prefer" {
+    for host in ["", "localhost", "LocalHost", "127.0.0.1", "::1", "/var/run/postgresql"] { assert model.default_sslmode(host) == "prefer" }
+    for host in ["db.example", "10.0.0.5", "localhost.example", "127.example.com"] { assert model.default_sslmode(host) == "verify-full" }
+    for case in [("postgres://me@db.example/app", "verify-full"), ("postgres://me@localhost/app", "prefer"), ("postgres://me@db.example/app?sslmode=disable", "disable")] {
+        let .Some(pair) = model.profile_from_url(case.0) else { assert false; return }
+        assert pair.0.sslmode == case.1
+    }
+}
+
 test "[CONN-03] a masked password field keeps the real value through edits" {
     assert model.mask("s3é") == "•••"
     assert model.unmask("", "a") == "a"

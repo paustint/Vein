@@ -212,6 +212,32 @@ test "[CONN-04] the root certificate and SSL mode reach libpq, and its error sho
     }
 }
 
+test "[CONN-04] the SSL mode of a new connection follows the host until it is picked, and verify-full needs no file" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.fill(t.form("host"), "db.example.test")
+        assert t.s.app.windows[0].form.sslmode == "verify-full" && t.shows("trusted authorities")
+        t.fill(t.form("host"), "localhost")
+        assert t.s.app.windows[0].form.sslmode == "prefer" && !t.shows("trusted authorities")
+        t.choose("sslmode", "require")
+        t.fill(t.form("host"), "db.example.test")
+        assert t.s.app.windows[0].form.sslmode == "require"
+        // The test server's own CA is none the system trusts: it is refused, and for that,
+        // not for want of a file.
+        t.host.home = root.clone()
+        t.fill(t.form("port"), "54330")
+        t.fill(t.form("host"), "localhost")
+        t.fill(t.form("password"), testkit.PASSWORD)
+        t.choose("sslmode", "verify-full")
+        t.click(t.form("actions").child("connect"))
+        assert t.shows("certificate verify failed")
+    }
+}
+
 test "[CONN-06] startup SQL runs on every connect, and a failure says so" {
     provide { pq.Libpq, std.sys.Host } {
         tl_seed("dbx_tl_startup")

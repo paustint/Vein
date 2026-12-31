@@ -512,7 +512,7 @@ pub fn Host.perform(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.
     match move effect {
         .Db { command } => {
             // `~` in an export path is the shell's doing, and no shell reads it.
-            let command = expand_export(h, move command)
+            let command = system_root(h, expand_export(h, move command))
             let events: Vec<dbcore.Event> = []
             // With a file that is not there libpq may connect without checking anything.
             if command is .Connect { key, conninfo, .. } && missing_root(conninfo) is .Some(path) {
@@ -700,6 +700,32 @@ priv fn expand_export(h: host.Host, move command: dbcore.Command) -> dbcore.Comm
     }
 }
 
+/// libpq checks a certificate against `~/.postgresql/root.crt` and fails without one.
+/// Where there is none and no file was named, the system's own authorities are meant.
+priv fn needs_system_root(h: host.Host) -> bool needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Env.var_non_empty("PGSSLROOTCERT") is .None && !exists("${h.home}/.postgresql/root.crt")
+}
+
+/// `system` is OpenSSL's own store, which a Mac without Homebrew has none of: there it
+/// is the bundle macOS ships.
+priv fn system_store() -> str needs { std.sys.Fs } {
+    if !exists("/opt/homebrew/etc/openssl@3/cert.pem") && !exists("/usr/local/etc/openssl@3/cert.pem") && exists("/etc/ssl/cert.pem") { "/etc/ssl/cert.pem" } else { "system" }
+}
+
+priv fn system_root(h: host.Host, move command: dbcore.Command) -> dbcore.Command needs { std.sys.Env, std.sys.Fs } {
+    match move command {
+        .Connect { key, conninfo, label } => {
+            let info = move conninfo
+            if info.contains("sslmode='verify-full'") && !info.contains("sslrootcert='") && needs_system_root(h) {
+                let store = system_store()
+                info.push(" sslrootcert='$store'")
+            }
+            .Connect { key, conninfo: move info, label: move label }
+        }
+        other => other
+    }
+}
+
 /// The root certificate file a connection names, when it is not there.
 priv fn missing_root(conninfo: str) -> Option<str> needs { std.sys.Fs } {
     let from: Option<u64> = try conninfo.find("sslrootcert='")
@@ -850,6 +876,10 @@ priv fn start_tool(mut h: host.Host, win: u64, run: u64, program: str, args: Vec
     for e in extra {
         let eq: Option<u64> = try e.find("=~/")
         if e.starts_with("PGSSL") && eq is .Some(at) { env.push("${e[0..at]}=${expand(h, e[at + 1..e.len()].clone())}") } else { env.push(e.clone()) }
+    }
+    if env.contains("PGSSLMODE=verify-full") && !env.any({ e => e.starts_with("PGSSLROOTCERT=") }) && needs_system_root(h) {
+        let store = system_store()
+        env.push("PGSSLROOTCERT=$store")
     }
     if !password.is_empty() { env.push("PGPASSWORD=$password") }
     let script = "run \"$$@\""

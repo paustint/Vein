@@ -26,7 +26,8 @@ The seven of the review of the COPY import and the lock waits are fixed too, wit
 The five of the review of those are fixed as well (`reviews/2026-12-30-codex-import-fixes-review.md`, tests F1 to F5, most in `testkit/review18_tests.blood`).
 The six of the review of editing in Structure are fixed as well, with five more found in the other dialogs (`reviews/2026-12-30-codex-structure-review.md`, tests S1 to S9, most in `testkit/review19_tests.blood`).
 The five of the review of those fixes are fixed too (`reviews/2026-12-30-codex-ddl-fixes-review.md`, tests in `testkit/review20_tests.blood`).
-Newest: columns and indexes changed from Structure (`pkg/app/structure.blood`, `ddl.blood`), tabs that can be dragged, and a light set of colours beside the dark one (`theme.Colors`; `VEIN_LIGHT=1` for screenshots).
+Newest: a new connection to another machine starts at `verify-full` (one on this machine at `prefer`), checked against the system's
+authorities where no root certificate is named; the CSV delimiter is told from the first records. Before that: the import dialog maps columns in a table with a searchable list and previews 100 rows in the grid. Before that: columns and indexes changed from Structure (`pkg/app/structure.blood`, `ddl.blood`), tabs that can be dragged, and a light set of colours beside the dark one (`theme.Colors`; `VEIN_LIGHT=1` for screenshots).
 Before that: SSH port and key file in the form, value lists for boolean, enum and date cells (`pkg/app/values.blood`), waiting for locks out loud (`pkg/app/locks.blood`)
 and CSV files of any size straight into a table with COPY (`pkg/app/copy_in.blood`, `pkg/runtime/import.blood`, `pkg/sqltext/csv_copy.blood`).
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
@@ -47,6 +48,7 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
   About half is the software renderer. Measure on the Mac.
 
 ## Known limits
+- On the Mac: `CAT-07` fails, a restore test in `review9_tests` fails now and then, and four dump/restore tests fail when `pg_dump` is version 19.
 - Query export streams the full result only for a single read-only statement; otherwise the rows kept.
 - A table export without a sort has no `ORDER BY`.
 - In manual commit, `commit; delete ...` run as one batch autocommits the delete (production asks first).
@@ -88,7 +90,8 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 
 - An export or import that keeps the values of a `GENERATED ALWAYS` identity does not move its sequence (it says so).
 - CSV is written as it is: a spreadsheet may take a text that begins with `=` for a formula.
-- Which SSL mode a session really negotiated is not shown, and new connections start at `prefer`.
+- Which SSL mode a session really negotiated is not shown, and connections saved before keep the mode they had.
+- pg_dump and friends older than 16 do not know `sslrootcert=system`; no test covers what they are told where no certificate is named.
 - Large cells and wide sparse JSON files have no memory limit. See the Outcome of the bug hunt for the hardening left open.
 
 ## Next

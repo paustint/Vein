@@ -276,7 +276,7 @@ test "[IO-04] R65 JSON columns take a JSON file's strings as JSON" {
         let dialog = testkit.sheet()
         t.fill(dialog.child("path"), "$root/doc.json")
         t.key(.Enter)
-        assert t.shows("body=\"123\"")
+        assert t.previewed().contains("body=\"123\"")
         t.click(dialog.child("actions").child("import"))
         assert r4_staged(t) == 3
         r4_apply(mut t)

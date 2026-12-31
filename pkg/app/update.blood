@@ -602,11 +602,16 @@ priv fn apply_url(mut w: app.Win) {
     }
     // What the form asked of the connection is not given up without a word.
     let was = w.form.sslmode.trim().clone()
-    if app.sslmode_strength(was) > app.sslmode_strength(form.sslmode) {
-        if model.url_names_sslmode(w.form.url) {
+    let named = model.url_names_sslmode(w.form.url)
+    let chosen = w.form.ssl_chosen
+    // A mode nobody picked only followed the host, and goes on doing so.
+    form.ssl_chosen = named || chosen
+    if (named || chosen) && app.sslmode_strength(was) > app.sslmode_strength(form.sslmode) {
+        if named {
             notes.push("SSL mode was $was and is ${form.sslmode} now, as the URL says")
         } else {
             form.sslmode = was.clone()
+            form.ssl_chosen = true
             if form.sslrootcert.is_empty() { form.sslrootcert = w.form.sslrootcert.clone() }
             notes.push("SSL mode stays $was: the URL names none")
         }
@@ -1467,6 +1472,38 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
         .Progress { job, done, total, sent, .. } => app.copy_went_on(mut s.ctx, mut s.windows[i], job, done, total, sent)
         .Logged { .. } => {}
     }
+}
+
+/// Changes the open import's plan without reading the file again.
+priv fn with_plan(mut w: app.Win, body: |mut app.ImportPlan, Vec<str>| -> ()) {
+    let .Some(plan) = std.mem.replace(mut w.import_plan, .None) else { return }
+    let p = move plan
+    let targets: Vec<str> = if w.find_tab(p.tab) is .Some(t) { [n.clone() for n in w.tabs[t].table.data.columns] } else { [] }
+    body(mut p, targets)
+    w.import_plan = .Some(move p)
+}
+
+priv fn open_column_list(mut w: app.Win, col: u64, x: f32, y: f32, mut cmds: ui.Cmds<app.Msg>) {
+    with_plan(mut w, { mut p, targets => app.open_pick(mut p, targets, col, x, y) })
+    if w.import_plan is .Some(p) && p.picking.is_some() { cmds.focus(app.column_find_id()) }
+}
+
+/// The preview's grid only scrolls, selects and widens: there is nothing in it to change.
+priv fn preview_message(mut x: app.Ctx, mut w: app.Win, move msg: grid.Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(plan) = std.mem.replace(mut w.import_plan, .None) else { return }
+    let p = move plan
+    let effects = grid.update(mut p.view, move msg, p.preview)
+    for f in move effects {
+        match move f {
+            .Focus { id } => cmds.focus(id)
+            .Cursor { shape } => {
+                w.pointer = shape
+                x.outbox.push(app.Effect.SetCursor { win: w.id, shape })
+            }
+            _ => {}
+        }
+    }
+    w.import_plan = .Some(move p)
 }
 
 priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Msg, mut cmds: ui.Cmds<app.Msg>) {
@@ -2435,7 +2472,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .UsualFolder => s.ctx.outbox.push(app.Effect.TryScratch { win: s.windows[i].id, path: "" })
         .ScratchReady { path, standard, error } => app.folder_ready(mut s, i, path, standard, error)
         .FormName { text } => s.windows[i].form.name = move text
-        .FormHost { text } => s.windows[i].form.host = move text
+        .FormHost { text } => {
+            if !s.windows[i].form.ssl_chosen { s.windows[i].form.sslmode = model.default_sslmode(text) }
+            s.windows[i].form.host = move text
+        }
         .FormPort { text } => s.windows[i].form.port = move text
         .FormUser { text } => s.windows[i].form.user = move text
         .FormPassword { text } => {
@@ -2448,7 +2488,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             s.windows[i].form.password_typed = true
         }
         .FormDbname { text } => s.windows[i].form.dbname = move text
-        .FormSslmode { text } => s.windows[i].form.sslmode = move text
+        .FormSslmode { text } => {
+            s.windows[i].form.sslmode = move text
+            s.windows[i].form.ssl_chosen = true
+        }
         .FormRootCert { text } => s.windows[i].form.sslrootcert = move text
         .FormFolder { text } => s.windows[i].form.folder = move text
         .FormStartup { text } => s.windows[i].form.startup_sql = move text
@@ -2591,7 +2634,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .RefreshSchema { oid } => refresh_schema(mut s.ctx, mut s.windows[i], oid)
         .FormMenu { menu } => s.windows[i].form_menu = if s.windows[i].form_menu == menu { app.FormMenu.Closed } else { menu }
         .ToggleAdvanced => s.windows[i].form.advanced = !s.windows[i].form.advanced
-        .PickSslmode { mode } => s.windows[i].form.sslmode = move mode
+        .PickSslmode { mode } => {
+            s.windows[i].form.sslmode = move mode
+            s.windows[i].form.ssl_chosen = true
+        }
         .PickEnv { env } => s.windows[i].form.env = move env
         .PickColour { name } => s.windows[i].form.colour = if s.windows[i].form.colour == name { "" } else { move name }
         .EditConnection { open } => s.windows[i].editing_connection = open
@@ -3033,7 +3079,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
         }
         .ImportDelimiter => app.edit_import(mut s.windows[i], { mut p => app.next_separator(mut p) })
-        .ImportTarget { col, name } => app.edit_import(mut s.windows[i], { mut p => app.set_target(mut p, col, name) })
+        .ImportTarget { col, name } => {
+            app.edit_import(mut s.windows[i], { mut p => app.set_target(mut p, col, name) })
+            cmds.focus(app.target_id(col))
+        }
         .DialogPath { text } => {
             if s.windows[i].copying() != 0 { return }
             if dialog_path(s.windows[i]) is .Some(pair) {
@@ -3060,19 +3109,41 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .ImportNullText { text } => app.edit_import(mut s.windows[i], { mut p => p.null_text = text.clone() })
         .ImportEmptyIsNull => app.edit_import(mut s.windows[i], { mut p => p.empty_is_null = !p.empty_is_null })
         .ImportJsonText => app.edit_import(mut s.windows[i], { mut p => p.json_text = !p.json_text })
-        .ImportMap { col } => {
-            let .Some(plan) = std.mem.replace(mut s.windows[i].import_plan, .None) else { return }
-            let p = move plan
-            p.picking = if p.picking == .Some(col) { .None } else { .Some(col) }
-            s.windows[i].import_plan = .Some(move p)
+        .ImportMap { col } => open_column_list(mut s.windows[i], col, -1.0, -1.0, mut cmds)
+        .ImportMapAt { col, x, y } => open_column_list(mut s.windows[i], col, x, y, mut cmds)
+        .ImportFind { text } => with_plan(mut s.windows[i], { mut p, _ => if p.picking is .Some(k) { p.picking = .Some(app.ColumnPick { col: k.col, x: k.x, y: k.y, find: text.clone() }) } })
+        .ImportPickMove { delta } => with_plan(mut s.windows[i], { mut p, targets =>
+            if p.picking is .Some(k) {
+                let n = app.column_choices(k, targets).len()
+                let lit = if delta < 0 { k.lit - std.num.min(k.lit, 1) } else if k.lit + 1 < n { k.lit + 1 } else { k.lit }
+                p.picking = .Some(app.ColumnPick { col: k.col, x: k.x, y: k.y, find: k.find.clone(), lit })
+            }
+        })
+        .ImportPickAccept => {
+            let chosen: Option<(u64, str)> = .None
+            if s.windows[i].import_plan is .Some(p) && p.picking is .Some(k) && s.windows[i].find_tab(p.tab) is .Some(t) {
+                let found = app.column_choices(k, s.windows[i].tabs[t].table.data.columns)
+                if k.lit < found.len() { chosen = .Some((k.col, found[k.lit].clone())) }
+            }
+            if chosen is .Some(c) { act_on(mut s, i, .ImportTarget { col: c.0, name: c.1.clone() }, mut cmds) }
         }
+        .ImportPickClose => {
+            let col: Option<u64> = .None
+            if s.windows[i].import_plan is .Some(p) && p.picking is .Some(k) { col = .Some(k.col) }
+            with_plan(mut s.windows[i], { mut p, _ => p.picking = .None })
+            if col is .Some(c) { cmds.focus(app.target_id(c)) }
+        }
+        .ImportGrid { msg } => preview_message(mut s.ctx, mut s.windows[i], move msg, mut cmds)
         .Export { format } => export(mut s.ctx, mut s.windows[i], format)
         .ImportLoaded { tab, run, text, size, mark, partial } => {
             if run != s.windows[i].import_run || !(s.windows[i].dialog is .Import { .. }) { return }
             let .Some(pair) = dialog_path(s.windows[i]) else { return }
             let .Some(t) = s.windows[i].find_tab(tab) else { return }
             if pair.0 != tab { return }
-            let plan = app.new_plan(tab, pair.1.trim().clone(), text, s.windows[i].tabs[t].table.data.columns, s.windows[i].tabs[t].table.json_columns(), size, mark, partial)
+            let data = s.windows[i].tabs[t].table.data
+            let numeric: Vec<str> = []
+            for c in 0..data.columns.len() { if data.is_numeric(c) { numeric.push(data.columns[c].clone()) } }
+            let plan = app.new_plan(tab, pair.1.trim().clone(), text, s.windows[i].tabs[t].table.data.columns, s.windows[i].tabs[t].table.json_columns(), size, mark, partial, move numeric)
             plan.aim = app.aim_at(s.windows[i], t)
             s.windows[i].dialog = .Import { tab, path: pair.1.clone(), error: plan.error.clone() }
             s.windows[i].import_plan = .Some(move plan)

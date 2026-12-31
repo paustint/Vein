@@ -150,6 +150,13 @@ pub fn Profile.url(p: model.Profile) -> str {
     sqltext.format_postgres_url(params)
 }
 
+/// The SSL mode a new connection starts with: a server elsewhere has to prove who it is
+/// (certificate and name); one on this machine is used as it comes.
+pub fn default_sslmode(host: str) -> str {
+    let h = std.text.ascii_lower_str(host.trim().clone())
+    if h.is_empty() || h == "localhost" || h == "127.0.0.1" || h == "::1" || h.starts_with("/") { "prefer" } else { "verify-full" }
+}
+
 /// Reads a `postgres://` URL into a profile and its password (CONN-02).
 pub fn profile_from_url(url: str) -> Option<(model.Profile, str)> {
     let parsed: Option<sqltext.ConnParams> = try sqltext.parse_postgres_url(url.trim().clone())
@@ -159,6 +166,7 @@ pub fn profile_from_url(url: str) -> Option<(model.Profile, str)> {
     if c.port is .Some(port) { profile.port = port.to_u64() }
     if !c.user.is_empty() { profile.user = c.user.clone() }
     if !c.dbname.is_empty() { profile.dbname = c.dbname.clone() }
+    profile.sslmode = model.default_sslmode(profile.host)
     for param in c.params {
         if param.key == "sslmode" { profile.sslmode = param.value.clone() }
         if param.key == "sslrootcert" { profile.sslrootcert = param.value.clone() }

@@ -681,9 +681,12 @@ test "[CONN-04] a URL does not weaken the SSL mode without saying so, and one th
         t.run_command("fill form from url")
         assert t.s.app.windows[0].form.sslmode == "verify-full"
         // One that names no mode leaves the stronger one that is there.
+        t.fill(t.form("url"), "postgres://me@localhost/shop")
+        t.run_command("fill form from url")
+        assert t.s.app.windows[0].form.sslmode == "verify-full" && t.shows("SSL mode stays verify-full")
         t.fill(t.form("url"), "postgres://me@other.test/shop")
         t.run_command("fill form from url")
-        assert t.s.app.windows[0].form.sslmode == "verify-full" && t.s.app.windows[0].form.host == "other.test" && t.shows("SSL mode stays verify-full")
+        assert t.s.app.windows[0].form.sslmode == "verify-full" && t.s.app.windows[0].form.host == "other.test"
         for query in ["sslmode=disable&ssl=true", "sslmode=verify-full&sslmode=require"] {
             t.fill(t.form("url"), "postgres://me@bad.test/shop?$query")
             t.run_command("fill form from url")

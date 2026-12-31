@@ -271,6 +271,64 @@ test "[SQL-02] scratch folders: create, write in, move into, rename and delete" 
 
 priv fn sp_import(name: str) -> ui.Id { testkit.sheet().child(name) }
 
+test "[IO-04] what stands between the fields is told from the first records, not the first line alone" {
+    let cases: Vec<(str, u8)> = [("a,b\n1,2\n", ','), ("price, EUR;name\n1;x\n2;y\n", ';'), ("a;b\n1,5;2,0\n3,1;4\n", ';'), ("a\tb\n1,000\t2\n", '\t'), ("x|y\n\"a,b\"|2\n", '|'), ("a;b;c,d\n", ';'), ("\"a;b\",c\n\"1\n2;3\",4\n", ','), ("one\n1\n", ',')]
+    for case in cases {
+        let p = app.new_plan(0, "in.csv", case.0, [])
+        assert p.separator() == case.1
+    }
+}
+
+test "[IO-04] the mapping is chosen from a list by click or keyboard, and a column skipped by its button or cmd-Backspace" {
+    provide { pq.Libpq, std.sys.Host } {
+        sp_seed("dbx_sp_mapping")
+        testkit.exec("dbx_sp_mapping", "create table shop.person(id int primary key, name text, city text)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let text = std.bytes.Bytes.new()
+        text.push_str("id,who,city\n")
+        for n in 0..150u64 { text.push_str("$n,p$n,x\n") }
+        std.sys.Fs.write("$root/many.csv", std.bytes.Bytes.into_vec(move text))?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_sp_mapping")
+        t.click_schema("shop")
+        t.click_table("person")
+        t.more("import")
+        t.fill(sp_import("path"), "$root/many.csv")
+        t.key(.Enter)
+        assert t.shows("First 100 of 150 rows")
+        assert std.text.split(t.previewed(), "\n").len() == 100
+        assert t.w.rect_of(app.preview_id().child("grid")).is_some()
+        // Type to find, Return takes the first that matches.
+        t.click(app.target_id(1))
+        assert ui.Scene.focused(t.w) == app.column_find_id()
+        t.type_text("nam")
+        t.key(.Enter)
+        assert t.mapped().contains("who  →  name") && t.previewed().contains("id=0   name=p0   city=x")
+        // Escape closes the list and leaves the dialog.
+        t.click(app.target_id(1))
+        t.key(.Escape)
+        assert t.w.rect_of(app.column_find_id()).is_none() && t.s.app.windows[0].dialog is .Import { .. }
+        // cmd-Backspace in the list skips.
+        t.click(app.target_id(1))
+        t.key(.Backspace, ui.Mods { cmd: true })
+        assert t.mapped().contains("who  →  Skip") && !t.previewed().contains("name=")
+        // The arrows move from what is chosen now.
+        t.click(app.target_id(1))
+        t.key(.Down)
+        t.key(.Down)
+        t.key(.Enter)
+        assert t.mapped().contains("who  →  name")
+        // On the cell itself, without opening it, and by the cross beside it.
+        t.key(.Backspace, ui.Mods { cmd: true })
+        assert t.mapped().contains("who  →  Skip")
+        t.click(testkit.sheet().child("mapping").child("plan").child("r2").child("drop").child("x"))
+        assert t.mapped().contains("city  →  Skip") && std.text.split(t.previewed(), "\n")[0] == "id=0"
+    }
+}
+
 test "[IO-04] import with preview, column mapping and NULL control, one transaction, errors by line" {
     provide { pq.Libpq, std.sys.Host } {
         sp_seed("dbx_sp_import")
@@ -290,16 +348,17 @@ test "[IO-04] import with preview, column mapping and NULL control, one transact
         t.fill(sp_import("path"), "$root/people.csv")
         t.key(.Enter)
         // Names match without regard to case; the rest are left for the user.
-        assert t.shows("ID  →  id") && t.shows("full name  →  (leave out)") && t.shows("First 3 of 3 rows")
-        assert t.shows("note=NULL") && t.shows("note=''")
-        t.click(sp_import("plan").child("map1"))
-        t.click(sp_import("plan").child("to1").child("to-name"))
-        assert t.shows("full name  →  name")
-        assert t.shows("name=''")
+        assert t.mapped().contains("ID  →  id") && t.mapped().contains("full name  →  Skip") && t.shows("All 3 rows")
+        assert t.shows("File column") && t.shows("Table column") && t.shows("Skip")
+        assert t.previewed().contains("note=NULL") && t.previewed().contains("note=''")
+        t.click(app.target_id(1))
+        t.click(app.column_option_id("to-name"))
+        assert t.mapped().contains("full name  →  name")
+        assert t.previewed().contains("name=''")
         // "NA" means NULL instead of the empty field.
         t.click(sp_import("options").child("nulltext"))
         t.type_text("NA")
-        assert t.shows("name=NULL   note=NULL") && t.shows("name=''   note=''")
+        assert t.previewed().contains("name=NULL   note=NULL") && t.previewed().contains("name=''   note=''")
         t.click(sp_import("actions").child("import"))
         assert t.s.app.windows[0].tabs[0].table.staged.count() == 3
         assert testkit.query("dbx_sp_import", "select count(*) from shop.person").rows[0][0] == .Some("0")
@@ -326,9 +385,9 @@ test "[IO-04] import with preview, column mapping and NULL control, one transact
         t.more("import")
         t.fill(sp_import("path"), "$root/people.json")
         t.key(.Enter)
-        assert t.shows("name=''")
+        assert t.previewed().contains("name=''")
         t.click(sp_import("options").child("empty"))
-        assert !t.shows("name=''") && t.shows("name=NULL")
+        assert !t.previewed().contains("name=''") && t.previewed().contains("name=NULL")
         t.click(sp_import("options").child("empty"))
         t.click(sp_import("actions").child("import"))
         t.cmd('s')

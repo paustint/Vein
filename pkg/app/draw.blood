@@ -37,6 +37,8 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
         v.key(.Escape, ui.Mods {}, .FormMenu { menu: .Closed })
     } else if w.palette.is_some() {
         v.key(.Escape, ui.Mods {}, .ClosePalette)
+    } else if w.import_plan is .Some(p) && p.picking.is_some() {
+        v.key(.Escape, ui.Mods {}, .ImportPickClose)
     } else if !(w.dialog is .Closed) {
         v.key(.Escape, ui.Mods {}, .CloseDialog)
     } else if w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && w.tabs[w.active].table.filter_menu != .Closed {
@@ -341,11 +343,12 @@ priv fn sheet(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         if hangs { backdrop(mut v, .CloseDialog) }
         let pad = if hangs { ui.Insets { left: 0.0, top: under_toolbar(w), right: beside_record(w), bottom: 0.0, specified: true } } else { ui.Insets { left: 0.0, top: 64.0, right: 0.0, bottom: 0.0, specified: true } }
         v.row("middle", ui.Box { h: .Hug, justify: if hangs { .End } else { .Center }, pad }) { mut v =>
-            v.col("dialog", ui.Box { w: .Fixed(app.dialog_width(w.dialog)), h: .Hug, max_h: std.f32.max(v.vp().h - 110.0, 200.0), gap: if hangs { 6.0 } else { 10.0 }, pad: ui.Insets.all(if hangs { 8.0 } else { 20.0 }), style: panel }) { mut v =>
+            v.col("dialog", ui.Box { w: .Fixed(std.f32.min(app.dialog_width(w.dialog), v.vp().w - 32.0)), h: .Hug, max_h: std.f32.max(v.vp().h - 110.0, 200.0), gap: if hangs { 6.0 } else { 10.0 }, pad: ui.Insets.all(if hangs { 8.0 } else { 20.0 }), style: panel }) { mut v =>
                 app.dialog(s, i, l, mut v)
             }
             v.describe_dialog()
         }
+        if w.dialog is .Import { .. } && w.current_plan() { app.column_picker(w, l, mut v) }
     }
 }
 

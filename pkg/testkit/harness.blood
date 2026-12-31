@@ -371,6 +371,29 @@ pub fn Harness.click_table(mut t: testkit.Harness, name: str) needs { pq.Libpq, 
     t.click(testkit.side("r$oid"))
 }
 
+/// The import's mapping, a line for each column of the file: "from  →  to".
+pub fn Harness.mapped(t: testkit.Harness) -> str {
+    let .Some(p) = t.s.app.windows[t.window()].import_plan else { return "" }
+    let lines: Vec<str> = []
+    for c in 0..p.columns.len() { lines.push("${p.columns[c]}  →  ${if p.mapping[c].is_empty() { "Skip" } else { p.mapping[c].clone() }}") }
+    std.text.join(lines, "\n")
+}
+
+/// What the import's preview grid holds, a line a row: "name=value", NULL, or '' for empty.
+pub fn Harness.previewed(t: testkit.Harness) -> str {
+    let .Some(p) = t.s.app.windows[t.window()].import_plan else { return "" }
+    let lines: Vec<str> = []
+    for row in p.preview.rows {
+        let cells: Vec<str> = []
+        for c in 0..row.len() {
+            let value = match row[c] { .None => "NULL", .Some(x) => if x.is_empty() { "''" } else { x.clone() } }
+            cells.push("${p.preview.columns[c]}=$value")
+        }
+        lines.push(std.text.join(cells, "   "))
+    }
+    std.text.join(lines, "\n")
+}
+
 /// The grid of the active tab.
 pub fn Harness.grid_id(t: testkit.Harness) -> ui.Id {
     let tab = t.active_tab()

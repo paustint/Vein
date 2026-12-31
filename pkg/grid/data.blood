@@ -56,6 +56,8 @@ pub struct Data {
     pub rev: u64 = 0
     /// cmd-F looks through these rows, instead of being left to the application.
     pub searched: bool = false
+    /// Tab moves on past the grid instead of through its cells, for one that is only read.
+    pub tab_leaves: bool = false
 }
 
 pub fn Data.is_numeric(d: grid.Data, col: u64) -> bool { col < d.numeric.len() && d.numeric[col] }

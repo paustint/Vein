@@ -6,7 +6,19 @@ namespace app
 @derive(Copy, Eq)
 pub enum NullRule { Unquoted, Quoted, Never }
 
-pub const PREVIEW_ROWS: u64 = 8
+/// Rows of the file shown before it is staged.
+pub const PREVIEW_ROWS: u64 = 100
+
+/// The list of table columns, open for one file column.
+pub struct ColumnPick {
+    pub col: u64
+    /// Where the list hangs, in the window.
+    pub x: f32
+    pub y: f32
+    pub find: str = ""
+    /// The lit choice, which Return takes.
+    pub lit: u64 = 0
+}
 
 pub struct ImportPlan {
     pub tab: u64
@@ -22,15 +34,17 @@ pub struct ImportPlan {
     pub json_text: bool = false
     /// Column names in the file.
     pub columns: Vec<str> = []
-    /// The first rows, as they would be staged.
-    pub sample: Vec<Vec<Option<str>>> = []
+    /// The first rows as they would be staged, under the table's names, and the grid showing them.
+    pub preview: grid.Data = grid.Data {}
+    pub view: grid.State
+    /// Table columns that are shown right aligned.
+    priv numeric: Vec<str> = []
     pub total: u64 = 0
     /// Table column each file column goes to; empty to leave it out.
     pub mapping: Vec<str> = []
     /// Set by hand; else what the file's name and first line say.
     pub delimiter: Option<u8> = .None
-    /// The file column whose list of table columns is open.
-    pub picking: Option<u64> = .None
+    pub picking: Option<app.ColumnPick> = .None
     /// Table columns that hold JSON: a JSON file's strings stay JSON for them.
     priv json: Vec<str> = []
     pub error: str = ""
@@ -57,17 +71,53 @@ priv fn ImportPlan.fills_json(p: app.ImportPlan) -> bool { p.mapping.any({ m => 
 pub fn ImportPlan.separator(p: app.ImportPlan) -> u8 {
     if p.delimiter is .Some(d) { return d }
     if std.text.ascii_lower_str(p.path.clone()).ends_with(".tsv") { return '\t' }
-    // The first line has one of them and no comma: spreadsheets of many countries write `;`.
-    let first = ""
-    for line in p.text.lines() {
-        first = line.clone()
-        break
+    likely_separator(p.text)
+}
+
+/// Records looked at to tell what stands between the fields.
+priv const SNIFF_RECORDS: u64 = 20
+
+/// The one of `, ; tab |` that the first record has and that the records after it have
+/// as often: a comma inside `price, EUR` or `1,5` does not win over the real one.
+/// Between equals the one that makes more columns, then the order above.
+priv fn likely_separator(text: str) -> u8 {
+    let best: u8 = ','
+    let best_alike: u64 = 0
+    let best_count: u64 = 0
+    let marks: Vec<u8> = [',', ';', '\t', '|']
+    for d in marks {
+        let first: u64 = 0
+        let alike: u64 = 0
+        let seen: u64 = 0
+        let count: u64 = 0
+        let quoted = false
+        let blank = true
+        let i: u64 = 0
+        while i <= text.len() && seen < SNIFF_RECORDS {
+            let end = i == text.len()
+            let c = if end { '\n' } else { text.byte(i) }
+            i += 1
+            if c == '"' { quoted = !quoted }
+            if c == '\n' && (end || !quoted) {
+                if !blank {
+                    if seen == 0 { first = count }
+                    if count == first { alike += 1 }
+                    seen += 1
+                }
+                count = 0
+                blank = true
+                continue
+            }
+            if c != '\r' { blank = false }
+            if c == d && !quoted { count += 1 }
+        }
+        if first > 0 && (alike > best_alike || (alike == best_alike && first > best_count)) {
+            best = d
+            best_alike = alike
+            best_count = first
+        }
     }
-    if first.contains(",") { return ',' }
-    if first.contains(";") { return ';' }
-    if first.contains("\t") { return '\t' }
-    if first.contains("|") { return '|' }
-    ','
+    best
 }
 
 pub fn next_separator(mut p: app.ImportPlan) {
@@ -114,8 +164,9 @@ pub fn reparse(mut p: app.ImportPlan, targets: Vec<str>) {
         .Err(reason) => {
             p.error = reason.clone()
             p.columns = []
-            p.sample = []
+            p.preview = grid.Data {}
             p.mapping = []
+            p.picking = .None
             p.total = 0
         }
         .Ok(table) => {
@@ -123,22 +174,77 @@ pub fn reparse(mut p: app.ImportPlan, targets: Vec<str>) {
             let same = p.columns.len() == table.columns.len()
             if same { for i in 0..p.columns.len() { if p.columns[i] != table.columns[i] { same = false } } }
             p.total = table.rows.len()
-            p.sample = [table.rows[r].clone() for r in 0..std.num.min(table.rows.len(), app.PREVIEW_ROWS)]
             if !same {
                 p.picking = .None
                 p.mapping = [guess(targets, c) for c in table.columns]
                 p.columns = [c.clone() for c in table.columns]
                 // Which values stay JSON is only known now.
-                if p.is_json() && p.mapping.any({ m => p.json.contains(m) }) { app.reparse(mut p, targets) }
+                if p.is_json() && p.mapping.any({ m => p.json.contains(m) }) {
+                    app.reparse(mut p, targets)
+                    return
+                }
             }
+            show_preview(mut p, table)
         }
     }
 }
 
-pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>, move json: Vec<str> = [], size: u64 = 0, mark: str = "", partial: bool = false) -> app.ImportPlan {
-    let p = app.ImportPlan { tab, path: path.clone(), text: text.clone(), json: move json, size, mark: mark.clone(), partial, direct: partial }
+/// The columns that go somewhere, under the names they go to.
+priv fn show_preview(mut p: app.ImportPlan, table: sqltext.ImportTable) {
+    let cols: Vec<u64> = []
+    for c in 0..p.mapping.len() { if !p.mapping[c].is_empty() { cols.push(c) } }
+    let rows: Vec<Vec<Option<str>>> = []
+    for r in 0..std.num.min(table.rows.len(), app.PREVIEW_ROWS) {
+        let row: Vec<Option<str>> = []
+        for c in cols { row.push(if c < table.rows[r].len() { table.rows[r][c].clone() } else { .None }) }
+        rows.push(move row)
+    }
+    let names: Vec<str> = [p.mapping[c].clone() for c in cols]
+    let same = names.len() == p.preview.columns.len() && std.text.join(names, "\n") == std.text.join(p.preview.columns, "\n")
+    let numeric: Vec<bool> = [p.numeric.contains(n) for n in names]
+    p.preview = grid.Data { columns: move names, numeric: move numeric, rows: move rows, read_only: .Some("This is a preview of the file"), tab_leaves: true }
+    // Other columns, so the old place in them means nothing.
+    if !same { p.view.reset() }
+}
+
+/// The id of the scope the preview's grid is drawn in.
+pub fn preview_id() -> ui.Id { app.dialog_id().child("preview").child("g") }
+
+/// The id of the cell that names where file column `col` goes.
+pub fn target_id(col: u64) -> ui.Id { app.dialog_id().child("mapping").child("plan").child("r$col").child("map$col") }
+
+/// The id of a choice of the open list, by its key: "none" or "to-" and the column.
+pub fn column_option_id(key: str) -> ui.Id { ui.key("win").child("all").child("sheet").child("pick").child("at").child("panel").child("options").child(key) }
+
+/// The id of the search field of the open list of table columns.
+pub fn column_find_id() -> ui.Id { ui.key("win").child("all").child("sheet").child("pick").child("at").child("panel").child("find") }
+
+pub fn new_plan(tab: u64, path: str, text: str, targets: Vec<str>, move json: Vec<str> = [], size: u64 = 0, mark: str = "", partial: bool = false, move numeric: Vec<str> = []) -> app.ImportPlan {
+    let p = app.ImportPlan { tab, path: path.clone(), text: text.clone(), json: move json, size, mark: mark.clone(), partial, direct: partial, numeric: move numeric, view: grid.State.new(app.preview_id()) }
     app.reparse(mut p, targets)
     p
+}
+
+/// What the open list offers: leaving the column out (""), then the table's columns that
+/// hold what was typed.
+pub fn column_choices(pick: app.ColumnPick, targets: Vec<str>) -> Vec<str> {
+    let want = std.text.ascii_lower_str(pick.find.trim().clone())
+    let out: Vec<str> = []
+    if want.is_empty() { out.push("") }
+    for t in targets { if std.text.ascii_lower_str(t.clone()).contains(want) { out.push(t.clone()) } }
+    out
+}
+
+/// Opens the list for a file column, or closes it when it is that column's.
+pub fn open_pick(mut p: app.ImportPlan, targets: Vec<str>, col: u64, x: f32, y: f32) {
+    if p.run.is_some() || col >= p.mapping.len() { return }
+    if p.picking is .Some(open) && open.col == col {
+        p.picking = .None
+        return
+    }
+    let lit: u64 = 0
+    for i in 0..targets.len() { if targets[i] == p.mapping[col] { lit = i + 1 } }
+    p.picking = .Some(app.ColumnPick { col, x, y, lit })
 }
 
 /// Sends file column `col` to the table column `name`; empty leaves it out.
@@ -221,13 +327,6 @@ pub fn Win.current_plan(w: app.Win) -> bool {
     }
 }
 
-priv fn shown(value: Option<str>) -> str {
-    match value {
-        .None => "NULL"
-        .Some(v) => if v.is_empty() { "''" } else { grid.display_text(v, 30) }
-    }
-}
-
 pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.View<app.Act>) {
     app.dialog_head(mut v, "Import rows", if w.import_plan is .Some(p) && p.direct { "The rows of this file go straight into the table: all of them, or none." } else { "From a .csv, .tsv or .json file. Rows are staged for review, not written." }, l)
     v.field("path", "File path", path, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.DialogPath { text: x } })
@@ -261,35 +360,7 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
                 app.check(mut v, "direct", if p.partial { "Straight into the table, without staging: at ${app.file_size(p.size)} the file is too large to review" } else { "Straight into the table, without staging (faster for many rows)" }, p.direct, l, .ImportDirect)
             }
             if !p.error.is_empty() { app.text_line(mut v, "parse", p.error, l.bad) }
-            v.scroll("plan", ui.Box { h: .Fixed(std.f32.max(v.vp().h - 430.0, 160.0)) }) { mut v =>
-                app.text_line(mut v, "mapping", "File column → table column (click to change)", l.note)
-                for c in 0..p.columns.len() {
-                    let target = if p.mapping[c].is_empty() { "(leave out)" } else { p.mapping[c].clone() }
-                    let open = p.picking == .Some(c)
-                    app.wide(mut v, "map$c", "${p.columns[c]}  →  $target", if open { l.on } else { l.item }, .ImportMap { col: c })
-                    if open {
-                        let targets: Vec<str> = if w.find_tab(p.tab) is .Some(t) { [name.clone() for name in w.tabs[t].table.data.columns] } else { [] }
-                        v.col("to$c", ui.Box { h: .Hug, pad: ui.Insets { left: 24.0, top: 2.0, right: 0.0, bottom: 6.0, specified: true } }) { mut v =>
-                            app.wide(mut v, "none", "(leave out)", l.item, .ImportTarget { col: c, name: "" })
-                            for name in targets {
-                                // One that another file column already goes to says so.
-                                let by = ""
-                                for o in 0..p.mapping.len() { if o != c && p.mapping[o] == name { by = "   ← ${p.columns[o]}" } }
-                                app.wide(mut v, "to-$name", "$name$by", if name == target { l.on } else { l.item }, .ImportTarget { col: c, name: name.clone() })
-                            }
-                        }
-                    }
-                }
-                let count = std.num.min(p.total, app.PREVIEW_ROWS)
-                app.text_line(mut v, "preview", if p.partial { "The first $count rows" } else { "First $count of ${p.total} rows" }, l.note)
-                for r in 0..p.sample.len() {
-                    let cells: Vec<str> = []
-                    for c in 0..p.sample[r].len() {
-                        if c < p.mapping.len() && !p.mapping[c].is_empty() { cells.push("${p.mapping[c]}=${shown(p.sample[r][c])}") }
-                    }
-                    app.text_line(mut v, "row$r", std.text.join(cells, "   "), l.code)
-                }
-            }
+            if !p.columns.is_empty() { mapping_and_preview(p, l, mut v) }
         }
     }
     let run: Option<app.CopyRun> = .None
@@ -315,5 +386,124 @@ pub fn import_dialog(w: app.Win, path: str, error: str, l: app.Look, mut v: ui.V
         app.browse_button(mut v, l)
         app.button(mut v, "close", "Cancel", l.outline, .CloseDialog)
         app.button(mut v, "import", label, l.primary, .Import)
+    }
+}
+
+priv const MAP_ROW_H: f32 = 28.0
+priv const ARROW_W: f32 = 40.0
+priv const SKIP_W: f32 = 34.0
+
+/// Where each column of the file goes, as a table, and under it the rows as they will be.
+priv fn mapping_and_preview(p: app.ImportPlan, l: app.Look, mut v: ui.View<app.Act>) {
+    // What the rest of the dialog leaves, shared between the two tables.
+    let room = std.f32.max(v.vp().h - 485.0, 180.0)
+    let want = p.columns.len().to_f64().to_f32() * (MAP_ROW_H + 1.0)
+    let map_h = std.f32.min(want, std.f32.max(room * 0.6, 87.0))
+    let boxed = v.style(ui.Style { radius: theme.RADIUS, border_w: 1.0, border: .Some(theme.rgb(l.c.header_rule)), clip_children: true })
+    v.col("mapping", ui.Box { h: .Hug, style: boxed, pad: ui.Insets.all(1.0) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(MAP_ROW_H), style: l.raised }) { mut v =>
+            cell(mut v, "file", "File column", l.section)
+            app.rule_v(mut v, "a", l)
+            v.spacer("arrow", .Fixed(ARROW_W), .Fixed(1.0))
+            app.rule_v(mut v, "b", l)
+            cell(mut v, "table", "Table column", l.section)
+            v.spacer("skip", .Fixed(SKIP_W), .Fixed(1.0))
+        }
+        app.rule_h(mut v, "under", l)
+        v.scroll("plan", ui.Box { h: .Fixed(map_h) }) { mut v =>
+            for c in 0..p.columns.len() {
+                let skipped = p.mapping[c].is_empty()
+                let open = p.picking is .Some(k) && k.col == c
+                v.row("r$c", ui.Box { h: .Fixed(MAP_ROW_H), align: .Center }) { mut v =>
+                    cell(mut v, "from", p.columns[c], if skipped { l.note } else { l.text })
+                    app.rule_v(mut v, "a", l)
+                    v.row("arrow", ui.Box { w: .Fixed(ARROW_W), h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", "→", l.note) }
+                    app.rule_v(mut v, "b", l)
+                    let target = if skipped { "Skip" } else { p.mapping[c].clone() }
+                    v.row("map$c", ui.Box { h: .Fill, gap: 6.0, align: .Center, style: if open { l.on } else { l.item }, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                        v.row("value", ui.Box { h: .Hug }) { mut v =>
+                            v.text("t", target, if skipped { l.note } else { l.text })
+                            v.decorative()
+                        }
+                        theme.icon(mut v, "chevron", .ChevronDown, l.c.muted, 14.0)
+                    }
+                    // The pointer says where the list goes; the keyboard has it in the middle.
+                    v.on_input_masked(ui.InputMask.of(.Down), { move e =>
+                        if e.kind is .Down { button, .. } && button == .Left { .Send(.ImportMapAt { col: c, x: e.rect.x, y: e.rect.y + e.rect.h + 2.0 }) } else { .Pass }
+                    })
+                    v.on_click(.ImportMap { col: c })
+                    v.describe_label("${p.columns[c]} goes to $target")
+                    v.on_key(.Backspace, ui.Mods { cmd: true }, app.Act.ImportTarget { col: c, name: "" })
+                    v.row("drop", ui.Box { w: .Fixed(SKIP_W), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        if !skipped { app.icon_button(mut v, "x", .X, "Skip ${p.columns[c]}", l.c.muted, l.ghost, .ImportTarget { col: c, name: "" }, 22.0, 12.0) }
+                    }
+                }
+                app.rule_h(mut v, "u$c", l)
+            }
+        }
+    }
+    let count = p.preview.rows.len()
+    let of = if p.partial { "The first $count rows of the file" } else if count < p.total { "First $count of ${p.total} rows" } else if count == 1 { "1 row" } else { "All $count rows" }
+    app.text_line(mut v, "rows", of, l.note)
+    if p.preview.columns.is_empty() { return }
+    let grid_h = std.f32.max(room - map_h, 110.0)
+    v.col("preview", ui.Box { h: .Fixed(grid_h), style: boxed, pad: ui.Insets.all(1.0) }) { mut v =>
+        v.scope("g", { move m: grid.Msg => app.Act.ImportGrid { msg: m } }) { mut c =>
+            grid.draw(p.view, p.preview, l.c, mut c)
+        }
+    }
+}
+
+priv fn cell(mut v: ui.View<app.Act>, key: str, text: str, style: ui.StyleId) {
+    v.row(key, ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text_box("t", text, .Fill, .Fixed(app.TEXT_H), style) }
+}
+
+pub const PICK_W: f32 = 300.0
+priv const PICK_ROWS: u64 = 10
+
+/// The list of table columns, over the dialog: inside it, the dialog's edge would cut it off.
+pub fn column_picker(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let .Some(p) = w.import_plan else { return }
+    let .Some(pick) = p.picking else { return }
+    let .Some(t) = w.find_tab(p.tab) else { return }
+    let targets = w.tabs[t].table.data.columns
+    let found = app.column_choices(pick, targets)
+    let shown = std.num.min(std.num.max(found.len(), 1), PICK_ROWS)
+    let list_h = shown.to_f64().to_f32() * app.LINE_H
+    let height = list_h + theme.FIELD_H + app.TEXT_H + 18.0
+    v.stack("pick", ui.Box { h: .Fill }) { mut v =>
+        v.rect("backdrop", ui.Box { h: .Fill })
+        v.on_click(.ImportPickClose)
+        v.decorative()
+        let room = v.vp()
+        let at = pick.x >= 0.0
+        let left = if at { std.f32.max(std.f32.min(pick.x, room.w - PICK_W - 8.0), 8.0) } else { std.f32.max((room.w - PICK_W) * 0.5, 8.0) }
+        let top = if at { std.f32.max(std.f32.min(pick.y, room.h - height - 8.0), 8.0) } else { 120.0 }
+        v.row("at", ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(PICK_W), h: .Fixed(height), style: l.popup }) { mut v =>
+                v.field("find", "Find a column", pick.find, ui.FieldSpec { h: .Fixed(theme.FIELD_H), style: l.field }, { move x => app.Act.ImportFind { text: x } })
+                v.on_key(.Up, ui.Mods {}, app.Act.ImportPickMove { delta: -1 })
+                v.on_key(.Down, ui.Mods {}, app.Act.ImportPickMove { delta: 1 })
+                v.on_key(.Enter, ui.Mods {}, app.Act.ImportPickAccept)
+                v.on_key(.Escape, ui.Mods {}, app.Act.ImportPickClose)
+                v.on_key(.Backspace, ui.Mods { cmd: true }, app.Act.ImportTarget { col: pick.col, name: "" })
+                v.spacer("space", .Fill, .Fixed(4.0))
+                v.scroll("options", ui.Box { h: .Fixed(list_h) }) { mut v =>
+                    // The lit one stays in view: the list starts where it has to.
+                    let first = if pick.lit >= PICK_ROWS { pick.lit - PICK_ROWS + 1 } else { 0 }
+                    for n in first..found.len() {
+                        let name = found[n].clone()
+                        // One that another file column already goes to says so.
+                        let by = ""
+                        if !name.is_empty() { for o in 0..p.mapping.len() { if o != pick.col && p.mapping[o] == name { by = "← ${p.columns[o]}" } } }
+                        let now = name == p.mapping[pick.col]
+                        let key = if name.is_empty() { "none" } else { "to-$name" }
+                        app.list_row(mut v, key, if now { .Check } else if name.is_empty() { .Ban } else { .Columns3 }, if name.is_empty() { "Skip this column" } else { name.clone() }, by, n == pick.lit, l, .ImportTarget { col: pick.col, name: name.clone() })
+                    }
+                    if found.is_empty() { app.text_line(mut v, "empty", "No column matches", l.note) }
+                }
+                v.row("tip", ui.Box { h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => app.text_line(mut v, "hint", "⌘⌫ skips this column", l.note) }
+            }
+        }
     }
 }

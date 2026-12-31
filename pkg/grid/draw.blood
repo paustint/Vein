@@ -394,6 +394,7 @@ priv fn react(s: grid.State, d: grid.Data, move e: ui.InputEvent) -> ui.Reply<gr
         }
         .Key { key, repeat } => {
             if s.editing is .Some(_) { return .Pass }
+            if key is .Tab && d.tab_leaves { return .Pass }
             // A key held down deletes once.
             if repeat && (key is .Delete || key is .Backspace) { return .Take }
             let cmd = e.mods.cmd || e.mods.ctrl

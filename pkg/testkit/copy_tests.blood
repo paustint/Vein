@@ -39,7 +39,7 @@ test "[IO-07] a large CSV file is copied straight into the table, mapped as show
         t.host.large_import = 100000
         hh_open(mut t, "dbx_ci_big", "item")
         ci_preview(mut t, "$root/big.csv")
-        assert t.shows("the file is too large to review") && t.shows("The first 8 rows") && t.shows("name=item-1") && t.shows("extra  →  (leave out)")
+        assert t.shows("the file is too large to review") && t.shows("The first 100 rows of the file") && t.previewed().contains("name=item-1") && t.mapped().contains("extra  →  Skip")
         // It cannot be staged after all.
         t.click(ci_id("direct"))
         assert t.shows("go straight into the table")
@@ -105,7 +105,7 @@ test "[IO-07] one bad row and nothing is imported; the message names its line in
             assert t.shows("changed since it was previewed")
         std.sys.write_text("$root/typed.csv", "name,id,price\n\"two\nlines\",1,\n\\N,2,2\n")?
         t.click(ra_button("import"))
-        assert t.shows("name=\\N")
+        assert t.previewed().contains("name=\\N")
         t.click(ci_id("direct"))
         t.click(ra_button("import"))
         assert t.shows("2 rows imported") && ci_one("dbx_ci_bad", "select string_agg(name || '/' || coalesce(price::text, 'null'), ' ' order by id) from item") == "two\nlines/null \\N/2"
