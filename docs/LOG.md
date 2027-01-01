@@ -212,3 +212,7 @@ next click. The two tests now use `Harness.unheard`, which listens to nothing. M
 cmd-[ and cmd-] move through the tabs that were in front (WIN-16), recorded in one place around `app.update`. Closed tabs are passed over.
 Full `blood test` on the Mac: 706 of 707; SQL-06 A9 timed out in the full run. The repo had moved, so `.local/ssh`, `.local/tls` and `.local/pgdata-tls` were
 regenerated: the test scripts keep absolute paths in them.
+
+## 2027-01-01 opening files from Finder and by drop
+`vendor/patches/0003` lists opened and dropped paths in `open-request`; `Host.take_opened` reads it (WIN-17). Seen on the Mac with a re-identified copy of the
+app: a .sql file opened at launch and another while running. Dragging onto a window and onto the Dock icon are not checked by hand.

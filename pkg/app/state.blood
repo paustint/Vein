@@ -877,6 +877,8 @@ pub enum Act {
     CloseTab { tab: u64 }
     CloseActiveTab
     SelectTab { index: u64 }
+    /// Files opened from Finder or dropped on a window.
+    OpenPaths { paths: Vec<str> }
     GoBack
     GoForward
     NextTab

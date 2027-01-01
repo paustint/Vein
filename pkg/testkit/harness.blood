@@ -467,3 +467,14 @@ pub fn Harness.wait(mut t: testkit.Harness, ms: u64) needs { pq.Libpq, std.sys.F
     t.deliver(move msg)
     t.pump()
 }
+
+/// What opening files from Finder, or dropping them on the window, ends in.
+pub fn Harness.open_from_finder(mut t: testkit.Harness, paths: Vec<str>) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let lines = ""
+    for p in paths { lines.push("$p\n") }
+    let _ = try std.sys.write_text(t.host.open_request_path(), lines)
+    let msgs: Vec<app.Msg> = []
+    t.host.take_opened(mut msgs)
+    for m in move msgs { t.deliver(move m) }
+    t.pump()
+}

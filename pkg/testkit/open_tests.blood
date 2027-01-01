@@ -1,0 +1,37 @@
+/// Files opened from Finder or dropped on the window (WIN-17).
+namespace testkit
+
+test "[WIN-17] an opened .sql file gets a query tab, once, and a file of rows is offered to the table in front" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        testkit.exec("postgres", "drop database if exists dbx_open with (force)")
+        testkit.exec("postgres", "create database dbx_open")
+        testkit.exec("dbx_open", "create schema shop; create table shop.item (id int primary key, name text)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_open")
+        std.sys.write_text("$root/Report.SQL", "select 42 as answer")?
+        std.sys.write_text("$root/rows.csv", "id,name\n1,apple\n")?
+        std.sys.write_text("$root/notes.pdf", "x")?
+        // No table in front to take the rows.
+        t.open_from_finder(["$root/rows.csv"])
+        assert t.shows("Open a table to import rows.csv.")
+        t.open_from_finder(["$root/Report.SQL"])
+        let w = t.s.app.windows[0]
+        assert w.tabs.len() == 1 && w.tabs[0].title == "Report.SQL" && t.shows("select 42 as answer")
+        t.open_from_finder(["$root/Report.SQL"])
+        assert t.s.app.windows[0].tabs.len() == 1
+        t.open_from_finder(["$root/notes.pdf"])
+        assert t.shows("Vein opens .sql, .csv, .tsv and .json files.")
+        t.click_schema("shop")
+        t.click_table("item")
+        t.open_from_finder(["$root/rows.csv"])
+        assert t.s.app.windows[0].dialog is .Import { .. } && t.previewed().contains("name=apple")
+        // Nothing is read twice.
+        let left: Option<str> = try std.sys.Fs.read_text(t.host.open_request_path())
+        assert left is .None
+        testkit.exec("postgres", "drop database if exists dbx_open with (force)")
+    }
+}

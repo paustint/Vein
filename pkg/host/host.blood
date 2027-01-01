@@ -346,7 +346,7 @@ priv fn list_scratch(h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
 /// `~/` one a `.sql` file elsewhere. `.None` for names that must not be touched.
 priv fn path_of(h: host.Host, file: str) -> Option<str> {
     if app.is_path(file) {
-        if !file.ends_with(".sql") { return .None }
+        if !std.text.ascii_lower_str(file).ends_with(".sql") { return .None }
         return .Some(expand(h, file))
     }
     if !app.safe_parts(file) { return .None }

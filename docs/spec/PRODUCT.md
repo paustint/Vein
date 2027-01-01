@@ -48,6 +48,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | WIN-14 | P1 | Every error can be copied. A refused action says why, where it can be seen, until the reason is gone |
 | WIN-15 | P1 | The words of the app follow the UI text rules in CLAUDE.md |
 | WIN-16 | P1 | Back and forward through the tabs that were in front, by cmd-[ and cmd-] |
+| WIN-17 | P1 | A .sql file opens from Finder or the Dock; .sql, .csv, .tsv and .json files can be dropped on a window |
 
 ## Catalog browsing (CAT)
 | ID | P | Requirement |

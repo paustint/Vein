@@ -18,6 +18,8 @@ one rule of how a press is drawn.
 - `patches/0002-vein-inherited-press.patch`: in `ui/routing/projection.blood`, a control with
   `inherit_hover` in a pressed row is drawn as hovered, not as pressed, so that a press on the
   row does not outline each button on it.
+- `patches/0003-vein-open-files.patch`: `ui/mac/vein_open.inc`, included by `vein_menu.inc`: files opened from
+  Finder or the Dock and files dropped on a window are listed in `open-request` beside the log.
 
 ## Upgrading the toolkit
 

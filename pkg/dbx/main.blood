@@ -102,6 +102,14 @@ priv fn deliver(mut s: app.App, mut r: ui.app.Runner<u64, app.Msg>, move m: app.
     r.wake_now()
 }
 
+/// What Finder or a drop asked to have opened, for the window in use.
+priv fn open_requested(h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.Msg>) needs { ui.WindowHost, std.sys.Fs } {
+    if s.windows.is_empty() { return }
+    let msgs: Vec<app.Msg> = []
+    h.take_opened(mut msgs)
+    for m in move msgs { deliver(mut s, mut r, app.Msg { win: front(s), act: move m.act }) }
+}
+
 /// The window quitting asks its question in: the one in use, else the first.
 priv fn front(s: app.App) -> u64 {
     if s.find_window(s.ctx.focused) is .Some(_) { s.ctx.focused } else { s.windows[0].id }
@@ -153,6 +161,7 @@ priv fn run() -> u8 needs { native.Sys, std.sys.Stdio, ui.WindowHost, pq.Libpq, 
     defer r.close()
     loop {
         native.Sys.doing("working through messages")
+        open_requested(h, mut s, mut r)
         perform(mut h, mut s, mut r, mut panel)
         let watched = h.driver.watched()
         let timed = h.driver.needs_timer() || h.busy()

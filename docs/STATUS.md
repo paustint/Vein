@@ -26,7 +26,7 @@ The seven of the review of the COPY import and the lock waits are fixed too, wit
 The five of the review of those are fixed as well (`reviews/2026-12-30-codex-import-fixes-review.md`, tests F1 to F5, most in `testkit/review18_tests.blood`).
 The six of the review of editing in Structure are fixed as well, with five more found in the other dialogs (`reviews/2026-12-30-codex-structure-review.md`, tests S1 to S9, most in `testkit/review19_tests.blood`).
 The five of the review of those fixes are fixed too (`reviews/2026-12-30-codex-ddl-fixes-review.md`, tests in `testkit/review20_tests.blood`).
-Newest: cmd-[ and cmd-] go back and forward through the tabs that were in front (`Win.back`, `visited` in `update.blood`). Before that: what came back from the second evening on the Mac (tests in `testkit/feedback_tests.blood`): totals in the pager, centred dialogs, show and save password, drafts of the
+Newest: .sql files open from Finder, and .sql, .csv, .tsv and .json files can be dropped on a window (`vendor/patches/0003`, `host/open.blood`). Drag and drop is not checked by hand. Before that: cmd-[ and cmd-] go back and forward through the tabs that were in front (`Win.back`, `visited` in `update.blood`). Before that: what came back from the second evening on the Mac (tests in `testkit/feedback_tests.blood`): totals in the pager, centred dialogs, show and save password, drafts of the
 connection form, refresh icons, copyable errors, rows for tables without a key, real causes of file errors, a log of the app, file panels that do not block, system chords,
 and every text rewritten to the rules in CLAUDE.md.
 Before that: a new connection to another machine starts at `verify-full` (one on this machine at `prefer`), checked against the system's

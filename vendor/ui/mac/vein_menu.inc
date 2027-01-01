@@ -365,7 +365,10 @@ static bool vein_takes_key(NSEvent *e) {
     return false;
 }
 
+#include "vein_open.inc"
+
 static void vein_install(void) {
     vein_install_menus();
     vein_watch_windows();
+    vein_accept_drops();
 }

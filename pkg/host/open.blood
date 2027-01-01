@@ -1,0 +1,15 @@
+/// Files that macOS asked the app to open (WIN-17). The native side writes their paths,
+/// one a line, into `open-request` beside the log.
+namespace host
+
+pub fn Host.open_request_path(h: host.Host) -> str { "${h.config_dir}/open-request" }
+
+/// Takes what is waiting to be opened, as one message for the app.
+pub fn Host.take_opened(h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.Fs } {
+    let at = h.open_request_path()
+    let found: Option<str> = try std.sys.Fs.read_text(at)
+    let .Some(text) = found else { return }
+    let _ = try std.sys.Fs.remove(at)
+    let paths: Vec<str> = [line.clone() for line in std.text.split(text, "\n") if !line.is_empty()]
+    if !paths.is_empty() { out.push(app.Msg { win: 0, act: .OpenPaths { paths: move paths } }) }
+}

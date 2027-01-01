@@ -2162,6 +2162,36 @@ priv fn travel(mut s: app.App, i: u64, forward: bool, mut cmds: ui.Cmds<app.Msg>
     }
 }
 
+/// A `.sql` file opens in a query tab; a file of rows is offered to the table in front.
+priv fn open_paths(mut s: app.App, i: u64, paths: Vec<str>, mut cmds: ui.Cmds<app.Msg>) {
+    let importing = false
+    for path in paths {
+        let name = std.text.ascii_lower_str(path)
+        if name.ends_with(".sql") {
+            // A saved query is known by its name in the folder, not by the whole path.
+            let folder = "${s.ctx.scratch_dir}/"
+            let file = if path.starts_with(folder) { path[folder.len()..path.len()].clone() } else { path.clone() }
+            act_on(mut s, i, .OpenScratch { file }, mut cmds)
+        } else if name.ends_with(".csv") || name.ends_with(".tsv") || name.ends_with(".json") {
+            // One import at a time.
+            if importing { continue }
+            importing = true
+            let table = front_tab(s.windows[i]) != 0 && s.windows[i].tabs[s.windows[i].active].kind is .Table
+            if !table {
+                s.windows[i].toast = "Open a table to import ${app.file_title(path)}."
+                continue
+            }
+            if s.windows[i].dialog is .Closed { act_on(mut s, i, .ImportDialog, mut cmds) }
+            if s.windows[i].dialog is .Import { .. } {
+                act_on(mut s, i, .DialogPath { text: path.clone() }, mut cmds)
+                act_on(mut s, i, .Import, mut cmds)
+            }
+        } else {
+            s.windows[i].toast = "Vein opens .sql, .csv, .tsv and .json files."
+        }
+    }
+}
+
 priv fn handle(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
     match move msg {
         app.Msg { win, act } => {
@@ -2917,6 +2947,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if !(w.dialog is .Closed) || w.palette.is_some() || w.tabs.is_empty() { return }
             select_tab(mut s, i, if n == 9 { w.tabs.len() - 1 } else { n - 1 }, mut cmds)
         }
+        .OpenPaths { paths } => open_paths(mut s, i, paths, mut cmds)
         .GoBack => travel(mut s, i, false, mut cmds)
         .GoForward => travel(mut s, i, true, mut cmds)
         .NextTab => {

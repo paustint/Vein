@@ -75,3 +75,4 @@ a patch over the toolkit, see `vendor/README.md`.
 - [ ] Help, Open Log and Reveal Log in Finder. If the app ever hangs: the end of `app.log`, and `app.log.stall.txt` beside it.
 - [ ] A connection saved without its password asks for it; refusing the Keychain's question is reported in the form.
 - [ ] No button label is cut off in the system font.
+- [ ] A .sql file from Finder ("Open With"), and .sql and .csv files dropped on a window and on the Dock icon.
