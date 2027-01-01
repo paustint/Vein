@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run before it; runs on main all finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Checks (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PG_BIN: /usr/lib/postgresql/16/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install PostgreSQL, libpq and sshd
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends postgresql-16 postgresql-client-16 libpq-dev openssh-server clang
+          echo "$PG_BIN" >> "$GITHUB_PATH"
+      - name: Install Blood
+        run: scripts/install-blood.sh
+      - name: scripts/check.sh
+        run: scripts/check.sh
+      - name: Keep the server logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-linux
+          path: |
+            .local/*.log
+            .local/ssh/sshd.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  macos:
+    name: Checks (macOS)
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PG_BIN: /opt/homebrew/opt/postgresql@16/bin
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install PostgreSQL and libpq
+        run: |
+          brew install libpq postgresql@16
+          brew link --force libpq
+          echo "$PG_BIN" >> "$GITHUB_PATH"
+      - name: Install Blood
+        run: scripts/install-blood.sh
+      - name: scripts/check.sh
+        run: scripts/check.sh
+      - name: Keep the server logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-macos
+          path: |
+            .local/*.log
+            .local/ssh/sshd.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  app:
+    name: Vein.app
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install libpq
+        run: |
+          brew install libpq
+          brew link --force libpq
+      - name: Install Blood
+        run: scripts/install-blood.sh
+      - name: Build the release bundle
+        run: scripts/mac-app.sh
+      # A zip of its own: upload-artifact drops the executable bit.
+      - name: Zip
+        run: ditto -c -k --keepParent dist/Vein.app Vein.app.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Vein-macos-arm64
+          path: Vein.app.zip
+          retention-days: 14

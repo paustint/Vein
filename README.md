@@ -75,7 +75,7 @@ The package is named `dbx`, the project's name before it was Vein.
 ## Development
 
 - `scripts/check.sh` runs the tests, which drive the app through UI events against throwaway
-  Postgres and SSH servers. The setup scripts assume Ubuntu. See [docs/TESTING.md](docs/TESTING.md).
+  Postgres and SSH servers, on Linux and macOS. See [docs/TESTING.md](docs/TESTING.md).
 - [docs/STATUS.md](docs/STATUS.md) says what works and what is not yet proven.
 - [docs/spec/PRODUCT.md](docs/spec/PRODUCT.md) lists the requirements.
 - `scripts/art.py` draws the banner and the icon, and `scripts/shots.sh` takes the screenshots.

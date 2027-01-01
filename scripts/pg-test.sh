@@ -40,7 +40,7 @@ case "${1:-start}" in
   start)
     if [ ! -f "$DATA/PG_VERSION" ]; then
       echo testpw > "$LOCAL/pwfile"
-      "$PG_BIN/initdb" -D "$DATA" -U postgres --pwfile="$LOCAL/pwfile" --auth=scram-sha-256 >/dev/null
+      "$PG_BIN/initdb" -D "$DATA" -U postgres --pwfile="$LOCAL/pwfile" --auth=scram-sha-256 --encoding=UTF8 >/dev/null
     fi
     "$PG_BIN/pg_ctl" -D "$DATA" status >/dev/null 2>&1 || \
       "$PG_BIN/pg_ctl" -D "$DATA" -l "$LOCAL/pg.log" -w \
@@ -50,7 +50,7 @@ case "${1:-start}" in
     certs
     if [ ! -f "$TLS_DATA/PG_VERSION" ]; then
       echo testpw > "$LOCAL/pwfile"
-      "$PG_BIN/initdb" -D "$TLS_DATA" -U postgres --pwfile="$LOCAL/pwfile" --auth=scram-sha-256 >/dev/null
+      "$PG_BIN/initdb" -D "$TLS_DATA" -U postgres --pwfile="$LOCAL/pwfile" --auth=scram-sha-256 --encoding=UTF8 >/dev/null
     fi
     printf 'hostssl all all 127.0.0.1/32 scram-sha-256\nhostssl all all ::1/128 scram-sha-256\n' > "$TLS_DATA/pg_hba.conf"
     "$PG_BIN/pg_ctl" -D "$TLS_DATA" status >/dev/null 2>&1 || \
