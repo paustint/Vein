@@ -33,4 +33,9 @@ fi
 mkdir -p "$home/bin"
 if [ ! -e "$home/default" ]; then ln -s "toolchains/v$version" "$home/default"; fi
 for b in blood blood-dev; do [ -e "$home/bin/$b" ] || ln -s "../default/$b" "$home/bin/$b"; done
-"$home/bin/blood" --version
+active=$(cd / && "$home/bin/blood" --version)
+case "$active" in
+  "blood $version "*) echo "$active" ;;
+  # Other projects may rely on it: not ours to switch.
+  *) echo "install-blood: installed $version, but ~/.blood/default selects $active. To switch: ln -sfn toolchains/v$version ~/.blood/default" >&2; exit 1 ;;
+esac
