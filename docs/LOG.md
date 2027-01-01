@@ -207,3 +207,8 @@ pointer is over the preview. Two tests in `testkit/feedback_tests.blood`. Decisi
 ## 2027-01-01 CAT-06 and CAT-07 on the Mac
 Not the app: `Harness.hold` only stops waiting, and `tick` still hears what a local server has already answered, so the "held" reply could arrive during the
 next click. The two tests now use `Harness.unheard`, which listens to nothing. Making `hold` itself deaf breaks tests that watch a statement make progress.
+
+## 2027-01-01 back and forward
+cmd-[ and cmd-] move through the tabs that were in front (WIN-16), recorded in one place around `app.update`. Closed tabs are passed over.
+Full `blood test` on the Mac: 706 of 707; SQL-06 A9 timed out in the full run. The repo had moved, so `.local/ssh`, `.local/tls` and `.local/pgdata-tls` were
+regenerated: the test scripts keep absolute paths in them.

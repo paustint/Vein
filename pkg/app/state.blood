@@ -494,6 +494,9 @@ pub struct Win {
     /// Why something was not done, over the page until the next thing is.
     pub toast: str = ""
     pub toast_no: u64 = 0
+    /// Tabs that were in front before this one, and those gone back from; latest last.
+    pub back: Vec<u64> = []
+    pub ahead: Vec<u64> = []
     /// The connection form is showing over a disconnected window's tabs.
     pub editing_connection: bool = false,
     pub server_version: i32 = 0
@@ -874,6 +877,8 @@ pub enum Act {
     CloseTab { tab: u64 }
     CloseActiveTab
     SelectTab { index: u64 }
+    GoBack
+    GoForward
     NextTab
     /// cmd-1 to cmd-9, counted from 1; 9 is the last tab, however many there are.
     TabAt { n: u64 }

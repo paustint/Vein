@@ -98,6 +98,8 @@ priv fn page_shortcuts(mut v: ui.View<app.Act>) {
     v.key(.Char { ch: 'C' }, cmd_shift, .CopySpecial)
     v.key(.Char { ch: ']' }, cmd_shift, .NextTab)
     v.key(.Char { ch: '[' }, cmd_shift, .PrevTab)
+    v.key(.Char { ch: '[' }, cmd, .GoBack)
+    v.key(.Char { ch: ']' }, cmd, .GoForward)
     v.key(.Char { ch: '}' }, cmd_shift, .NextTab)
     v.key(.Char { ch: '{' }, cmd_shift, .PrevTab)
     for n in 1..10 { v.key(.Char { ch: '0' + n.to_u32() }, cmd, .TabAt { n }) }

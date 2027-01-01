@@ -2119,6 +2119,50 @@ priv fn stamp_staged(mut s: app.App) {
 
 /// The one place state changes. Pure: anything external leaves as an `app.Effect`.
 pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let found = if msg.win == 0 && s.windows.len() > 0 { Option<u64>.Some(0) } else { s.find_window(msg.win) }
+    let win: u64 = 0
+    let from: u64 = 0
+    if found is .Some(i) {
+        win = s.windows[i].id
+        from = front_tab(s.windows[i])
+    }
+    // Going back or forward moves along the trail and adds nothing to it.
+    let travelling = msg.act is .GoBack || msg.act is .GoForward
+    handle(mut s, move msg, mut cmds)
+    if !travelling && from != 0 && s.find_window(win) is .Some(i) { visited(mut s.windows[i], from) }
+}
+
+priv fn front_tab(w: app.Win) -> u64 { if w.active < w.tabs.len() { w.tabs[w.active].id } else { 0 } }
+
+priv const TRAIL: u64 = 100
+
+/// Remembers the tab that was in front, if another one is now and it is still open: closing
+/// the tab in front is not a move to come back from.
+priv fn visited(mut w: app.Win, from: u64) {
+    if front_tab(w) == from || !w.tabs.any({ t => t.id == from }) { return }
+    w.back.push(from)
+    if w.back.len() > TRAIL { let _ = try w.back.remove(0) }
+    w.ahead = []
+}
+
+/// To the tab in front before this one, or the one last gone back from. Closed tabs are
+/// passed over.
+priv fn travel(mut s: app.App, i: u64, forward: bool, mut cmds: ui.Cmds<app.Msg>) {
+    let here = front_tab(s.windows[i])
+    loop {
+        let next: Option<u64> = try { if forward { s.windows[i].ahead.pop()? } else { s.windows[i].back.pop()? } }
+        let .Some(id) = next else { return }
+        if id == here { continue }
+        for n in 0..s.windows[i].tabs.len() {
+            if s.windows[i].tabs[n].id != id { continue }
+            if forward { s.windows[i].back.push(here) } else { s.windows[i].ahead.push(here) }
+            select_tab(mut s, i, n, mut cmds)
+            return
+        }
+    }
+}
+
+priv fn handle(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
     match move msg {
         app.Msg { win, act } => {
             // These belong to no window, and may arrive before one exists.
@@ -2873,6 +2917,8 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             if !(w.dialog is .Closed) || w.palette.is_some() || w.tabs.is_empty() { return }
             select_tab(mut s, i, if n == 9 { w.tabs.len() - 1 } else { n - 1 }, mut cmds)
         }
+        .GoBack => travel(mut s, i, false, mut cmds)
+        .GoForward => travel(mut s, i, true, mut cmds)
         .NextTab => {
             let n = s.windows[i].tabs.len()
             if n > 0 { select_tab(mut s, i, (s.windows[i].active + 1) % n, mut cmds) }

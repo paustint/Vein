@@ -58,6 +58,8 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         }
         item(mut out, "Cancel running query", "cmd-.", .Cancel)
         item(mut out, "Close tab", "cmd-W", .CloseActiveTab)
+        item(mut out, "Back", "cmd-[", .GoBack)
+        item(mut out, "Forward", "cmd-]", .GoForward)
         item(mut out, "Next tab", "cmd-shift-]", .NextTab)
         item(mut out, "Previous tab", "cmd-shift-[", .PrevTab)
         if w.active + 1 < w.tabs.len() { item(mut out, "Move tab right", "", .TabBy { back: false }) }

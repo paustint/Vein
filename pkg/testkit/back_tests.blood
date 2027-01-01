@@ -111,3 +111,42 @@ test "[DATA-15] where nothing can point at a row, or nothing is known, it says s
         bk_drop("dbx_bk_none")
     }
 }
+
+test "[WIN-16] cmd-[ goes back from a followed row to the cell it was followed from, and cmd-] goes forward" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        bk_seed("dbx_bk_trail")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = bk_start(dir.join(".")?, "dbx_bk_trail")
+        defer t.close()
+        // Nowhere to go yet.
+        t.cmd('[')
+        t.cmd(']')
+        assert bk_tab(t).title == "shop.item"
+        t.click_table("line")
+        let (x, y) = t.cell(1, 1)
+        t.click_at(x, y)
+        t.cmd('b')
+        assert bk_tab(t).title == "shop.item" && bk_ids(t) == "1"
+        // Followed to a filtered tab of its own: back is the row it was followed from.
+        t.cmd('[')
+        assert bk_tab(t).title == "shop.line" && bk_tab(t).grid.cursor.row == 1 && bk_tab(t).grid.cursor.col == 1 && ui.Scene.focused(t.w) == t.grid_id()
+        t.cmd('[')
+        assert bk_tab(t).title == "shop.item" && bk_ids(t) == "1,2,3"
+        t.cmd(']')
+        t.cmd(']')
+        assert bk_tab(t).title == "shop.item" && bk_ids(t) == "1"
+        // A closed tab is passed over, and closing one is not a move of its own.
+        t.cmd('[')
+        t.cmd('w')
+        t.cmd('[')
+        assert bk_tab(t).title == "shop.item"
+        // Going somewhere new from the middle of the trail ends the way forward.
+        t.click_table("lonely")
+        t.cmd('[')
+        t.click_table("part")
+        t.cmd(']')
+        assert bk_tab(t).title == "shop.part"
+        bk_drop("dbx_bk_trail")
+    }
+}

@@ -47,6 +47,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | WIN-13 | P1 | Icon buttons have tooltips; only the control pressed or focused is outlined; text on filled buttons has a contrast of 4.5:1 in every state, in both appearances |
 | WIN-14 | P1 | Every error can be copied. A refused action says why, where it can be seen, until the reason is gone |
 | WIN-15 | P1 | The words of the app follow the UI text rules in CLAUDE.md |
+| WIN-16 | P1 | Back and forward through the tabs that were in front, by cmd-[ and cmd-] |
 
 ## Catalog browsing (CAT)
 | ID | P | Requirement |

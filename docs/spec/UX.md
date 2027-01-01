@@ -37,7 +37,7 @@ either back.
 
 The inline list of names takes up, down, Tab and Escape only while it is on screen, and Return only after up or down; its foot says so.
 A foreign key's cell ends in an arrow in the accent's colour, and a NULL has none. With several keys the choice opens as a
-menu at the arrow. A selection count appears in the status bar from two rows on.
+menu at the arrow. cmd-[ and cmd-] go back and forward through the tabs that were in front, each with its filters and cursor. A selection count appears in the status bar from two rows on.
 
 Filter chips: a press on a chip edits it, its ✕ removes it. Between two chips stands `and` or `or`; a press turns it over. Chips
 joined with `or` stand in brackets, as they do in the SQL.

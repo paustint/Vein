@@ -308,7 +308,7 @@ RetryPage=tab;ImportJsonText=tab;ApplyUrl=Fill form from URL;DropUrlSettings=tab
 NewConnection=New connection form;SaveProfile=Save connection;Connect=Connect;UseProfile=Use connection
 EditProfile=Edit connection ;DuplicateProfile=Duplicate connection;CopyProfileUrl=Copy URL of connection;AskForgetProfile=Delete connection
 EditConnection=Edit connection;SwitchDatabase=Switch to database;OpenDatabase=Open database;ConnectProfileIn=Open connection;MoreDatabases=key;MoreConnections=key;Disconnect=Disconnect;NewWindow=New window;NewQueryTab=New query tab
-CloseTab=Close tab;CloseActiveTab=Close tab;SelectTab=Next tab;TabAt=key;FollowNth=Follow foreign key;NextTab=Next tab;PrevTab=Previous tab
+CloseTab=Close tab;CloseActiveTab=Close tab;SelectTab=Next tab;TabAt=key;FollowNth=Follow foreign key;NextTab=Next tab;PrevTab=Previous tab;GoBack=Back;GoForward=Forward
 OpenPalette=key;PaletteText=field;PaletteMove=key;PaletteAccept=key;PalettePick=key;PalettePin=key;PaletteHide=key;ClosePalette=key
 SearchText=field;SearchMove=key;SearchOpen=key;FilterSchemas=field;SchemaCursor=key;ToggleCursorSchema=key;PinCursor=key;HideCursor=key
 FocusSearch=Search tables;FocusSchemaFilter=Filter schemas;ToggleSchema=key;OpenRelation=key;PinSchema=key;HideSchema=key
