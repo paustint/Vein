@@ -225,3 +225,11 @@ Not tried in the real app.
 ## 2027-01-01 the highlight of selected SQL
 In dialogs that show SQL a selection only turned the text white: its ground was the style of a text node, which paints none. `viewer.blood` now paints
 it on the row, behind the text, which keeps its syntax colours. The WIN-18 test looks at what is painted, and fails on the old code.
+
+## 2027-01-01 review of the whole codebase
+Three reviewers read the whole tree (Claude: one maintainability and three code reviews; agy; codex), 64 findings, 60 after merging.
+36 fixed (six of them in part): the COPY import now waits for libpq's buffer to empty before it hands over more (`shim.c`), an empty query is no error, the read-only
+guard knows `reset`, quoted names and comments and covers startup SQL and Restore, a foreign key carries its target's relkind, a connection lost
+mid-statement still says what was rolled back, Reconnect keeps manual commit, Find no longer cuts a character, a dialog with a tool or an import
+running is not replaced, and `check.sh` no longer passes over a failed `pqpoc`. The rest are in the summary, `tmp/reviews/20270101-140139-code-review-summary.md`.
+717 tests and trace pass on the Mac, but for `[SAFE-02] A9`, which fails now and then under load, before the changes too; `native-test.sh` fails there as before, and `shim-test.sh` (Linux only) was not run on the changed `shim.c`.

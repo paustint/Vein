@@ -422,7 +422,8 @@ priv fn connect(mut x: app.Ctx, mut w: app.Win) {
     w.password_of = if w.form.password_of == next.account() { "" } else { w.form.password_of.clone() }
     w.db_awaited = if w.form.db_listed && w.form.dbname == w.form.db_exact { .Some(next.dbname.clone()) } else { .None }
     w.profile = move next
-    w.manual = w.profile.production()
+    // Connecting again to the same connection keeps a manual commit the user chose.
+    w.manual = w.profile.production() || (!other && !relabelled && w.manual)
     if other { forget_database(mut w) }
     for t in 0..w.tabs.len() {
         w.tabs[t].table.locked = w.locked()
@@ -659,6 +660,7 @@ priv fn session_ready(mut x: app.Ctx, mut w: app.Win) {
     }
     let startup = w.profile.startup_sql.clone()
     if w.profile.read_only && sqltext.writes(startup) { w.status = "Startup SQL was not run: it writes, and this connection is read-only" }
+    else if w.profile.read_only && sqltext.lifts_read_only(startup) { w.status = "Startup SQL was not run: it would allow writes, and this connection is read-only" }
     else if !startup.is_empty() { let _ = app.command(mut x, w, .System, startup, .Startup) }
 }
 
@@ -1451,7 +1453,10 @@ priv fn database(mut s: app.App, move event: dbcore.Event) {
             // Taken out of the queue while another runs: it says nothing about the session.
             let queued = tx is .Active
             if !key.meta && !queued {
-                s.windows[i].tx = tx
+                // A session that died says nothing of its transaction. What was open stays known, so
+                // that losing it is told; after a commit or rollback nobody knows.
+                let ending = s.ctx.pending.any({ p => p.job == job && p.opens is .Some(false) })
+                if !(tx is .Unknown) || !was_open || ending { s.windows[i].tx = tx }
                 // It ended after all, so there is nothing to give up.
                 s.windows[i].unstopped = .None
                 if s.windows[i].dialog is .GiveUp {
@@ -2192,6 +2197,20 @@ priv fn open_paths(mut s: app.App, i: u64, paths: Vec<str>, mut cmds: ui.Cmds<ap
     }
 }
 
+/// Puts the state in order after any message.
+priv fn settle(mut s: app.App, mut cmds: ui.Cmds<app.Msg>) {
+    settle_refusals(mut s, mut cmds)
+    app.settle_queues(mut s)
+    app.settle_locks(mut s)
+    app.settle_structures(mut s)
+    app.settle_labels(mut s)
+    app.settle_text(mut s)
+    settle_grids(mut s)
+    app.settle_palettes(mut s)
+    stamp_staged(mut s)
+    app.save_session(mut s)
+}
+
 priv fn handle(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
     match move msg {
         app.Msg { win, act } => {
@@ -2208,16 +2227,7 @@ priv fn handle(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                     .ScratchFolders { folders } => s.ctx.scratch_folders = move folders
                     _ => {}
                 }
-                settle_refusals(mut s, mut cmds)
-                app.settle_queues(mut s)
-                app.settle_locks(mut s)
-                app.settle_structures(mut s)
-                app.settle_labels(mut s)
-                app.settle_text(mut s)
-                settle_grids(mut s)
-                app.settle_palettes(mut s)
-                stamp_staged(mut s)
-                app.save_session(mut s)
+                settle(mut s, mut cmds)
                 return
             }
             // Window 0 stands for whichever window there is.
@@ -2236,16 +2246,7 @@ priv fn handle(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                 focus_viewer(s.windows[w], before, mut cmds)
                 open_arrived(mut s.ctx, mut s.windows[w], mut cmds)
             }
-            settle_refusals(mut s, mut cmds)
-            app.settle_queues(mut s)
-            app.settle_locks(mut s)
-            app.settle_structures(mut s)
-            app.settle_labels(mut s)
-            app.settle_text(mut s)
-            settle_grids(mut s)
-            app.settle_palettes(mut s)
-            stamp_staged(mut s)
-            app.save_session(mut s)
+            settle(mut s, mut cmds)
         }
     }
 }
@@ -2355,9 +2356,32 @@ priv fn focus_viewer(w: app.Win, before: u64, mut cmds: ui.Cmds<app.Msg>) {
     if now != 0 && now != before { cmds.focus(if now == 5 { app.path_field_id() } else { app.dialog_id().child("text") }) }
 }
 
+/// Acts that put a dialog of their own in the place of the one that is open.
+priv fn opens_dialog(act: app.Act) -> bool {
+    act is .OpenSettings | .ExportDialog | .ColumnsDialog | .HistoryDialog | .RenameScratch { .. } | .OpenFileDialog | .DeleteScratch { .. } | .NewFolderDialog | .RenameFolderDialog { .. } | .QueryHistory | .ShowStatement { .. } | .ShowText { .. }
+}
+
+/// Makes room for another dialog. A running pg_dump, pg_restore or psql goes on out of sight;
+/// a running import keeps its dialog, and false is returned.
+priv fn put_dialog_away(mut w: app.Win) -> bool {
+    if w.copying() != 0 {
+        w.status = "An import is running. Stop it before opening another dialog"
+        return false
+    }
+    if !(w.dialog is .Dump { .. }) { return true }
+    let open = std.mem.replace(mut w.dialog, .Closed)
+    if move open is .Dump { dump } {
+        if dump.running {
+            w.status = "${dump.program()} is still running. Open Dump or Restore to view or stop it"
+            w.tool = .Some(move dump)
+        }
+    }
+    true
+}
+
 /// Anything the user does puts an open menu away; what arrives by itself does not.
 priv fn closes_menus(act: app.Act) -> bool {
-    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .ImportGrid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ScratchSeen { .. } | .ScratchReady { .. } | .ToolFound { .. } | .ToolDone { .. })
+    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .ImportGrid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ScratchSeen { .. } | .ScratchReady { .. } | .ToolFound { .. } | .ToolDone { .. } | .PasswordRestored { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .DumpExists { .. } | .ExportExists { .. } | .ScratchLoaded { .. } | .ScratchRestored { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSame { .. } | .FolderRenamed { .. } | .FolderDeleted { .. })
 }
 
 /// The active tab, when there is one.
@@ -2581,7 +2605,7 @@ priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
     let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .Pick { .. } | .CopyStructure | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .RecordDrag { .. } | .RecordBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .EditorSide { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ListScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
     let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
-    let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSeen { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
+    let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSeen { .. } | .ScratchSame { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
 }
 
@@ -2617,6 +2641,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
     }
     // The page under a cell edited in the record sidebar can be used: that ends it too.
     if app.beside_column(s.windows[i]).is_some() && uses_page(act) && !app.save_cell(mut s.windows[i]) { return }
+    if opens_dialog(act) && !put_dialog_away(mut s.windows[i]) { return }
     match move act {
         .OpenSettings => {
             s.windows[i].palette = .None
@@ -3615,6 +3640,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
                 } else if s.windows[i].tabs[t].query.editor.text() == seen { app.reloaded(mut s.windows[i].tabs[t].query, text) }
                 else { app.kept_typing(mut s.windows[i].tabs[t].query) }
             }
+        }
+        .ScratchSame { tab } => {
+            // Nothing was there to replace, so nothing found later is replaced either.
+            if s.windows[i].find_tab(tab) is .Some(t) { s.windows[i].tabs[t].query.overwriting = false }
         }
         .ReloadScratch => {
             if active_tab(s.windows[i]) is .Some(t) {

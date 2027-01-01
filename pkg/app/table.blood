@@ -164,8 +164,11 @@ pub fn TableTab.refresh(mut t: app.TableTab) {
         }
     }
     let ids: Vec<str> = []
-    if t.meta is .Some(m) && !m.key.is_empty() {
-        for r in 0..rows.len() { ids.push(row_id(t, r)) }
+    if t.meta is .Some(m) {
+        // Without a key a row read from the table is known by its place, which is all there is;
+        // a new row has an id of its own either way.
+        let keyed = !m.key.is_empty()
+        for r in 0..rows.len() { ids.push(if keyed || r >= t.base.len() { row_id(t, r) } else { "row $r" }) }
     }
     t.data.ids = move ids
     t.data.rev += 1
@@ -964,6 +967,10 @@ pub fn TableTab.copy_selection(t: app.TableTab, format: app.CopyFormat, selectio
     // No INSERT may give a generated column a value.
     if format is .Insert && selection.whole_rows && t.meta is .Some(m) {
         cols = [c for c in cols if c < t.data.columns.len() && !m.columns.any({ info => info.generated && info.name == t.data.columns[c] })]
+    }
+    // Nor may an UPDATE set one, or an identity column that is always generated.
+    if format is .Update && t.meta is .Some(m) {
+        cols = [c for c in cols if c < t.data.columns.len() && !m.columns.any({ info => (info.generated || info.always) && info.name == t.data.columns[c] })]
     }
     // A row of one column needs its name to be pasted as a row.
     if format is .Tsv && selection.whole_rows && cols.len() == 1 && selection.rows().len() == 1 && t.data.value(selection.first_row, cols[0]) is .Some(v) {

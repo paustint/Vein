@@ -98,10 +98,14 @@ pub fn Harness.pump(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sy
                 }
                 .LoadPassword { win, account } => {
                     if t.keychain_denied { msgs.push(app.Msg { win, act: .PasswordDenied { account: account.clone() } }) }
-                    else if t.keychain.get_cloned(account) is .Some(password) { msgs.push(app.Msg { win, act: .PasswordLoaded { account: account.clone(), password: password.clone() } }) }
+                    // As `dbx` does: an account with nothing kept answers with an empty password.
+                    else { msgs.push(app.Msg { win, act: .PasswordLoaded { account: account.clone(), password: t.keychain.get_cloned(account) ?? "" } }) }
                 }
                 .DeletePassword { account } => { let _ = t.keychain.remove(account) }
-                .Paste { win, tab } => msgs.push(app.Msg { win, act: .Editor { tab, msg: editor.Msg { act: .Paste { text: t.clipboard.clone() } } } })
+                .Paste { win, tab } => {
+                    if t.clipboard.is_empty() { msgs.push(app.Msg { win, act: .Status { text: "Nothing to paste: the clipboard holds no text" } }) }
+                    else { msgs.push(app.Msg { win, act: .Editor { tab, msg: editor.Msg { act: .Paste { text: t.clipboard.clone() } } } }) }
+                }
                 .Pick { ask } => {
                     t.asked = "${if ask.save { "save" } else if ask.folder { "folder" } else { "open" }} ${ask.name} [${std.text.join(ask.kinds, ",")}]"
                     if t.picks is .Some(path) { msgs.push(app.Msg { win: ask.win, act: .FilePicked { path: path.clone(), to: ask.to } }) }

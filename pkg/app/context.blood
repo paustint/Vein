@@ -443,7 +443,7 @@ priv fn tab_entries(w: app.Win, tab: u64) -> Vec<app.Entry> {
     if t.kind is .Table {
         let rel = t.table.rel
         copy_names(mut out, rel.name, app.full_name(rel.schema, rel.name))
-    } else if !t.query.file.is_empty() {
+    } else if !t.query.file.is_empty() && !app.is_path(t.query.file) {
         out.push(entry_of("rename", .Pencil, "Rename…", .RenameScratch { file: t.query.file.clone() }))
         out.push(danger(entry_of("delete", .Trash2, "Delete…", .DeleteScratch { file: t.query.file.clone() })))
     }

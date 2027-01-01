@@ -89,6 +89,7 @@ pub fn parse_postgres_url(url: str) -> ConnParams fails { UrlError } {
         p.dbname = percent_decode(rest[authority_end + 1..query_at])?
     }
     let ssl = false
+    let ssl_off = false
     if query_at < rest.len() {
         let query = rest[query_at + 1..].clone()
         for pair in std.text.split(query, "&") {
@@ -99,6 +100,7 @@ pub fn parse_postgres_url(url: str) -> ConnParams fails { UrlError } {
             let value = percent_decode(pair[eq + 1..])?
             if !is_param_key(key) { fail UrlError { fault: .BadParameter } }
             if key == "host" {
+                if value.contains(",") { fail UrlError { fault: .MultipleHosts } }
                 p.host = value
             } else if key == "port" {
                 p.port = parse_port(value)?
@@ -108,8 +110,9 @@ pub fn parse_postgres_url(url: str) -> ConnParams fails { UrlError } {
                 p.password = .Some(move value)
             } else if key == "dbname" {
                 p.dbname = value
-            } else if key == "ssl" && value == "true" {
-                ssl = true
+            } else if key == "ssl" {
+                // Not a libpq keyword: `true` asks for TLS, `false` for nothing.
+                if value == "true" { ssl = true } else if value == "false" { ssl_off = true } else { fail UrlError { fault: .BadParameter } }
             } else if key == "sslmode" || key == "sslrootcert" {
                 if param_value(p.params, key) is .Some(before) {
                     if before != value { fail UrlError { fault: .TlsConflict } }
@@ -118,6 +121,10 @@ pub fn parse_postgres_url(url: str) -> ConnParams fails { UrlError } {
                 p.params.push(ConnParam { key, value })
             }
         }
+    }
+    if ssl && ssl_off { fail UrlError { fault: .TlsConflict } }
+    if ssl_off {
+        if param_value(p.params, "sslmode") is .Some(mode) && (mode == "require" || mode == "verify-ca" || mode == "verify-full") { fail UrlError { fault: .TlsConflict } }
     }
     if ssl {
         match param_value(p.params, "sslmode") {
@@ -224,9 +231,10 @@ pub fn format_postgres_url(p: ConnParams) -> str {
     if p.host.contains(":") {
         out.push("[")
         // IPv6 colons stay literal; a zone's `%` must be encoded.
-        for part in std.text.split(p.host, ":") {
-            if !out.ends_with("[") { out.push(":") }
-            out.push(percent_encode(part))
+        let parts = std.text.split(p.host, ":")
+        for n in 0..parts.len() {
+            if n > 0 { out.push(":") }
+            out.push(percent_encode(parts[n]))
         }
         out.push("]")
     } else {

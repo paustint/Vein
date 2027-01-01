@@ -100,3 +100,14 @@ test "a cancel that cannot be sent says why, once" {
         assert c.drain()[0].error.is_none()
     }
 }
+
+test "text with no statement in it is an empty result, not an error" {
+    provide { pq.Libpq } {
+        let c = pq.connect_blocking(DSN)
+        defer c.close()
+        let rs = c.run("-- nothing")
+        assert rs.len() == 1 && rs[0].error.is_none() && rs[0].tag.is_empty()
+        assert c.run(";")[0].error.is_none()
+        assert c.run("select 1")[0].rows.len() == 1
+    }
+}

@@ -22,6 +22,8 @@ echo "== mac-app.sh"; "$ROOT/scripts/mac-app-test.sh"
 for p in "$ROOT"/poc/{uipoc,edpoc,slice}; do
   echo "== ${p#"$ROOT"/}"; (cd "$p" && blood check && blood test)
 done
-echo "== poc/pqpoc"; (cd "$ROOT/poc/pqpoc" && blood check && blood run >/dev/null 2>&1) && echo ok
+# Not the left side of `&&`: a failure there would not stop the script.
+echo "== poc/pqpoc"; (cd "$ROOT/poc/pqpoc" && blood check && blood run >/dev/null 2>&1)
+echo ok
 "$ROOT/scripts/trace.sh"
 echo "ALL CHECKS PASSED"

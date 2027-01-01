@@ -707,6 +707,8 @@ priv fn set_null(s: grid.State, d: grid.Data, mut out: Vec<grid.Effect>) {
     if s.cleared || row >= d.rows.len() || col >= d.columns.len() { return }
     if refusal(d, row, col) is .Some(reason) {
         out.push(.EditRefused { reason: reason.clone() })
+    } else if d.is_required(col) {
+        out.push(.EditRefused { reason: "this column is NOT NULL" })
     } else if d.value(row, col) is .Some(_) || d.is_unset(row, col) {
         out.push(.EditCommitted { row, col, value: .None })
     }

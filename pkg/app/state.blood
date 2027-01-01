@@ -1143,6 +1143,8 @@ pub enum Act {
     ConfirmDelete
     ScratchRenamed { from: str, to: str }
     ScratchSeen { file: str, stamp: str }
+    /// The file was looked at and is not to be read again: it is as the tab has it, or cannot be read.
+    ScratchSame { tab: u64 }
     /// `text` is what was in it, when that could be read.
     ScratchDeleted { file: str, text: Option<str> }
     /// `seen` is the tab's text when the file was asked for.

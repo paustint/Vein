@@ -6,6 +6,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOCAL="$ROOT/.local"; DATA="$LOCAL/pgdata"; PORT="${PGTEST_PORT:-54329}"
+mkdir -p "$LOCAL"
 if [ -z "${PG_BIN:-}" ]; then
   PG_BIN="$LOCAL/pgroot/usr/lib/postgresql/16/bin"
   if [ ! -x "$PG_BIN/initdb" ]; then

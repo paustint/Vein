@@ -254,7 +254,9 @@ pub fn Ddl.sql(d: app.Ddl) -> (str, str) {
     let named = "$schema.${q(d.name)}"
     let column = q(d.name)
     let cascade = if d.flag { " CASCADE" } else { "" }
-    let what: str = if d.kind == "v" { "VIEW" } else if d.kind == "m" { "MATERIALIZED VIEW" } else if d.kind == "f" { "FOREIGN TABLE" } else { "TABLE" }
+    // A name typed in the palette has the kind the server gave for it.
+    let kind = d.target_kind()
+    let what: str = if kind == "v" { "VIEW" } else if kind == "m" { "MATERIALIZED VIEW" } else if kind == "f" { "FOREIGN TABLE" } else { "TABLE" }
     let routine: str = if d.kind == "p" { "PROCEDURE" } else { "FUNCTION" }
     let concurrently = if d.flag { " CONCURRENTLY" } else { "" }
     let sql = match d.op {
@@ -524,7 +526,7 @@ priv fn send_ddl(mut x: app.Ctx, mut w: app.Win, mut d: app.Ddl) {
     // Parameters or not, this protocol takes one statement and no more.
     let guard = d.needs_identity() && app.is_oid(d.target())
     let statement = dbcore.Statement { sql: if guard { d.guarded(made.0) } else if d.by_setting() { d.settled(made.0) } else { made.0.clone() }, params: .Some([]), keep_tx: !d.stands_alone(made.0) }
-    let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone(), kind: d.kind.clone(), oid: d.target(), below: d.reached() }
+    let purpose: app.Purpose = .Ddl { op: d.op, schema: d.schema.clone(), table: d.table.clone(), name: d.name.clone(), kind: d.target_kind(), oid: d.target(), below: d.reached() }
     d.job = app.send(mut x, w, w.session_key(), .User, move statement, move purpose)
     d.running = true
     d.message = "Running…"

@@ -6,7 +6,12 @@ pub enum JsonFault {
     NotArray
     NotObject { index: u64 }
     DuplicateKey { index: u64 }
+    /// The objects share so few keys that a table of them would not fit in memory.
+    Sparse
 }
+
+/// Cells that any file may have, however its objects differ.
+priv const CELLS_FREE: u64 = 1000000
 
 @derive(Copy, Eq)
 pub struct JsonImportError {
@@ -93,6 +98,11 @@ priv fn read_rows(bytes: Vec<u8>, raw: Vec<str>) -> ImportTable fails { std.json
         }
         rows.push(move row)
         lines.push(start_line)
+        // Every row is filled out to every key. Objects that share their keys have a few
+        // bytes of text for each cell; a file far from that is refused before it is filled out.
+        if rows.len() * columns.len() > std.num.max(bytes.len(), CELLS_FREE) {
+            fail JsonImportError { line: start_line, fault: .Sparse }
+        }
     }
     // Keys first seen in later objects leave earlier rows short.
     for r in 0..rows.len() {

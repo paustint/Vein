@@ -29,7 +29,7 @@ pub fn copy_tsv(columns: Vec<str>, rows: Vec<Vec<Option<str>>>, header: bool) ->
         push_record(mut out, rows[r], '\t')
     }
     // A last line with nothing on it is only a row when the line is ended.
-    if header && columns.len() == 1 && !rows.is_empty() && rows[rows.len() - 1][0] is .None { out.push_byte('\n') }
+    if (header || rows.len() > 1) && columns.len() == 1 && !rows.is_empty() && !rows[rows.len() - 1].is_empty() && rows[rows.len() - 1][0] is .None { out.push_byte('\n') }
     utf8_text(out)
 }
 

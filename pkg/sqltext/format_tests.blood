@@ -150,3 +150,10 @@ test "[EDIT-09] JSON is laid out over lines and keeps every number, escape and k
     assert json_fault("{\"a\": 1,\n\"b\": oops}") == .Some(2)
     assert json_fault("[]") is .None
 }
+
+test "[IO-01] T2 a column copied without its name keeps a last NULL as a row" {
+    let rows: Vec<Vec<Option<str>>> = [[.Some("a")], [.None]]
+    assert copy_tsv(["x"], rows, false) == "a\n\n"
+    let one: Vec<Vec<Option<str>>> = [[.None]]
+    assert copy_tsv(["x"], one, false) == ""
+}

@@ -155,3 +155,6 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - testkit: `t.hold` is not a freeze. A test that needs the database not to have answered sets `t.unheard`; with `hold` it passes or fails by how fast the server is.
 - The toolkit has no selectable static text. Use `app.selectable_line` or `app.selectable_rows`.
 - A `Vec<T>` passed to a function that only reads it takes no `move`; an array literal has no `.view_of`.
+- libpq: on a non-blocking connection `PQputCopyData` takes every piece and lets the output buffer grow (to 2 GiB); it says 0 only when it cannot grow. Ask `PQflush` first and hand nothing over while it returns 1.
+- `std.sys.Fs.stat` does not follow a symbolic link (`st.kind is .Symlink`): go through `follow` in `pkg/host` before asking whether something is a file or a folder.
+- A simple-protocol message with no statement in it (a comment, a lone `;`) answers `PGRES_EMPTY_QUERY` (0), which has no error fields.

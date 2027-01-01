@@ -206,14 +206,15 @@ pub struct ForeignKey {
 }
 
 /// One row per column of each foreign key.
-pub const FOREIGN_KEYS_SQL: str = "select c.conname, a.attname, n.nspname, t.relname, t.oid::text, b.attname from pg_catalog.pg_constraint c cross join lateral rows from (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey)) with ordinality as k(here, there, ord) join pg_catalog.pg_class t on t.oid = c.confrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.here join pg_catalog.pg_attribute b on b.attrelid = c.confrelid and b.attnum = k.there where c.conrelid = $1::oid and c.contype = 'f' order by c.conname, k.ord"
+pub const FOREIGN_KEYS_SQL: str = "select c.conname, a.attname, n.nspname, t.relname, t.oid::text, b.attname, t.relkind::text from pg_catalog.pg_constraint c cross join lateral rows from (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey)) with ordinality as k(here, there, ord) join pg_catalog.pg_class t on t.oid = c.confrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.here join pg_catalog.pg_attribute b on b.attrelid = c.confrelid and b.attnum = k.there where c.conrelid = $1::oid and c.contype = 'f' order by c.conname, k.ord"
 
 pub fn parse_foreign_keys(r: dbcore.ResultSet) -> Vec<model.ForeignKey> {
     let out: Vec<model.ForeignKey> = []
     for row in r.rows {
         let name = cell(row, 0)
         if out.is_empty() || out[out.len() - 1].name != name {
-            out.push(model.ForeignKey { name, schema: cell(row, 2), table: cell(row, 3), table_oid: cell(row, 4) })
+            let kind = cell(row, 6)
+            out.push(model.ForeignKey { name, schema: cell(row, 2), table: cell(row, 3), table_oid: cell(row, 4), kind: if kind.is_empty() { "r" } else { kind } })
         }
         let n = out.len() - 1
         out[n].columns.push(cell(row, 1))
@@ -393,7 +394,8 @@ pub fn ddl(rel: model.Relation, meta: model.TableMeta, parts: Vec<model.Structur
         if p.kind != "index" { continue }
         // Indexes backing a constraint are created by the constraint.
         let owned = false
-        for c in parts { if c.kind == "constraint" && c.name == p.name { owned = true } }
+        // By oid where both have one: a constraint and an index may share a name and nothing else.
+        for c in parts { if c.kind == "constraint" && (if !p.id.is_empty() { c.id == p.id } else { c.name == p.name }) { owned = true } }
         if !owned { out.push("${p.definition};\n") }
     }
     for p in parts {

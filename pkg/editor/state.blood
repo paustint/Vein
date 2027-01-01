@@ -849,6 +849,9 @@ pub fn update(mut s: editor.State, move msg: editor.Msg) -> Option<editor.Effect
             s.left = 0
             s.error_at = .None
             s.composing = ""
+            // Marks and a drag belong to the text that was there.
+            s.found = []
+            s.dragging = false
             follow = false
         }
         .ReplaceEach { places, len, with } => replace_each(mut s, places, len, normalize_newlines(with))

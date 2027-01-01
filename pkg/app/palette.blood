@@ -153,8 +153,11 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         }
         if !w.tabs[w.active].query.file.is_empty() {
             let file = w.tabs[w.active].query.file
-            item(mut out, "Rename this scratch file…", "", .RenameScratch { file: file.clone() })
-            item(mut out, "Delete this scratch file…", "", .DeleteScratch { file: file.clone() })
+            // A file opened from elsewhere is not the app's to rename or delete.
+            if !app.is_path(file) {
+                item(mut out, "Rename this scratch file…", "", .RenameScratch { file: file.clone() })
+                item(mut out, "Delete this scratch file…", "", .DeleteScratch { file: file.clone() })
+            }
             item(mut out, "Reload file from disk", "", .ReloadScratch)
             if w.tabs[w.active].query.conflicted { item(mut out, "Overwrite the file on disk with this text", "", .OverwriteScratch) }
         }

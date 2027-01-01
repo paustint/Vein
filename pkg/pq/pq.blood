@@ -337,6 +337,7 @@ priv fn error_of(r: u64) -> dbcore.PgError needs { pq.Libpq } {
 }
 
 /// ExecStatusType values used here.
+priv const EMPTY_QUERY: i32 = 0
 priv const COMMAND_OK: i32 = 1
 priv const TUPLES_OK: i32 = 2
 priv const COPY_OUT: i32 = 3
@@ -364,8 +365,14 @@ priv fn absorb(mut c: pq.Conn, r: u64) needs { pq.Libpq } {
     } else if status == TUPLES_OK || status == COMMAND_OK {
         set.affected = Libpq.res_affected(r)
         set.tag = read_text({ mut b => Libpq.res_tag(r, mut b) })
+    } else if status == EMPTY_QUERY {
+        // Text with no statement in it, a comment or a lone `;`: nothing ran, and nothing failed.
+        set.tag = ""
     } else {
-        set.error = .Some(error_of(r))
+        let e = error_of(r)
+        // A result libpq made itself has no fields, only the connection's message.
+        if e.message.is_empty() { e.message = c.last_error() }
+        set.error = .Some(move e)
     }
     c.partial.push(move set)
 }
