@@ -240,5 +240,16 @@ folders are dragged in the sidebar and a double click renames (SQL-15), results 
 NOT NULL as constraints on Postgres 18, checked against a real one. Rebased on the review of the whole codebase. 726 tests and trace pass on the Mac; the picker,
 the preview and the results bar were looked at in headless renders, dragging only in tests.
 
+## 2027-01-01 a plainer README
+The README said everything in body parts and the banner's line, "only reads what you actually open", could be read as saying nothing. The banner now says
+"a POSTGRES CLIENT for macOS. stays fast with THOUSANDS OF TABLES. written in BLOOD." (`scripts/art.py`; the veins, the divider and the icon are unchanged). The README
+states the problem (clients that read the whole catalog on connect), what Vein fetches and when, the timings, and the features under plain headings. The name, the art, the language
+and the demo data keep the theme. The first line of `GUIDE.md` follows. No code changed. `check.sh` was not run to the end: `pg-test.sh` needs `apt-get`.
+A review by codex found the README promising a question before every write on production: startup SQL runs without one, and a write inside a function is not seen. The README and `GUIDE.md` now say so.
+
+## 2027-01-01 the referenced row in the record sidebar
+The record sidebar has a switch over a table, Selected row or Referenced row (DATA-20), also in the … menu and the palette. The referenced row follows the
+selected cell, one read at a time on the catalog's connection, and is only read. The choice comes back after a restart.
+
 ## 2027-01-01 security audit
 A deepsec audit gave 28 findings; all are fixed. Operators another database user plants in a schema of the search path are no longer run (checked by running the suite with such operators in every database), a restart takes TLS and read-only settings from the saved connection, the tools check the root certificate, psql's key left its arguments, and row values left the log.

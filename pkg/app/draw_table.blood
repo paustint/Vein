@@ -249,8 +249,21 @@ pub fn record_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
             app.icon_button(mut v, "close", .X, "Close the record sidebar", l.c.muted, l.ghost, .ToggleRecord)
         }
         app.rule_h(mut v, "rule", l)
+        // A result has no foreign keys: its rows are all there is to show.
+        if is_table {
+            v.row("shows", ui.Box { h: .Hug, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 2.0, specified: true } }) { mut v =>
+                app.segments(mut v, l, "which", .Fill) { mut v =>
+                    app.segment(mut v, l, "own", "Selected row", !w.record_related, .RecordShows { related: false })
+                    app.segment(mut v, l, "related", "Referenced row", w.record_related, .RecordShows { related: true })
+                }
+            }
+        }
         if nothing {
             v.row("none", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => v.text("t", "No row selected", l.note) }
+            return
+        }
+        if is_table && w.record_related {
+            app.related_panel(w, l, mut v)
             return
         }
         let t = w.tabs[w.active]

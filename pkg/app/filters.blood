@@ -267,34 +267,41 @@ pub fn keys_of(t: app.TableTab, col: u64) -> Vec<u64> {
     [n for n in 0..t.fks.len() if t.fks[n].columns.contains(t.data.columns[col])]
 }
 
+/// Where a foreign key of a row points, or why it points nowhere.
+pub enum Reference {
+    /// `nth` of the keys its column is part of.
+    Row { rel: model.Relation, filters: Vec<model.Filter>, nth: u64 }
+    Nowhere { why: str }
+}
+
+/// Where the cell at `row` and `col` points by the `nth` of the keys its column is part of.
+pub fn reference_at(t: app.TableTab, row: u64, col: u64, nth: u64) -> app.Reference {
+    if t.bad.any({ p => p.row == row }) { return .Nowhere { why: "Cannot follow a reference from a row holding values that are ${app.NOT_TEXT}" } }
+    let keys = app.keys_of(t, col)
+    if nth >= keys.len() { return .Nowhere { why: "${t.data.columns[col]} is not part of a foreign key" } }
+    let fk = t.fks[keys[nth]]
+    let filters: Vec<model.Filter> = []
+    for k in 0..fk.columns.len() {
+        if column_value(t, row, fk.columns[k]) is .Some(v) { filters.push(model.Filter { column: fk.targets[k].clone(), op: .Eq, value: v, qualify: fk.qualify.contains(fk.targets[k]) }) }
+    }
+    if filters.len() < fk.columns.len() { return .Nowhere { why: "This reference is NULL" } }
+    .Row { rel: model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: fk.kind.clone() }, filters: move filters, nth }
+}
+
 /// The table that a foreign key under the cursor points at, the `nth` of those its column is
 /// part of, and what its row there holds. Says why when there is none.
 pub fn referenced(mut w: app.Win, i: u64, nth: u64) -> Option<(model.Relation, Vec<model.Filter>)> {
-    let .Some(cell) = current_cell(w.tabs[i]) else {
+    if current_cell(w.tabs[i]) is .None {
         w.tabs[i].table.refuse("Select a cell of a foreign key column first")
         return .None
     }
-    let column = cell.1.clone()
-    let row = w.tabs[i].grid.cursor.row
-    if w.tabs[i].table.bad.any({ p => p.row == row }) {
-        w.tabs[i].table.refuse("Cannot follow a reference from a row holding values that are ${app.NOT_TEXT}")
-        return .None
+    match app.reference_at(w.tabs[i].table, w.tabs[i].grid.cursor.row, w.tabs[i].grid.cursor.col, nth) {
+        .Row { rel, filters, .. } => .Some((rel, filters))
+        .Nowhere { why } => {
+            w.tabs[i].table.refuse(why)
+            .None
+        }
     }
-    let keys = app.keys_of(w.tabs[i].table, w.tabs[i].grid.cursor.col)
-    if nth >= keys.len() {
-        w.tabs[i].table.refuse("$column is not part of a foreign key")
-        return .None
-    }
-    let fk = w.tabs[i].table.fks[keys[nth]]
-    let filters: Vec<model.Filter> = []
-    for k in 0..fk.columns.len() {
-        if column_value(w.tabs[i].table, row, fk.columns[k]) is .Some(v) { filters.push(model.Filter { column: fk.targets[k].clone(), op: .Eq, value: v, qualify: fk.qualify.contains(fk.targets[k]) }) }
-    }
-    if filters.len() < fk.columns.len() {
-        w.tabs[i].table.refuse("This reference is NULL")
-        return .None
-    }
-    .Some((model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: fk.kind.clone() }, move filters))
 }
 
 /// What a row holds in the column of that name.

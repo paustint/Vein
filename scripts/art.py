@@ -117,11 +117,11 @@ def banner():
     pulses = "".join(pulse(c, s, d, r) for c, s, d, r in [
         (trunk, 2.6, 0, 26), (veins[1][0], 2.6, 1.3, 17), (veins[2][0], 2.6, 1.5, 15), (veins[4][0], 3.4, 0.9, 16)])
     text = tagline([
-        [("a ", False), ("POSTGRES CLIENT", True), (" that only reads", False)],
-        [("what you ", False), ("ACTUALLY OPEN", True), (".", False)],
-        [("300 schemas. ", False), ("NO SWEAT", True), (". written in ", False), ("BLOOD", True), (".", False)],
+        [("a ", False), ("POSTGRES CLIENT", True), (" for macOS.", False)],
+        [("stays fast with ", False), ("THOUSANDS OF TABLES", True), (".", False)],
+        [("written in ", False), ("BLOOD", True), (".", False)],
     ], 70, 342)
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="Vein: a Postgres client that only reads what you actually open. Written in Blood.">
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="Vein: a PostgreSQL client for macOS that stays fast with thousands of tables. Written in Blood.">
 <defs><radialGradient id="glow"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".3" stop-color="#ff8a96" stop-opacity=".7"/><stop offset="1" stop-color="{RED}" stop-opacity="0"/></radialGradient></defs>
 <rect width="{W}" height="{H}" fill="{BG}"/>
 {halftone(veins, W, H)}

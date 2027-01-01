@@ -527,6 +527,12 @@ priv fn demo(mut h: host.Host, mut s: app.App, profile: model.Profile, password:
         apply(mut s, .OpenCell { row: 0, id: move id, col: 1, page, beside: true })
     }
     if what == "record" { apply(mut s, .ToggleRecord) }
+    if what == "related" {
+        // The row that the second column of the first row references.
+        let tab = s.windows[0].tabs[s.windows[0].active].id
+        for key in [ui.KeyIn.Home, ui.KeyIn.Right] { apply(mut s, .Grid { tab, msg: .Key { key, shift: false, cmd: key is .Home, w: 1000.0, h: 600.0 } }) }
+        apply(mut s, .RecordShows { related: true })
+    }
     if what == "running" {
         // As it looks 72 seconds into a statement.
         s.windows[0].tabs[s.windows[0].active].query.running = true

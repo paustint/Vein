@@ -126,6 +126,10 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Edit the row in the record sidebar", "", .FocusRecord)
     }
     if table || query { item(mut out, "Record sidebar", "cmd-I", .ToggleRecord) }
+    if table {
+        item(mut out, "Record sidebar: show the referenced row", "", .RecordShows { related: true })
+        item(mut out, "Record sidebar: show the selected row", "", .RecordShows { related: false })
+    }
     item(mut out, "Sidebar: show or hide", "cmd-\\", .ToggleSide)
     item(mut out, "Sidebar: wider", "", .SideBy { delta: 40.0 })
     item(mut out, "Sidebar: narrower", "", .SideBy { delta: -40.0 })
