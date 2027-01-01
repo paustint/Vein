@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2027-01-01
 
-## Works (731 tests)
+## Works (731 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
