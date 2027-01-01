@@ -1,6 +1,6 @@
 # Vein User Guide
 
-Vein is a PostgreSQL client for macOS, written in Blood. It loads the schemas, tables, and rows you open, stages table edits for SQL review, and keeps query tabs as `.sql` files on disk.
+Vein is a PostgreSQL client for macOS, written in Blood. It reads the catalog as you browse it, stages table edits for SQL review, and keeps query tabs as `.sql` files on disk.
 
 ---
 
@@ -18,7 +18,7 @@ A new window shows saved connections on the left and the connection form on the 
 - **Environments:** **Staging** and **Production** show a badge in the title bar and a coloured rule below it. **Production** also starts in manual commit and asks before writes and destructive SQL.
 - **SSH tunnel** (under **Advanced**): Enter `host` or `user@host`. Vein runs the system `ssh`, so `~/.ssh/config` and your SSH agent apply. TLS verification uses the database's own host name. A tunnel that stops responding is closed after about 45 seconds. Connection errors name the SSH host and the database address as seen from it.
 - **SSH port and key file:** Empty fields use `~/.ssh/config` and the agent. A key file set here is the only key offered. A key with a passphrase must be in the agent.
-- **Startup SQL** (under **Advanced**): Runs each time the connection opens. On a read-only connection it is skipped if it writes. After a restart it runs when you press **Reconnect**.
+- **Startup SQL** (under **Advanced**): Runs each time the connection opens, without confirmation, on **Production** too. On a read-only connection it is skipped if it writes. After a restart it runs when you press **Reconnect**.
 - **Test connection:** Connects with the settings in the form and reports the server version or the error. **Stop testing** aborts it. **Cancel** aborts a connection attempt.
 - **Lost connections:** A bar above the page shows the server's error and whether an open transaction was rolled back. Idle connections are checked as well. Press **Reconnect** to continue. Staged edits and query text are kept.
 - **Copying text:** Drag over an error message, the SQL shown in a dialog, a query plan or the dump command to select it, then press `⌘C`. `⌘A` selects all of it and a double click selects a word. Every error also has a copy button.
@@ -108,7 +108,7 @@ The status bar shows `Idle`, `IN TRANSACTION` or `TRANSACTION FAILED` with the t
 
 - **Auto commit and manual commit:** Click the mode in the status bar to change it. In manual commit, Vein sends `BEGIN` before each statement that does not manage transactions itself, including `SELECT`. The transaction stays open until you press **Commit** or **Roll back**.
 - **Manual control:** **Begin**, **Commit**, and **Roll back** are in the status bar and the command palette. After an error, roll back before running further statements.
-- **Confirmation:** Closing a tab or window with staged edits, unsaved text, or an open transaction asks first, as does quitting. Disconnecting is refused while a transaction is open. `UPDATE` and `DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER … DROP`, and every write on **Production** ask before running.
+- **Confirmation:** Closing a tab or window with staged edits, unsaved text, or an open transaction asks first, as does quitting. Disconnecting is refused while a transaction is open. `UPDATE` and `DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER … DROP`, and every statement that writes on **Production** ask before running. A write made inside a function is not detected.
 
 ---
 

@@ -1,63 +1,82 @@
 <p align="center">
-  <img src="docs/art/banner.svg" alt="Vein: a Postgres client that only reads what you actually open. Written in Blood." width="100%">
+  <img src="docs/art/banner.svg" alt="Vein: a PostgreSQL client for macOS that stays fast with thousands of tables. Written in Blood." width="100%">
 </p>
 
-<p align="center"><b>Tap straight into your database.</b><br>
-A native PostgreSQL client for macOS, written in <a href="https://github.com/anomalyco/blood">Blood</a>. Early alpha.</p>
+Vein is a native PostgreSQL client for macOS, written in [Blood](https://github.com/anomalyco/blood).
+It is an early alpha. There is no download yet, so you build it from source.
 
 <img src="docs/art/divider.svg" alt="" width="100%">
 
-## Why it exists
+## Why
 
-Some database tools haemorrhage memory. Others read all 300 of your schemas before they let you
-look at one table. Vein opens what you open, and nothing else.
+Many database clients read the whole catalog when they connect. On a database with hundreds of
+schemas you wait for that before you can open a single table, and again after every refresh.
 
-## Anatomy
+Vein reads the catalog as you browse it:
 
-| | |
-|---|---|
-| 🩸 **Circulation** | Lazy catalog and server-side table search. Pin, hide and filter schemas. |
-| 🫀 **Heart** | Paged grid with inline editing. Changes are staged, shown as SQL, applied in one transaction, and checked so you don't trample someone else's write. |
-| 🧠 **Nerves** | SQL editor with autocomplete, `EXPLAIN`, history, and scratch files that are real `.sql` files on disk. |
-| 🛡️ **Immune system** | Read-only and production modes, manual commit, a confirmation before the scary ones, and a log of every statement sent. |
-| 🔬 **Transfusions** | Copy as INSERT, UPDATE, JSON, CSV or Markdown. CSV/JSON import and export. `pg_dump` and `pg_restore`. |
-| 🕳️ **Tunnels** | SSH and TLS. Multiple windows, each on its own connection. |
+- Connecting fetches the schema names.
+- Expanding a schema fetches that schema's tables.
+- Opening a table fetches its columns and one page of rows.
+- Table search is a single query on the server, so it also finds tables in schemas you have not expanded.
+- Row totals are the server's estimates until you ask for an exact count.
 
-## Under the light
-
-Open a table and type into it. Nothing leaves the building until you say so:
-
-<img src="docs/art/table.png" alt="A table of donors with one cell edited and one row added, and a bar offering to review and apply the 2 changes" width="100%">
-
-Say so, and you see the exact SQL first:
-
-<img src="docs/art/review.png" alt="The review dialog, showing the UPDATE and the INSERT that will run in one transaction" width="100%">
-
-Or go straight for the jugular:
-
-<img src="docs/art/query.png" alt="A query with its results below, and table names offered under the word being typed" width="100%">
-
-## Vital signs
-
-Measured against a test database with 300 schemas and 6,000 tables (release build, local server, headless):
+Timings on a test database with 300 schemas and 6,000 tables (release build, headless, local
+server, so no network time):
 
 | Connect to usable sidebar | Expand a schema | Search every table | Open a 300-row page |
 |:-:|:-:|:-:|:-:|
-| **12 ms** | **1 ms** | **9 ms** | **4 ms** |
+| 12 ms | 1 ms | 9 ms | 4 ms |
+
+## Screenshots
+
+Edits are staged in the grid. The bar below it counts them.
+
+<img src="docs/art/table.png" alt="A table of donors with one cell edited and one row added, and a bar offering to review and apply the 2 changes" width="100%">
+
+Review shows the SQL before it runs. Applying it is one transaction.
+
+<img src="docs/art/review.png" alt="The review dialog, showing the UPDATE and the INSERT that will run in one transaction" width="100%">
+
+The query editor completes schema, table and column names.
+
+<img src="docs/art/query.png" alt="A query with its results below, and table names offered under the word being typed" width="100%">
+
+## Features
+
+- **Browsing.** Table search across all schemas. Pin, hide and filter schemas. A structure view
+  with columns, indexes, constraints and DDL.
+- **Editing.** A paged grid with inline editing. An `UPDATE` or `DELETE` checks that the row has
+  not changed since it was loaded, and reports a conflict if it has.
+- **Queries.** Autocomplete, `EXPLAIN`, history, and find and replace. Query tabs are `.sql` files
+  in `~/Documents/Vein`.
+- **Safety.** Read-only connections. Production connections start in manual commit and ask before
+  a statement that writes. `DROP`, `TRUNCATE`, and `UPDATE` or `DELETE` without `WHERE` ask on any
+  connection. Vein judges a statement by its text, so a write made inside a function is not
+  detected, and a connection's startup SQL runs without asking. A log lists the statements Vein sent.
+- **Import and export.** Copy rows as `INSERT`, `UPDATE`, JSON, CSV or Markdown. Import CSV and
+  JSON. Export CSV, JSON and SQL. Run `pg_dump` and `pg_restore`.
+- **Connections.** TLS, SSH tunnels through the system `ssh`, and passwords in the macOS Keychain.
+  Each window has its own session.
+
+[docs/GUIDE.md](docs/GUIDE.md) is the user guide, with every shortcut.
 
 <img src="docs/art/divider.svg" alt="" width="100%">
 
-## Draw blood
+## Build
+
+Vein needs the Xcode command line tools, libpq and Blood. [docs/MAC.md](docs/MAC.md) has the
+setup, and the script that builds `Vein.app`.
 
     blood check
     blood build dbx.main --release -o vein
 
-Setup for macOS is in [docs/MAC.md](docs/MAC.md). The package inside is called `dbx`, from before it had a pulse.
+The package is named `dbx`, the project's name before it was Vein.
 
-## Under the skin
+## Development
 
-- `scripts/check.sh` drives the real app through UI events against throwaway Postgres and SSH
-  servers. The setup scripts currently assume Ubuntu. See [docs/TESTING.md](docs/TESTING.md).
-- [docs/STATUS.md](docs/STATUS.md): where the project is and what is next.
-- [docs/spec/PRODUCT.md](docs/spec/PRODUCT.md): what it is meant to do.
-- `scripts/art.py` draws the art above, and `scripts/shots.sh` takes the pictures. The donors are fictional.
+- `scripts/check.sh` runs the tests, which drive the app through UI events against throwaway
+  Postgres and SSH servers. The setup scripts assume Ubuntu. See [docs/TESTING.md](docs/TESTING.md).
+- [docs/STATUS.md](docs/STATUS.md) says what works and what is not yet proven.
+- [docs/spec/PRODUCT.md](docs/spec/PRODUCT.md) lists the requirements.
+- `scripts/art.py` draws the banner and the icon, and `scripts/shots.sh` takes the screenshots.
+  The data in them is made up.
