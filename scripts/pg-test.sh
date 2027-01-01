@@ -22,9 +22,11 @@ TLS_DATA="$LOCAL/pgdata-tls"; TLS="$LOCAL/tls"; TLS_PORT="${PGTEST_TLS_PORT:-543
 certs() {
   [ -f "$TLS/done" ] && return 0
   rm -rf "$TLS"; mkdir -p "$TLS"
+  # A config of our own: with the system's, OpenSSL 1.1 and -addext name an extension twice.
+  printf '%s\n' '[req]' 'distinguished_name=dn' 'x509_extensions=ca' '[dn]' '[ca]' 'basicConstraints=critical,CA:TRUE' \
+    'keyUsage=critical,keyCertSign,cRLSign' 'subjectKeyIdentifier=hash' > "$TLS/ca.cnf"
   for ca in ca other-ca; do
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=dbx test $ca" \
-      -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    openssl req -x509 -config "$TLS/ca.cnf" -newkey rsa:2048 -nodes -days 3650 -subj "/CN=dbx test $ca" \
       -keyout "$TLS/$ca.key" -out "$TLS/$ca.crt" 2>/dev/null
   done
   openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout "$TLS/server.key" -out "$TLS/server.csr" 2>/dev/null

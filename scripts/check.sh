@@ -14,7 +14,9 @@ fi
 # Two runs at once would drop each other's databases: the second waits, where flock exists.
 # 90 s a test: a machine whose disk stalls has not found a bug.
 alone() { if command -v flock >/dev/null; then flock -o "$ROOT/.local/check.lock" "$@"; else "$@"; fi; }
-echo "== app (all packages)"; (cd "$ROOT" && blood check && alone blood test --timeout 90)
+echo "== app (all packages)"; (cd "$ROOT" && blood check && alone blood test --timeout 90 --skip-tag perf)
+# The budgets one at a time and with nothing beside them, or they measure the other tests.
+echo "== budgets"; (cd "$ROOT" && BLOOD_JOBS=1 alone blood test --timeout 90 --tag perf)
 if [ "$(uname -s)" = Linux ]; then echo "== shim.c"; "$ROOT/scripts/shim-test.sh"; fi
 echo "== vein_keys.h"; "$ROOT/scripts/vein-keys-test.sh"
 echo "== native/watch.c"; "$ROOT/scripts/native-test.sh"
