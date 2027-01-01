@@ -664,3 +664,89 @@ test "[DDL-02] closing the dialog while it is being checked calls the statement 
         cx_drop("dbx_cx_off")
     }
 }
+
+test "[WIN-06] a table tab's menu reveals its table in the sidebar" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_drop("dbx_cx_reveal")
+        testkit.exec("postgres", "create database dbx_cx_reveal")
+        testkit.exec("dbx_cx_reveal", "create schema stock; do $$$$ begin for n in 1..80 loop execute format('create table stock.t_%s(id int)', lpad(n::text, 2, '0')); end loop; end $$$$")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_cx_reveal")
+        t.click_schema("stock")
+        t.fill(testkit.filter_field(), "stock")
+        t.key(.Down)
+        for _ in 0..80 { t.key(.Down) }
+        t.key(.Enter)
+        assert cx_win(t).tabs[0].title == "stock.t_80"
+        // Closed, filtered away and behind the library, it is still found.
+        t.fill(testkit.filter_field(), "sto")
+        t.key(.Enter)
+        assert !t.expanded("stock")
+        t.fill(testkit.filter_field(), "public")
+        t.show_queries()
+        let tab = testkit.root().child("cols").child("main").child("tabs").child("tab${cx_win(t).tabs[0].id}")
+        t.right_click(tab)
+        t.click(testkit.context("reveal"))
+        assert !cx_win(t).sidebar.queries && cx_win(t).sidebar.open.len() == 1
+        assert app.cursor_relation(t.s.app, 0) is .Some(r) && r.name == "t_80"
+        assert t.shows("t_80") && !t.shows("t_01")
+        // A query tab has no table to reveal.
+        t.cmd('t')
+        let query = testkit.root().child("cols").child("main").child("tabs").child("tab${cx_win(t).tabs[1].id}")
+        t.right_click(query)
+        assert !cx_has(t, "reveal")
+        t.key(.Escape)
+        // A table made after its schema's list was read is found by reading the list again.
+        testkit.exec("dbx_cx_reveal", "create table stock.late(id int)")
+        t.run_command("stock.late")
+        assert cx_win(t).tabs[cx_win(t).active].title == "stock.late"
+        t.right_click(testkit.root().child("cols").child("main").child("tabs").child("tab${cx_win(t).tabs[cx_win(t).active].id}"))
+        t.click(testkit.context("reveal"))
+        assert app.cursor_relation(t.s.app, 0) is .Some(l) && l.name == "late"
+        cx_drop("dbx_cx_reveal")
+    }
+}
+
+test "[WIN-06] reveal finds the table of a restored tab not yet read, and is not offered for a partition" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        cx_drop("dbx_cx_restored")
+        testkit.exec("postgres", "create database dbx_cx_restored")
+        testkit.exec("dbx_cx_restored", "create schema shop; create table shop.item(id int primary key); create table shop.tag(id int primary key); create table shop.sale(id int) partition by range (id); create table shop.sale_low partition of shop.sale for values from (0) to (10)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let keys: Map<str, str> = []
+        {
+            let t = testkit.start(root)
+            defer t.close()
+            t.connect("dbx_cx_restored")
+            let _ = t.keychain.insert(t.s.app.windows[0].profile.account(), testkit.PASSWORD.clone())
+            t.click_schema("shop")
+            t.click_table("item")
+            t.click_table("tag")
+            keys = std.mem.replace(mut t.keychain, [])
+            t.cmd('q')
+        }
+        let t = testkit.restart(root, move keys)
+        defer t.close()
+        let first = testkit.root().child("cols").child("main").child("tabs").child("tab${cx_win(t).tabs[0].id}")
+        t.right_click(first)
+        t.click(testkit.context("reveal"))
+        assert app.cursor_relation(t.s.app, 0) is .Some(r) && r.name == "item"
+        t.click(testkit.action("structure"))
+        t.click_table("sale")
+        t.click(testkit.action("structure"))
+        let lines = app.structure_lines(cx_win(t).tabs[cx_win(t).active].table)
+        let part: Vec<str> = [p.key.clone() for p in lines if p.title == "PARTITIONS" && p.name == "shop.sale_low"]
+        t.right_click(testkit.in_body("structure").child(part[0]))
+        t.click(testkit.context("open"))
+        let low = cx_win(t).tabs[cx_win(t).active]
+        assert low.title == "shop.sale_low"
+        t.right_click(testkit.root().child("cols").child("main").child("tabs").child("tab${low.id}"))
+        assert cx_has(t, "close") && !cx_has(t, "reveal")
+        cx_drop("dbx_cx_restored")
+    }
+}
