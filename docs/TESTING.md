@@ -38,6 +38,7 @@ Not part of `scripts/check.sh`.
 ## CI
 `.github/workflows/ci.yml` runs on every pull request and every push to `main`:
 - **Checks (Linux)** and **Checks (macOS)**: `scripts/check.sh`, as it runs on a desk. Server logs are kept when it fails.
+  macOS is split over three machines with `VEIN_SHARD=1/3` and so on; the first also runs what is not a Blood test of the app.
 - **Vein.app**: `scripts/mac-app.sh`. The bundle is attached to the run for 14 days, signed ad hoc.
 
 `scripts/install-blood.sh` installs the toolchain `workspace.blood` pins. After raising the version, put the new archives' checksums

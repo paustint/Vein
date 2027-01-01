@@ -46,10 +46,16 @@ jobs:
           if-no-files-found: ignore
 
   macos:
-    name: Checks (macOS)
+    name: Checks (macOS ${{ matrix.shard }}/3)
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 30
+    # These machines are small: a third of the tests each.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
+      VEIN_SHARD: ${{ matrix.shard }}/3
       PG_BIN: /opt/homebrew/opt/postgresql@16/bin
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
@@ -72,7 +78,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: logs-macos
+          name: logs-macos-${{ matrix.shard }}
           path: |
             .local/*.log
             .local/ssh/sshd.log

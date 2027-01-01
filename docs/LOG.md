@@ -256,4 +256,5 @@ GitHub Actions run `scripts/check.sh` on Linux and macOS and build `Vein.app` (T
 `pg-test.sh` needed `.local/` and a UTF-8 locale; `native-test.sh` did not serve the main queue on macOS; the `poc` shims did not look in Homebrew's keg for the libpq header.
 Two tests failed under load and are fixed: `CAT-07` (answers taken in while sending, `Harness.late`) and `EDIT-04` R43 (the apply finished before the cancel).
 Three more came up on the small macOS runner: F2 (the cancel went out after the statement had ended), `CONN-09` (the list of databases moved between press and release)
-and the TLS tests (OpenSSL 1.1 made an invalid CA). The PERF budgets are tagged `perf` and run alone.
+and the TLS tests (OpenSSL 1.1 made an invalid CA). The PERF budgets are tagged `perf` and run alone, in a release build:
+in debug the runner needed 92 ms for a frame that takes 1 ms in release.
