@@ -220,10 +220,8 @@ priv fn copied(s: editor.Span) -> editor.Span { editor.Span { start: s.start, en
 
 /// One row of SQL in its colours. What is not ASCII gets a box of its own cells, so a
 /// character from another font moves nothing after it.
-priv fn code_row(mut v: ui.View<app.Act>, l: app.Look, text: str, spans: [editor.Span], p: app.Piece, advance: f32, range: Option<(u64, u64)>) {
+priv fn code_row(mut v: ui.View<app.Act>, l: app.Look, text: str, spans: [editor.Span], p: app.Piece, advance: f32) {
     let font = theme.mono(12.0)
-    let wash = v.style(ui.Style { font, color: .Some(theme.rgb(l.c.text)), bg: .Some(theme.rgb(l.c.accent).with_alpha(editor.SELECTION_ALPHA)), skip_text_measure: true })
-    let (lo, hi_pick) = range ?? (0, 0)
     let ix: u64 = 0
     let i = p.start
     // The first span that ends after the row starts.
@@ -238,10 +236,6 @@ priv fn code_row(mut v: ui.View<app.Act>, l: app.Look, text: str, spans: [editor
         let inside = k < spans.len() && spans[k].start <= i
         let kind: editor.SpanKind = if inside { spans[k].kind } else { .Plain }
         let stop = std.num.min(p.end, if inside { spans[k].end } else if k < spans.len() { spans[k].start } else { p.end })
-        let chosen = i >= lo && i < hi_pick
-        // A run ends where the selection starts or ends.
-        if lo > i && lo < stop { stop = lo }
-        if hi_pick > i && hi_pick < stop { stop = hi_pick }
         let to = i
         let cells: u64 = 0
         while to < stop && text.byte(to) < 128 && !(to + 1 < p.end && text.byte(to + 1) >= 128) { to += 1 }
@@ -251,7 +245,7 @@ priv fn code_row(mut v: ui.View<app.Act>, l: app.Look, text: str, spans: [editor
             to = std.num.min(std.text.next_grapheme(text, i), p.end)
             cells = std.text.grapheme_width(text[i..to])
         }
-        let style = if chosen { wash } else { v.style(ui.Style { font, color: .Some(editor.span_ink(kind, l.c)), skip_text_measure: true }) }
+        let style = v.style(ui.Style { font, color: .Some(editor.span_ink(kind, l.c)), skip_text_measure: true })
         let run: str = text[i..to].clone()
         v.text_box("s$ix", run, .Fixed(cells.to_f32() * advance), .Fixed(app.TEXT_H), style)
         ix += 1
@@ -338,8 +332,13 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
                     let key = if p.part == 0 { "l${p.line}" } else { "l${p.line}-${p.part}" }
                     if sql {
                         v.row(key, ui.Box { h: .Fixed(app.TEXT_H) }) { mut v =>
+                            // Behind the text, which keeps its colours. A text node paints no ground of its own.
+                            if range is .Some((lo, hi)) {
+                                let (from, to) = app.picked_edges(stops[n - top], lo, hi)
+                                if to > from { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(from, 0.0, to - from, app.TEXT_H), fill: theme.rgb(l.c.accent).with_alpha(editor.SELECTION_ALPHA) }) }
+                            }
                             if p.part > 0 { v.spacer("in", .Fixed(WRAP_IN.to_f32() * advance), .Fixed(1.0)) }
-                            code_row(mut v, l, display, spans.view_of(), p, advance, range)
+                            code_row(mut v, l, display, spans.view_of(), p, advance)
                         }
                     } else {
                         app.picked_row(mut v, key, display, ends[n - top].0, ends[n - top].1, range, style, l)

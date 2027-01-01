@@ -65,6 +65,18 @@ priv fn measured_stops(mut v: ui.View<app.Act>, text: str, font: ui.Font) -> app
     app.Stops { at, x }
 }
 
+/// How far from the left the selected bytes `lo..hi` start and end in a row; equal when
+/// none of them are in it.
+pub fn picked_edges(row: app.Stops, lo: u64, hi: u64) -> (f32, f32) {
+    let from = row.x[0]
+    let to = row.x[0]
+    for k in 0..row.at.len() {
+        if row.at[k] <= lo { from = row.x[k] }
+        if row.at[k] <= hi { to = row.x[k] }
+    }
+    (from, to)
+}
+
 /// The offset between two characters that is nearest to a point of the rows.
 priv fn offset_at(rows: [app.Stops], x: f32, y: f32) -> u64 {
     if rows.is_empty() { return 0 }

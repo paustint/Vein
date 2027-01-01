@@ -17,6 +17,13 @@ priv fn where_is(t: testkit.Harness, id: ui.Id) -> ui.Rect {
     r
 }
 
+/// The grounds painted behind selected SQL.
+priv fn washes(t: testkit.Harness) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for p in t.w.slab.v.decl.paints { if p.mark.fill == theme.rgb(theme.DARK.accent).with_alpha(editor.SELECTION_ALPHA) { out.push(p.mark.at) } }
+    out
+}
+
 test "[WIN-18] an error, the SQL of a dialog and a plan are selected by dragging and copied with cmd-C" {
     provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
         testkit.exec("postgres", "drop database if exists dbx_select with (force)")
@@ -65,11 +72,17 @@ test "[WIN-18] an error, the SQL of a dialog and a plan are selected by dragging
         let shown = match t.s.app.windows[0].dialog { .Review { preview, .. } => preview.clone(), _ => "" }
         assert !shown.is_empty()
         let pane = where_is(t, testkit.sheet().child("text"))
+        assert washes(t).is_empty()
         drag_over(mut t, pane.x + 12.0, pane.y + 12.0, pane.x + 140.0, pane.y + 12.0)
         t.cmd('c')
         assert t.clipboard.starts_with("update") && shown.starts_with(t.clipboard)
+        // The selection is seen: a ground as wide as the chosen characters, on their row.
+        let lit = washes(t)
+        let advance = t.w.slab.v.measure_text("0000000000", theme.mono(12.0)) / 10.0
+        assert lit.len() == 1 && lit[0].x == 0.0 && std.f32.abs(lit[0].w - t.clipboard.len().to_f32() * advance) < 0.5
         // Everything selected copies as it was written.
         t.cmd('a')
+        assert washes(t).len() >= 1 && washes(t)[0].w > lit[0].w
         t.cmd('c')
         assert t.clipboard == shown
         testkit.exec("postgres", "drop database if exists dbx_select with (force)")
