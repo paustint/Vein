@@ -1,3 +1,4 @@
 .local/
 dist/
 pkg/dbx/dbx
+/vein
