@@ -221,3 +221,7 @@ app: a .sql file opened at launch and another while running. Dragging onto a win
 Errors, dialog SQL, plans and the dump command can be selected and copied; plurals and the quit button fixed. 709 tests and trace pass on the Mac.
 `check.sh` stops on macOS at `native-test.sh` (it expects the Linux stall message); `poc/slice` and `poc/pqpoc` do not find `libpq-fe.h`.
 Not tried in the real app.
+
+## 2027-01-01 the highlight of selected SQL
+In dialogs that show SQL a selection only turned the text white: its ground was the style of a text node, which paints none. `viewer.blood` now paints
+it on the row, behind the text, which keeps its syntax colours. The WIN-18 test looks at what is painted, and fails on the old code.
