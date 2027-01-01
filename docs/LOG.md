@@ -239,3 +239,7 @@ Asked for after a look at BloodQL. Editing a foreign key lists the rows it may p
 folders are dragged in the sidebar and a double click renames (SQL-15), results can be closed (SQL-16). Completion finds names that need quotes. DDL no longer repeats
 NOT NULL as constraints on Postgres 18, checked against a real one. Rebased on the review of the whole codebase. 726 tests and trace pass on the Mac; the picker,
 the preview and the results bar were looked at in headless renders, dragging only in tests.
+
+## 2027-01-01 the referenced row in the record sidebar
+The record sidebar has a switch over a table, Selected row or Referenced row (DATA-20), also in the … menu and the palette. The referenced row follows the
+selected cell, one read at a time on the catalog's connection, and is only read. The choice comes back after a restart.

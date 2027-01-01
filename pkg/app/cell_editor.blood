@@ -46,7 +46,7 @@ pub fn beside_editor_id() -> ui.Id { editor.area_id(ui.key("win").child("all").c
 /// the one shown. Else the editor is a dialog, so that it is never out of sight.
 pub fn beside_column(w: app.Win) -> Option<u64> {
     let .Cell { cell } = w.dialog else { return .None }
-    if !cell.beside || !w.show_record || w.active >= w.tabs.len() || w.tabs[w.active].id != cell.tab { return .None }
+    if !cell.beside || !w.show_record || w.record_related || w.active >= w.tabs.len() || w.tabs[w.active].id != cell.tab { return .None }
     let t = w.tabs[w.active]
     if t.grid.cleared || t.table.show_structure || t.grid.cursor.row >= t.table.data.rows.len() || t.table.data.id_of(t.grid.cursor.row) != cell.row { return .None }
     column_index(t.table.data.columns, cell.column)

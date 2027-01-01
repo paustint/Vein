@@ -68,7 +68,7 @@ Click a table or view in the sidebar, or open it from the command palette.
 - **Foreign keys:** Click the arrow in a foreign-key cell, or press `⌘B`, to open the referenced row. `⌘U` previews it in a dialog. **Referenced by** in the row menu (`⇧⌘B`) lists the tables that reference the row.
 - **Opening files:** open a `.sql` file from Finder with Vein, or drop it on a window. Drop a `.csv`, `.tsv` or `.json` file on an open table to import it.
 - **Back and forward:** `⌘[` returns to the previous tab, with its filters and cursor. `⌘]` goes forward again.
-- **Record sidebar (`⌘I`):** Shows the current row as a form. `‹` and `›` step through rows. `⌘Enter` or **Stage** stages a multi-line value, `Escape` discards it. **NULL** stages `NULL`, and **EMPTY** stages empty text. Query results are shown read-only.
+- **Record sidebar (`⌘I`):** Shows the current row as a form. `‹` and `›` step through rows. `⌘Enter` or **Stage** stages a multi-line value, `Escape` discards it. **NULL** stages `NULL`, and **EMPTY** stages empty text. Query results are shown read-only. **Referenced row** shows the row that the selected foreign-key cell references, read-only; the arrow opens it in a tab. **Selected row** returns to the form.
 
 ### Structure
 

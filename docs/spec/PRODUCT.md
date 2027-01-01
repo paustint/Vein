@@ -89,6 +89,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | DATA-17 | P1 | What waits for a lock says so, for which table or statement and who holds it, and can be stopped. Opening a locked table leaves the other tabs usable |
 | DATA-18 | P1 | The toolbar and the status bar say which rows are shown and of how many, estimated from the catalog until counted; the end of a page says that more follow |
 | DATA-19 | P1 | The row a foreign key points at can be read in a dialog without leaving the table, and opened from there; cmd-U, the row menu and the palette |
+| DATA-20 | P1 | The record sidebar can show the row that the selected cell references in place of the selected row, read-only; it follows the selection, and says why when there is no such row. The choice is kept across restarts |
 
 ## Editing and transactions (EDIT)
 | ID | P | Requirement |

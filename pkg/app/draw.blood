@@ -608,6 +608,8 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                         entry(mut v, "ddl", .Copy, "Copy table DDL", "", l, .CopyDdl)
                         divider(mut v, "d2", l)
                         entry(mut v, "record", .PanelRight, if w.show_record { "Hide record sidebar" } else { "Record sidebar" }, "⌘I", l, .ToggleRecord)
+                        let related = w.show_record && w.record_related
+                        entry(mut v, "related", .Link2, if related { "Show selected row" } else { "Show referenced row" }, "", l, .RecordShows { related: !related })
                     }
                 }
             }
