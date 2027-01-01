@@ -1,0 +1,49 @@
+/// The SQL that reads what a foreign key points at (EDIT-14, DATA-19).
+namespace model
+
+/// Rows offered to pick from, and how long looking for them may take: the search reads the
+/// whole table when nothing matches, and the catalog's connection has other work.
+pub const KEY_ROWS: u64 = 50
+pub const KEY_ROWS_SECONDS: u64 = 5
+
+priv fn limits() -> str { "select pg_catalog.set_config('lock_timeout', '1000', true), pg_catalog.set_config('statement_timeout', '${model.KEY_ROWS_SECONDS}000', true)" }
+
+/// A value as a literal; one with a NUL byte matches nothing.
+priv fn literal(value: str) -> str { sqltext.quote_literal(value) ?? "null" }
+
+priv fn column(name: str) -> str { sqltext.quote_ident(name) ?? "\"\"" }
+
+/// Rows of the table `fk` points at, as key and label, for the key's column at `at`. `given` are
+/// columns whose value is known. `now` is the key whose row comes first; `typed` is the start
+/// of a key or part of a label. The rows are in the results after the first.
+pub fn key_rows_sql(fk: model.ForeignKey, at: u64, given: Vec<(str, str)>, now: Option<str>, typed: str) -> str {
+    // Qualified: on its own in ORDER BY the name would mean the text of the key that is selected.
+    let key = "r.${column(fk.targets[at])}"
+    let from = "${model.relation_name(model.Relation { schema: fk.schema.clone(), name: fk.table.clone(), oid: "", kind: "r" })} r"
+    let last = at + 1 == fk.targets.len()
+    // Short of the whole key there are many rows for a value, and no label is theirs alone.
+    let named = last && !fk.label.is_empty()
+    let label = "r.${column(fk.label)}"
+    let fields = "$key::text, ${if named { "pg_catalog.left($label::text, 200)" } else { "''" }}"
+    let conds: Vec<str> = ["$key is not null"]
+    for g in given { conds.push("r.${column(g.0)} = ${literal(g.1)}") }
+    let out = limits()
+    if now is .Some(v) && last { out.push("; select $fields from $from where ${std.text.join(conds, " and ")} and $key = ${literal(v)} limit 1") }
+    let order = key.clone()
+    if !typed.is_empty() {
+        let inside = model.like_contains(typed)
+        let start = literal(inside[1..inside.len()])
+        conds.push(if named { "($key::text ilike $start or $label::text ilike ${literal(inside)})" } else { "$key::text ilike $start" })
+        order = "$key::text = ${literal(typed)} desc, ${if named { "coalesce($label::text ilike $start, false) desc, " } else { "" }}$key"
+    }
+    let where_ = std.text.join(conds, " and ")
+    if last { out.push("; select $fields from $from where $where_ order by $order limit ${model.KEY_ROWS}") }
+    else { out.push("; select k::text, '' from (select distinct $key as k from $from where $where_) d order by k limit ${model.KEY_ROWS}") }
+    out
+}
+
+/// The row that has these values, in the second result.
+pub fn referenced_sql(rel: model.Relation, filters: Vec<model.Filter>) -> str {
+    let conds = ["${column(f.column)} = ${literal(f.value)}" for f in filters]
+    "${limits()}; select * from ${model.relation_name(rel)} where ${std.text.join(conds, " and ")} limit 1"
+}

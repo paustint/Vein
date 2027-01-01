@@ -267,55 +267,52 @@ pub fn keys_of(t: app.TableTab, col: u64) -> Vec<u64> {
     [n for n in 0..t.fks.len() if t.fks[n].columns.contains(t.data.columns[col])]
 }
 
-/// Opens the row that a foreign key under the cursor points at (DATA-09): the `nth` of
-/// those its column is part of.
-pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64 = 0) {
+/// The table that a foreign key under the cursor points at, the `nth` of those its column is
+/// part of, and what its row there holds. Says why when there is none.
+pub fn referenced(mut w: app.Win, i: u64, nth: u64) -> Option<(model.Relation, Vec<model.Filter>)> {
     let .Some(cell) = current_cell(w.tabs[i]) else {
         w.tabs[i].table.refuse("Select a cell of a foreign key column first")
-        return
+        return .None
     }
     let column = cell.1.clone()
     let row = w.tabs[i].grid.cursor.row
     if w.tabs[i].table.bad.any({ p => p.row == row }) {
         w.tabs[i].table.refuse("Cannot follow a reference from a row holding values that are ${app.NOT_TEXT}")
-        return
+        return .None
     }
-    let filters: Vec<model.Filter> = []
-    let target: Option<model.Relation> = .None
-    let null = false
-    let skip = nth
-    for fk in w.tabs[i].table.fks {
-        if !fk.columns.contains(column) { continue }
-        if skip > 0 {
-            skip -= 1
-            continue
-        }
-        for k in 0..fk.columns.len() {
-            let value: Option<str> = .None
-            for c in 0..w.tabs[i].table.data.columns.len() {
-                if w.tabs[i].table.data.columns[c] == fk.columns[k] { value = w.tabs[i].table.data.value(row, c) }
-            }
-            match value {
-                .Some(v) => filters.push(model.Filter { column: fk.targets[k].clone(), op: .Eq, value: v.clone() })
-                .None => null = true
-            }
-        }
-        target = .Some(model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: fk.kind.clone() })
-        break
-    }
-    let .Some(rel) = target else {
+    let keys = app.keys_of(w.tabs[i].table, w.tabs[i].grid.cursor.col)
+    if nth >= keys.len() {
         w.tabs[i].table.refuse("$column is not part of a foreign key")
-        return
+        return .None
     }
-    if null {
+    let fk = w.tabs[i].table.fks[keys[nth]]
+    let filters: Vec<model.Filter> = []
+    for k in 0..fk.columns.len() {
+        if column_value(w.tabs[i].table, row, fk.columns[k]) is .Some(v) { filters.push(model.Filter { column: fk.targets[k].clone(), op: .Eq, value: v }) }
+    }
+    if filters.len() < fk.columns.len() {
         w.tabs[i].table.refuse("This reference is NULL")
-        return
+        return .None
     }
-    open_rows(mut x, mut w, rel, move filters)
+    .Some((model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: fk.kind.clone() }, move filters))
+}
+
+/// What a row holds in the column of that name.
+pub fn column_value(t: app.TableTab, row: u64, name: str) -> Option<str> {
+    for c in 0..t.data.columns.len() { if t.data.columns[c] == name { return t.data.value(row, c) } }
+    .None
+}
+
+/// Opens the row that a foreign key under the cursor points at (DATA-09): the `nth` of
+/// those its column is part of.
+pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64 = 0) {
+    let .Some(found) = app.referenced(mut w, i, nth) else { return }
+    let (rel, filters) = move found
+    app.open_rows(mut x, mut w, rel, move filters)
 }
 
 /// Shows the rows of a table that match, in a tab of their own.
-priv fn open_rows(mut x: app.Ctx, mut w: app.Win, rel: model.Relation, move filters: Vec<model.Filter>) {
+pub fn open_rows(mut x: app.Ctx, mut w: app.Win, rel: model.Relation, move filters: Vec<model.Filter>) {
     // A tab that is already open keeps what it was filtered by, and its staged changes:
     // the row is shown in one of its own, unless a tab shows just that.
     for n in 0..w.tabs.len() {

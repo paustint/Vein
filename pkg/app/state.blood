@@ -413,6 +413,8 @@ pub enum Dialog {
     /// `other`: the same JSON written the other way, laid out or as it is stored.
     Value { title: str, text: str, sql: bool = false, other: str = "", scroll: app.DialogScroll = app.DialogScroll {} }
     Cell { cell: app.CellText }
+    /// The row a foreign key points at (DATA-19).
+    Peek { peek: app.Peek }
     Import { tab: u64, path: str, error: str }
     /// `replace`: the file exists and pressing export again overwrites it.
     /// `format` is the one that was asked for then, and what Enter means.
@@ -466,6 +468,19 @@ pub struct TabRow {
     pub step: f32
     pub first: u64
     pub count: u64
+}
+
+/// A query or a folder of the sidebar, pressed and maybe being dragged.
+pub struct FileGrab {
+    pub name: str
+    pub folder: bool
+    /// Where it was pressed, and where the pointer is.
+    pub from: (f32, f32)
+    pub at: (f32, f32)
+    /// Far enough from where it was pressed to be meant.
+    pub moved: bool = false
+    /// The folder it would go to, with its `/`, or empty for the top level.
+    pub to: Option<str> = .None
 }
 
 @derive(Copy)
@@ -595,6 +610,9 @@ pub struct Win {
     pub side_grab: Option<f32> = .None
     /// A tab held by the pointer, and the first tab the row shows when not all fit.
     pub tab_grab: Option<app.TabGrab> = .None
+    pub file_grab: Option<app.FileGrab> = .None
+    /// The rows a foreign key being edited may point at (EDIT-14).
+    pub refs: Option<app.RefList> = .None
     pub tab_first: u64 = 0
     /// Manual commit: statements run inside a transaction until Commit (SAFE-02).
     pub manual: bool = false
@@ -638,6 +656,9 @@ pub enum Purpose {
     /// `sent`: the rows of the file, once the server was told that this was all.
     CopyIn { tab: u64, sent: Option<u64> = .None }
     Labels { tab: u64, type_oid: u32 }
+    /// Rows to pick a foreign key from, and the row one points at.
+    RefRows
+    Peek
     /// Who holds a table that is waited for, and whom the session's statement waits for.
     Holder { tab: u64 }
     Blockers { of: u64 }
@@ -1023,6 +1044,13 @@ pub enum Act {
     FollowKey
     /// The same by one of the foreign keys the cell is part of.
     FollowNth { nth: u64 }
+    /// The row it points at in a dialog, and from there in a tab.
+    PeekKey
+    PeekNth { nth: u64 }
+    PeekOpen
+    RefPick { index: u64 }
+    /// Puts the results of a query tab away.
+    CloseResults
     ToggleRecord
     /// The record sidebar's arrows: `delta` rows down.
     RecordRow { delta: i64 }
@@ -1059,6 +1087,8 @@ pub enum Act {
     RecordField { row: u64, id: str, col: u64, page: u64, text: str }
     /// A tab pressed, dragged along the row, and let go.
     TabDrag { tab: u64, phase: grid.Phase, x: f32, row: app.TabRow }
+    /// The same for a query or folder of the sidebar; `over` is the row under the pointer, if it is in the list.
+    FileDrag { name: str, folder: bool, phase: grid.Phase, x: f32, y: f32, over: Option<i64> }
     /// The same from the keyboard: the tab in front goes one place on, or back.
     TabBy { back: bool }
     CopyDdl

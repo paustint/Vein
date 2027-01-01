@@ -333,7 +333,7 @@ CloseWindow=key;ShowText=tab;ApplyChanges=key;ConfirmRun=tab;DiscardAndClose=tab
 OpenCell=View cell value;SwapValue=tab;CellSave=key;CellNull=tab;CellEmpty=tab;CellFormat=tab;CellEscape=key;Find=Find and replace;FindText=field;FindStep=key;FindExact=tab;FindClose=key;ReplaceText=field;ReplaceOne=key;ReplaceAll=tab;ReadTheirs=tab;KeepTheirs=tab;KeepMine=tab
 NameText=field;NameAccept=key;FolderText=field;FolderAccept=key
 DumpPath=field;DumpCycleFormat=tab;DumpCycleContent=tab;DumpRun=tab;DumpStop=tab
-Browse=tab;ImportDelimiter=tab;ImportTarget=tab;DialogPath=field;Import=key;Export=tab;AlterPart=Drop column;TabDrag=Move tab;TabBy=Move tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab;ImportMapAt=tab
+Browse=tab;ImportDelimiter=tab;ImportTarget=tab;DialogPath=field;Import=key;Export=tab;AlterPart=Drop column;TabDrag=Move tab;FileDrag=Rename scratch file;PeekOpen=key;PeekKey=Preview the referenced;RefPick=key;CloseResults=Close results;TabBy=Move tab;ImportHeader=tab;ImportNullRule=tab;ImportNullText=field;ImportEmptyIsNull=tab;ImportMap=tab;ImportMapAt=tab
 ImportFind=field;ImportPickMove=key;ImportPickAccept=key;ImportPickClose=key;ImportGrid=tab
 DdlSchema=field;DdlTable=field;DdlName=field;DdlValue=field;DdlFlag=tab;DdlTree=tab;DdlRun=tab
 QueryLogText=field;QueryLogMove=key;QueryLogAccept=key;UseQuery=key
@@ -404,7 +404,7 @@ test "[WIN-04] every act a control sends has a way in from the keyboard" {
         let from = std.text.split(state, "pub enum Act {")[1].clone()
         let body = std.text.split(from, "\n}")[0].clone()
         let drawn = ""
-        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "structure", "settings", "draw_dialog", "viewer", "import", "ddl", "history", "complete", "cell_editor", "find", "conflict", "browse", "context", "values"] {
+        for file in ["draw", "draw_connect", "draw_status", "draw_side", "draw_table", "structure", "settings", "draw_dialog", "viewer", "import", "ddl", "history", "complete", "cell_editor", "find", "conflict", "browse", "context", "values", "refs"] {
             let source = gp_read("$root/pkg/app/$file.blood")
             assert source != "<missing>"
             drawn.push(source)

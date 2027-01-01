@@ -121,6 +121,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Add this column to the sort", "", .SortCurrent { additive: true })
         item(mut out, "Clear sort", "", .ClearSort)
         item(mut out, "Follow foreign key", "cmd-B", .FollowKey)
+        item(mut out, "Preview the referenced row", "cmd-U", .PeekKey)
         item(mut out, "Referenced by: rows that reference this one…", "cmd-shift-B", .ShowContext { of: .Back })
         item(mut out, "Edit the row in the record sidebar", "", .FocusRecord)
     }
@@ -140,6 +141,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
     }
     if query {
         item(mut out, "Focus editor", "", .FocusEditor)
+        if app.has_results(w.tabs[w.active].query) { item(mut out, "Close results", "", .CloseResults) }
         if app.is_plan(w.tabs[w.active].query) { item(mut out, "Copy the plan", "", .CopyPlan) }
         if !w.tabs[w.active].query.data.columns.is_empty() {
             item(mut out, "Results: filter the rows", "", .FindRows)

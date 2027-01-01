@@ -203,18 +203,23 @@ pub struct ForeignKey {
     pub targets: Vec<str> = []
     /// What kind of table that is.
     pub kind: str = "r"
+    /// The column of that table that says in words which row it is; empty when none does.
+    pub label: str = ""
 }
 
-/// One row per column of each foreign key.
-pub const FOREIGN_KEYS_SQL: str = "select c.conname, a.attname, n.nspname, t.relname, t.oid::text, b.attname, t.relkind::text from pg_catalog.pg_constraint c cross join lateral rows from (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey)) with ordinality as k(here, there, ord) join pg_catalog.pg_class t on t.oid = c.confrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.here join pg_catalog.pg_attribute b on b.attrelid = c.confrelid and b.attnum = k.there where c.conrelid = $1::oid and c.contype = 'f' order by c.conname, k.ord"
+/// One row per column of each foreign key. The seventh field is the text column that tells people
+/// which row is meant: one of the usual names, else one ending in name or title, else the
+/// first. What looks like a secret is never taken; the words are cut short, as the log hides a
+/// statement that has them in full.
+pub const FOREIGN_KEYS_SQL: str = "select c.conname, a.attname, n.nspname, t.relname, t.oid::text, b.attname, coalesce((select l.attname::text from pg_catalog.pg_attribute l join pg_catalog.pg_type y on y.oid = l.atttypid where l.attrelid = t.oid and l.attnum > 0 and not l.attisdropped and y.typcategory = 'S' and l.attnum <> all (c.confkey) and l.attname::text !~* '(passw|secre|token|hash|salt)' order by coalesce(pg_catalog.array_position(array['name', 'title', 'label', 'display_name', 'displayname', 'full_name', 'fullname', 'username', 'user_name', 'email', 'slug', 'code', 'description'], pg_catalog.lower(l.attname::text)), case when l.attname::text ~* '(name|title)$$' then 100 else 200 end), l.attnum limit 1), ''), t.relkind::text from pg_catalog.pg_constraint c cross join lateral rows from (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey)) with ordinality as k(here, there, ord) join pg_catalog.pg_class t on t.oid = c.confrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.here join pg_catalog.pg_attribute b on b.attrelid = c.confrelid and b.attnum = k.there where c.conrelid = $1::oid and c.contype = 'f' order by c.conname, k.ord"
 
 pub fn parse_foreign_keys(r: dbcore.ResultSet) -> Vec<model.ForeignKey> {
     let out: Vec<model.ForeignKey> = []
     for row in r.rows {
         let name = cell(row, 0)
         if out.is_empty() || out[out.len() - 1].name != name {
-            let kind = cell(row, 6)
-            out.push(model.ForeignKey { name, schema: cell(row, 2), table: cell(row, 3), table_oid: cell(row, 4), kind: if kind.is_empty() { "r" } else { kind } })
+            let kind = cell(row, 7)
+            out.push(model.ForeignKey { name, schema: cell(row, 2), table: cell(row, 3), table_oid: cell(row, 4), label: cell(row, 6), kind: if kind.is_empty() { "r" } else { kind } })
         }
         let n = out.len() - 1
         out[n].columns.push(cell(row, 1))
@@ -255,7 +260,7 @@ pub struct StructurePart {
     pub id: str = ""
 }
 
-pub const STRUCTURE_SQL: str = "select 'index' as kind, c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as def, '' as note, i.indexrelid::text as id from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = $1::oid union all select 'constraint', conname::text, pg_catalog.pg_get_constraintdef(oid), '', case when contype in ('p', 'u', 'x') then conindid::text else '' end from pg_catalog.pg_constraint where conrelid = $1::oid union all select 'referenced', conrelid::regclass::text || ' ' || conname, pg_catalog.pg_get_constraintdef(oid), '', '' from pg_catalog.pg_constraint where confrelid = $1::oid union all select 'view', '', pg_catalog.pg_get_viewdef(oid, true), '', '' from pg_catalog.pg_class where oid = $1::oid and relkind in ('v','m') union all select 'trigger', tgname::text, pg_catalog.pg_get_triggerdef(oid), case tgenabled when 'D' then 'disabled' when 'R' then 'replica only' when 'A' then 'always' else '' end, '' from pg_catalog.pg_trigger where tgrelid = $1::oid and not tgisinternal union all select 'comment', '', pg_catalog.obj_description(oid, 'pg_class'), '', '' from pg_catalog.pg_class where oid = $1::oid and pg_catalog.obj_description(oid, 'pg_class') is not null union all select 'column_comment', attname::text, pg_catalog.col_description(attrelid, attnum), '', '' from pg_catalog.pg_attribute where attrelid = $1::oid and attnum > 0 and not attisdropped and pg_catalog.col_description(attrelid, attnum) is not null union all select 'partition_key', '', pg_catalog.pg_get_partkeydef(oid), '', '' from pg_catalog.pg_class where oid = $1::oid and relkind = 'p' order by 1, 2"
+pub const STRUCTURE_SQL: str = "select 'index' as kind, c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as def, '' as note, i.indexrelid::text as id from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = $1::oid union all select 'constraint', conname::text, pg_catalog.pg_get_constraintdef(oid), '', case when contype in ('p', 'u', 'x') then conindid::text else '' end from pg_catalog.pg_constraint where conrelid = $1::oid and (contype <> 'n' or connoinherit or not convalidated) union all select 'referenced', conrelid::regclass::text || ' ' || conname, pg_catalog.pg_get_constraintdef(oid), '', '' from pg_catalog.pg_constraint where confrelid = $1::oid union all select 'view', '', pg_catalog.pg_get_viewdef(oid, true), '', '' from pg_catalog.pg_class where oid = $1::oid and relkind in ('v','m') union all select 'trigger', tgname::text, pg_catalog.pg_get_triggerdef(oid), case tgenabled when 'D' then 'disabled' when 'R' then 'replica only' when 'A' then 'always' else '' end, '' from pg_catalog.pg_trigger where tgrelid = $1::oid and not tgisinternal union all select 'comment', '', pg_catalog.obj_description(oid, 'pg_class'), '', '' from pg_catalog.pg_class where oid = $1::oid and pg_catalog.obj_description(oid, 'pg_class') is not null union all select 'column_comment', attname::text, pg_catalog.col_description(attrelid, attnum), '', '' from pg_catalog.pg_attribute where attrelid = $1::oid and attnum > 0 and not attisdropped and pg_catalog.col_description(attrelid, attnum) is not null union all select 'partition_key', '', pg_catalog.pg_get_partkeydef(oid), '', '' from pg_catalog.pg_class where oid = $1::oid and relkind = 'p' order by 1, 2"
 
 pub fn parse_structure(r: dbcore.ResultSet) -> Vec<model.StructurePart> {
     [model.StructurePart { kind: cell(row, 0), name: cell(row, 1), definition: cell(row, 2), note: cell(row, 3), id: cell(row, 4) } for row in r.rows]
@@ -376,11 +381,16 @@ pub fn ddl(rel: model.Relation, meta: model.TableMeta, parts: Vec<model.Structur
                 else { line.push(" default ${c.default}") }
             }
             if c.identity { line.push(" generated ${if c.always { "always" } else { "by default" }} as identity") }
-            if c.not_null { line.push(" not null") }
+            // One that heirs do not get is written out below, with its name.
+            let apart = parts.any({ p => p.kind == "constraint" && (p.definition == "NOT NULL ${c.name} NO INHERIT" || p.definition == "NOT NULL $col NO INHERIT") })
+            if c.not_null && !apart { line.push(" not null") }
             lines.push(move line)
         }
-        for p in parts {
-            if p.kind == "constraint" {
+        for first in [true, false] {
+            for p in parts {
+                if p.kind != "constraint" || p.definition.starts_with("PRIMARY KEY") != first { continue }
+                // `not null` is there already, and a new table has no rows to be checked later.
+                if p.definition.starts_with("NOT NULL ") && p.definition.ends_with(" NOT VALID") { continue }
                 let con = sqltext.quote_ident(p.name) ?? "\"\""
                 lines.push("    constraint $con ${p.definition}")
             }

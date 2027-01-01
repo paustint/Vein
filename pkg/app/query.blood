@@ -339,6 +339,25 @@ pub fn plan_text(q: app.QueryTab) -> str {
     std.text.join(lines, "\n")
 }
 
+/// Whether the pane under the editor holds anything of a finished run.
+pub fn has_results(q: app.QueryTab) -> bool { !q.running && (!q.results.is_empty() || !q.message.is_empty() || !q.notices.is_empty()) }
+
+/// Forgets the last run, which gives the editor the whole tab again.
+pub fn close_results(mut t: app.Tab) {
+    if !app.has_results(t.query) { return }
+    t.query.results = []
+    t.query.shown = 0
+    t.query.data = grid.Data {}
+    t.query.order = []
+    t.query.row_find = ""
+    t.query.rows_rev += 1
+    t.query.results_sql = ""
+    t.query.message = ""
+    t.query.report = ""
+    t.query.notices = ""
+    t.grid.reset()
+}
+
 pub fn show_result(mut q: app.QueryTab, index: u64) {
     if index >= q.results.len() { return }
     q.shown = index

@@ -73,7 +73,7 @@ pub struct Entry {
 
 /// What a row's menu does to the cells it was opened on.
 @derive(Copy, Eq)
-pub enum RowWhat { View, Copy { format: app.CopyFormat, rows: bool }, Keep, Exclude, Follow { nth: u64 }, Back { nth: u64 }, Duplicate, Null, Revert { rows: bool }, Delete, SortUp, SortDown, Hide, CopyName }
+pub enum RowWhat { View, Copy { format: app.CopyFormat, rows: bool }, Keep, Exclude, Follow { nth: u64 }, Peek { nth: u64 }, Back { nth: u64 }, Duplicate, Null, Revert { rows: bool }, Delete, SortUp, SortDown, Hide, CopyName }
 
 /// What a table is opened for from its menu.
 @derive(Copy, Eq)
@@ -329,6 +329,11 @@ priv fn key_entries(t: app.TableTab, p: Place, col: u64, busy: bool) -> Vec<app.
         let by = if same { " by ${std.text.join([c.clone() for c in fk.columns], ", ")} (${fk.name})" } else { "" }
         let key = if n == 0 { "follow" } else { "follow$n" }
         out.push(app.Entry { off: busy, ..entry_of(key, .Link2, "Go to the row in ${fk.table}$by", p.does(.Follow { nth: n }), if keys.len() == 1 { "⌘B" } else { "" }) })
+    }
+    for n in 0..keys.len() {
+        let fk = t.fks[keys[n]]
+        let by = if keys.any({ k => k != keys[n] && t.fks[k].table == fk.table }) { " by ${std.text.join([c.clone() for c in fk.columns], ", ")} (${fk.name})" } else { "" }
+        out.push(entry_of(if n == 0 { "peek" } else { "peek$n" }, .Eye, "Preview the row in ${fk.table}$by", p.does(.Peek { nth: n }), if keys.len() == 1 { "⌘U" } else { "" }))
     }
     out
 }

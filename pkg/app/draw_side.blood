@@ -45,6 +45,62 @@ priv fn scratch_tree(s: app.App, side: app.Sidebar, folder: str, depth: u64, mut
     }
 }
 
+/// The folder that row `n` of the queries is or is in, with its `/`; empty past either end.
+pub fn folder_at(s: app.App, i: u64, n: i64) -> str {
+    let out: Vec<Item> = []
+    scratch_tree(s, s.windows[i].sidebar, "", 0, mut out)
+    if n < 0 || n >= out.len().to_i64() { return "" }
+    match out[n.to_u64()] {
+        .Folder { name, .. } => "$name/"
+        .File { name, .. } => app.folder_of(name)
+        _ => ""
+    }
+}
+
+/// The buttons at the right of a row of the queries, which take their own presses.
+priv const ROW_BUTTON: f32 = 26.0
+
+/// A row of the queries: a press opens it, a double one renames a query, a pull moves it, and
+/// the right button opens its menu. `n` is its place in the list.
+priv fn file_input(e: ui.InputEvent, name: str, folder: bool, held: bool, n: u64) -> ui.Reply<app.Act> {
+    let x = e.rect.x + e.x
+    let y = e.rect.y + e.y
+    let inside = e.x >= 0.0 && e.x <= e.rect.w
+    let over: Option<i64> = if inside { .Some(n.to_i64() + std.f32.floor(e.y / app.LINE_H).to_i64()) } else { .None }
+    match e.kind {
+        .Down { button, clicks } => {
+            if button == .Right || (button == .Left && e.mods.ctrl) { return .Send(.OpenContext { target: if folder { .Folder { name: name.clone() } } else { .File { name: name.clone() } }, x, y }) }
+            let buttons = if folder { 3.0 * ROW_BUTTON } else { 2.0 * ROW_BUTTON }
+            if !(button == .Left) || e.x >= e.rect.w - buttons { return .Pass }
+            if clicks == 2 && !folder { return .Send(.RenameScratch { file: name.clone() }) }
+            .Send(.FileDrag { name: name.clone(), folder, phase: .Down, x, y, over })
+        }
+        .Move => if held { .Send(.FileDrag { name: name.clone(), folder, phase: .Move, x, y, over }) } else { .Pass }
+        .Up { .. } => if held { .Send(.FileDrag { name: name.clone(), folder, phase: .Up, x, y, over }) } else { .Pass }
+        .Cancel => if held { .Send(.FileDrag { name: name.clone(), folder, phase: .Cancel, x, y, over }) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// Not the wheel, which is the list's.
+priv fn row_mask() -> ui.InputMask { ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel) }
+
+priv fn in_hand(w: app.Win, name: str, folder: bool) -> bool { w.file_grab is .Some(g) && g.name == name && g.folder == folder }
+
+/// The name of what is being dragged, beside the pointer.
+pub fn dragged_file(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let .Some(g) = w.file_grab else { return }
+    if !g.moved { return }
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    v.stack("dragged", ui.Box { w: .Hug, h: .Hug, style: clear, pad: ui.Insets { left: std.f32.max(g.at.0 + 12.0, 0.0), top: std.f32.max(g.at.1 + 8.0, 0.0), right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.row("name", ui.Box { w: .Hug, h: .Fixed(app.LINE_H), gap: 6.0, align: .Center, style: l.popup, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            theme.icon(mut v, "icon", if g.folder { .Folder } else { .FileCode }, l.c.muted, 14.0)
+            v.text("t", app.file_title(g.name), l.text)
+        }
+        v.decorative()
+    }
+}
+
 /// The sidebar as a flat list, so that only the rows in view are drawn. Also
 /// answers where the keyboard cursor sits in it.
 priv fn sidebar_items(s: app.App, i: u64) -> (Vec<Item>, Option<u64>) {
@@ -359,7 +415,7 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
             v.describe_label(label)
         }
         .Folder { name: folder, label, open, depth } => {
-            v.row("dr$folder", row_box(depth, false, l.item)) { mut v =>
+            v.row("dr$folder", row_box(depth, false, if w.file_grab is .Some(g) && g.to == .Some("$folder/") { l.on } else { l.item })) { mut v =>
                 arrow(mut v, l, open)
                 theme.icon(mut v, "icon", if open { .FolderOpen } else { .Folder }, l.c.warning, 14.0)
                 name(mut v, "d$folder", label, l.soft)
@@ -368,7 +424,8 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
                 app.icon_button(mut v, "delete", .Trash2, "Delete $label", l.c.muted, l.reveal, .DeleteFolder { name: folder.clone() }, 21.0, 12.0)
             }
             v.on_click(.ToggleFolder { name: folder.clone() })
-            app.on_context(mut v, { => .Folder { name: folder.clone() } })
+            let held = in_hand(w, folder, true)
+            v.on_input_masked(row_mask(), { move e => file_input(e, folder, true, held, n) })
             v.describe_label(label)
         }
         .File { name: file, label, depth } => {
@@ -380,7 +437,8 @@ priv fn draw_item(s: app.App, w: app.Win, item: Item, n: u64, l: app.Look, mut v
                 app.icon_button(mut v, "delete", .Trash2, "Delete $label", l.c.muted, l.reveal, .DeleteScratch { file: file.clone() }, 21.0, 12.0)
             }
             v.on_click(.OpenScratch { file: file.clone() })
-            app.on_context(mut v, { => .File { name: file.clone() } })
+            let held = in_hand(w, file, false)
+            v.on_input_masked(row_mask(), { move e => file_input(e, file, false, held, n) })
             v.describe_label(label)
         }
     }
@@ -442,6 +500,9 @@ pub fn sidebar(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         v.row("scroller", ui.Box { h: .Fill }) { mut v =>
             v.col("list", ui.Box { h: .Fill, style: l.side, pad: ui.Insets { left: 6.0, top: 0.0, right: 2.0, bottom: 0.0, specified: true } }) { mut v =>
                 for n in top..end { draw_item(s, w, found.0[n], n, l, mut v) }
+                if w.file_grab is .Some(g) && g.to == .Some("") {
+                    v.row("top_level", row_box(0, true, l.on)) { mut v => v.text("t", "Top level", l.text) }
+                }
             }
             if count > whole_rows(view_h) {
                 let (start, len) = grid.thumb(count.to_f64().to_f32(), whole_rows(view_h).to_f64().to_f32(), top.to_f64().to_f32(), view_h)

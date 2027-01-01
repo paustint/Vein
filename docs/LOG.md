@@ -233,3 +233,9 @@ guard knows `reset`, quoted names and comments and covers startup SQL and Restor
 mid-statement still says what was rolled back, Reconnect keeps manual commit, Find no longer cuts a character, a dialog with a tool or an import
 running is not replaced, and `check.sh` no longer passes over a failed `pqpoc`. The rest are in the summary, `tmp/reviews/20270101-140139-code-review-summary.md`.
 717 tests and trace pass on the Mac, but for `[SAFE-02] A9`, which fails now and then under load, before the changes too; `native-test.sh` fails there as before, and `shim-test.sh` (Linux only) was not run on the changed `shim.c`.
+
+## 2027-01-01 rows for a foreign key, and a tidier query sidebar
+Asked for after a look at BloodQL. Editing a foreign key lists the rows it may point at by name (EDIT-14), cmd-U previews the referenced row (DATA-19), queries and
+folders are dragged in the sidebar and a double click renames (SQL-15), results can be closed (SQL-16). Completion finds names that need quotes. DDL no longer repeats
+NOT NULL as constraints on Postgres 18, checked against a real one. Rebased on the review of the whole codebase. 726 tests and trace pass on the Mac; the picker,
+the preview and the results bar were looked at in headless renders, dragging only in tests.

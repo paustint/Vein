@@ -88,6 +88,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | DATA-16 | P1 | Record sidebar: resizable, texts of several lines edited in place, empty text and NULL told apart |
 | DATA-17 | P1 | What waits for a lock says so, for which table or statement and who holds it, and can be stopped. Opening a locked table leaves the other tabs usable |
 | DATA-18 | P1 | The toolbar and the status bar say which rows are shown and of how many, estimated from the catalog until counted; the end of a page says that more follow |
+| DATA-19 | P1 | The row a foreign key points at can be read in a dialog without leaving the table, and opened from there; cmd-U, the row menu and the palette |
 
 ## Editing and transactions (EDIT)
 | ID | P | Requirement |
@@ -105,6 +106,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | EDIT-11 | P1 | cmd-V stages a single value in the selected cell or block; rows still paste as new rows |
 | EDIT-12 | P1 | Redo for staged changes, and revert of single cells and rows, itself undoable |
 | EDIT-13 | P1 | Cells that hold a boolean, an enum or a date offer their values: true and false, the labels, now and today as the server has them; NULL where it is allowed. An enum's labels are read when first asked for |
+| EDIT-14 | P1 | Editing a foreign key lists the rows it may point at, each with its key and the column that names it; typing searches both, arrows and Return or a click choose, and a key can still be typed. Rows are read when editing starts, at most 50 at a time |
 
 ## SQL and scratch files (SQL)
 | ID | P | Requirement |
@@ -123,6 +125,8 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | SQL-12 | P1 | What Run would send is highlighted before it runs, and is exactly what is sent; a selection stands out more, with its statement still marked |
 | SQL-13 | P1 | Editor: cmd-/ comments lines; long lines scroll sideways with the caret in view; the matching bracket is marked |
 | SQL-14 | P1 | A result's rows can be sorted by header and filtered by text, locally; says so when the result was cut off |
+| SQL-15 | P1 | In the sidebar, queries and folders are dragged into, between and out of folders; a name that is taken is refused. A double click on a query renames it |
+| SQL-16 | P1 | The results of a run, a plan or an error can be closed, which gives the editor the whole tab |
 
 ## Logging (LOG)
 | ID | P | Requirement |

@@ -158,3 +158,5 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - libpq: on a non-blocking connection `PQputCopyData` takes every piece and lets the output buffer grow (to 2 GiB); it says 0 only when it cannot grow. Ask `PQflush` first and hand nothing over while it returns 1.
 - `std.sys.Fs.stat` does not follow a symbolic link (`st.kind is .Symlink`): go through `follow` in `pkg/host` before asking whether something is a file or a folder.
 - A simple-protocol message with no statement in it (a comment, a lone `;`) answers `PGRES_EMPTY_QUERY` (0), which has no error fields.
+- Postgres: `order by "id"` means an output column of that name before the table's: with `select "id"::text` the rows sort as text. Qualify it (`r."id"`).
+- `blood test` in two copies of the tree at once: the second waits for the first.
