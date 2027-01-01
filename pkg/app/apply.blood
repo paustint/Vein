@@ -218,7 +218,7 @@ priv fn finish_apply(mut x: app.Ctx, mut w: app.Win, tab: u64, failure: str) {
         let given = if w.tabs[i].table.meta is .Some(m) { w.tabs[i].table.staged.past_sequence(m) } else { [] }
         w.tabs[i].table.staged.clear()
         let suffix = if w.tx is .InTransaction { " (in the open transaction)" } else { "" }
-        notice = "Applied $n changes$suffix"
+        notice = "Applied ${app.counted(n, "change")}$suffix"
         if !given.is_empty() { notice.push(". New rows were given values of ${std.text.join(given, ", ")}: the sequence behind it was not moved past them") }
     }
     settle_apply(mut x, mut w, tab, move notice, true)

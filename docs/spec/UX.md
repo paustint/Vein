@@ -80,3 +80,5 @@ and letting go is all there is to it. The ✕ and the right button still do what
 
 In Structure a line that can be changed shows a pencil while the pointer is on it. It opens the menu that a right-click opens.
 "+" stands beside the headings COLUMNS and INDEXES. Every entry leads to the dialog with the exact SQL.
+
+Text that is only read (errors, dialog SQL, query plans, the dump command) is selected by dragging; a double click takes a word, cmd-A all of it, cmd-C copies.

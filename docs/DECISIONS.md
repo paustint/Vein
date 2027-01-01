@@ -138,3 +138,4 @@
 | 134 | 2026-12-30 | Tables without a key take new rows | Only changing a row needs one | Changing rows there still needs SQL |
 | 135 | 2026-12-30 | The shown error of a tunnelled connection replaces `127.0.0.1:<local port>` by the SSH host and the database's address | The local port means nothing to the reader | The app log has both |
 | 136 | 2026-12-30 | Press and focus are not inherited by the nodes on a control (vendor patch 0002) | Every button on a pressed row was outlined with it | Reapplied by `scripts/vendor-ui.sh` |
+| 137 | 2027-01-01 | Read text (errors, dialog SQL, plans, the dump command) is selectable through one component, `pkg/app/select.blood`, with one selection per window | The toolkit has no selectable static text | Copying SQL shown with marked invisible characters gives the original only when all of it is selected |

@@ -220,8 +220,10 @@ priv fn copied(s: editor.Span) -> editor.Span { editor.Span { start: s.start, en
 
 /// One row of SQL in its colours. What is not ASCII gets a box of its own cells, so a
 /// character from another font moves nothing after it.
-priv fn code_row(mut v: ui.View<app.Act>, l: app.Look, text: str, spans: [editor.Span], p: app.Piece, advance: f32) {
+priv fn code_row(mut v: ui.View<app.Act>, l: app.Look, text: str, spans: [editor.Span], p: app.Piece, advance: f32, range: Option<(u64, u64)>) {
     let font = theme.mono(12.0)
+    let wash = v.style(ui.Style { font, color: .Some(theme.rgb(l.c.text)), bg: .Some(theme.rgb(l.c.accent).with_alpha(editor.SELECTION_ALPHA)), skip_text_measure: true })
+    let (lo, hi_pick) = range ?? (0, 0)
     let ix: u64 = 0
     let i = p.start
     // The first span that ends after the row starts.
@@ -236,6 +238,10 @@ priv fn code_row(mut v: ui.View<app.Act>, l: app.Look, text: str, spans: [editor
         let inside = k < spans.len() && spans[k].start <= i
         let kind: editor.SpanKind = if inside { spans[k].kind } else { .Plain }
         let stop = std.num.min(p.end, if inside { spans[k].end } else if k < spans.len() { spans[k].start } else { p.end })
+        let chosen = i >= lo && i < hi_pick
+        // A run ends where the selection starts or ends.
+        if lo > i && lo < stop { stop = lo }
+        if hi_pick > i && hi_pick < stop { stop = hi_pick }
         let to = i
         let cells: u64 = 0
         while to < stop && text.byte(to) < 128 && !(to + 1 < p.end && text.byte(to + 1) >= 128) { to += 1 }
@@ -245,7 +251,7 @@ priv fn code_row(mut v: ui.View<app.Act>, l: app.Look, text: str, spans: [editor
             to = std.num.min(std.text.next_grapheme(text, i), p.end)
             cells = std.text.grapheme_width(text[i..to])
         }
-        let style = v.style(ui.Style { font, color: .Some(editor.span_ink(kind, l.c)), skip_text_measure: true })
+        let style = if chosen { wash } else { v.style(ui.Style { font, color: .Some(editor.span_ink(kind, l.c)), skip_text_measure: true }) }
         let run: str = text[i..to].clone()
         v.text_box("s$ix", run, .Fixed(cells.to_f32() * advance), .Fixed(app.TEXT_H), style)
         ix += 1
@@ -309,6 +315,21 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
     let tall = shown.to_f32() * app.TEXT_H + WELL_Y * 2.0
     let wide = width > across
     let spans: Vec<editor.Span> = if !sql { [] } else { over(if display.len() < COLOUR_MOST { app.highlight(display) } else { [] }, seen.marks) }
+    let range = app.picked_range(l.picked, "viewer", display)
+    // Where the characters of the rows on screen stand, for the pointer.
+    let stops: Vec<app.Stops> = []
+    for n in top..last {
+        let p = pieces[n]
+        if sql {
+            stops.push(app.mono_stops(display, p.start, p.end, if p.part > 0 { WRAP_IN.to_f32() * advance } else { 0.0 }, advance))
+        } else {
+            let line: str = display[p.start..p.end].clone()
+            let seen_part = visible_text(line, left, cols)
+            let from = p.start + (line.find(seen_part) ?? 0)
+            stops.push(app.mono_stops(display, from, from + seen_part.len(), 0.0, advance))
+        }
+    }
+    let ends: Vec<(u64, u64)> = [(s.at[0], s.at[s.at.len() - 1]) for s in stops]
     v.col("text", ui.Box { h: .Fixed(tall + if wide { grid.BAR_W } else { 0.0 }), style: well }) { mut v =>
         v.row("both", ui.Box { h: .Fixed(tall) }) { mut v =>
             v.col("lines", ui.Box { h: .Fill, pad: ui.Insets.xy(WELL_X, WELL_Y), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
@@ -318,10 +339,10 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
                     if sql {
                         v.row(key, ui.Box { h: .Fixed(app.TEXT_H) }) { mut v =>
                             if p.part > 0 { v.spacer("in", .Fixed(WRAP_IN.to_f32() * advance), .Fixed(1.0)) }
-                            code_row(mut v, l, display, spans.view_of(), p, advance)
+                            code_row(mut v, l, display, spans.view_of(), p, advance, range)
                         }
                     } else {
-                        v.text_box(key, visible_text(display[p.start..p.end], left, cols), .Fill, .Fixed(app.TEXT_H), style)
+                        app.picked_row(mut v, key, display, ends[n - top].0, ends[n - top].1, range, style, l)
                     }
                 }
             }
@@ -333,7 +354,22 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
         }
     }
     let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel).with(.Key)
-    v.on_input_masked(mask, { move e => viewer_input(e, scroll, if wide { width } else { 0 }, across, count, shown, advance) })
+    let picked: Option<app.Picked> = match l.picked { .Some(p) => .Some(app.Picked { key: p.key.clone(), mark: p.mark.clone(), anchor: p.anchor, caret: p.caret, dragging: p.dragging }), .None => .None }
+    // The whole of it copies as it was written, not as it is shown.
+    let whole: str = text.clone()
+    v.on_input_masked(mask, { move e =>
+        let on_text = e.x < e.rect.w - grid.BAR_W && e.y < tall
+        let dragging = match picked { .Some(p) => p.dragging && p.key == "viewer", .None => false }
+        if e.kind is .Key { key: .Char { ch: 'c' }, .. } && e.mods.cmd && app.picked_range(picked, "viewer", display) is .Some((lo, hi)) && lo == 0 && hi == display.len() {
+            return .Send(.CopyText { text: whole.clone() })
+        }
+        let selects = match e.kind { .Down { button: .Left, .. } => on_text, .Move | .Up { .. } | .Cancel => dragging, .Key { key: .Char { ch: 'a' | 'c' }, .. } => e.mods.cmd, _ => false }
+        if selects {
+            let reply = app.select_input(e, e.x - WELL_X, e.y - WELL_Y, "viewer", display, stops.view_of(), picked)
+            if !(reply is .Pass) { return reply }
+        }
+        viewer_input(e, scroll, if wide { width } else { 0 }, across, count, shown, advance)
+    })
 }
 
 priv fn viewer_input(e: ui.InputEvent, scroll: app.DialogScroll, width: u64, across: u64, count: u64, page: u64, advance: f32) -> ui.Reply<app.Act> {

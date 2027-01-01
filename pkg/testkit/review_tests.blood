@@ -856,7 +856,7 @@ test "[EDIT-08] R27 quitting with work in two windows asks once, about all of it
         t.s.win = 1
         t.paint()
         t.run_command("quit")
-        assert t.shows("shop.item: 1 staged changes") && t.shows("Window 2: shop.item: 2 staged changes")
+        assert t.shows("shop.item: 1 staged change") && t.shows("Window 2: shop.item: 2 staged changes")
         t.click(rv_dialog("close"))
         assert t.s.app.windows[0].tabs[0].table.staged.count() == 1 && t.s.app.windows[1].tabs[0].table.staged.count() == 2
         t.run_command("quit")

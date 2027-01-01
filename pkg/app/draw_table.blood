@@ -445,7 +445,7 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     else { split_handle(t.query, shape, l, mut v) }
     v.row("head", ui.Box { h: .Hug, min_h: 34.0, gap: 8.0, align: .Center, style: if failed { l.alarm } else { l.chrome }, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
         if failed { theme.icon(mut v, "icon", .CircleAlert, l.c.accent_text, 14.0) }
-        v.row("message", ui.Box { h: .Hug }) { mut v => v.text("t", if t.query.message.is_empty() { "Results appear here" } else { grid.display_text(t.query.message, 1000) }, if failed { l.text } else { l.note }) }
+        v.row("message", ui.Box { h: .Hug }) { mut v => app.selectable_line(mut v, "t", "message", if t.query.message.is_empty() { "Results appear here" } else { grid.display_text(t.query.message, 1000) }, if failed { l.text } else { l.note }, theme.font(if failed { 13.0 } else { 12.0 }), l, .Hug) }
         if failed { app.copy_button(mut v, l, if t.query.report.is_empty() { t.query.message } else { t.query.report }) }
         if !t.query.report.is_empty() {
             app.labelled(mut v, "details", .AlignLeft, "Details", l.c.secondary, l.ghost, .ShowText { title: "What the server said", text: t.query.report.clone() })
@@ -469,7 +469,7 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         let said = t.query.notices.trim().clone()
         let lines = std.text.split(said, "\n").len()
         v.row("notices", ui.Box { h: .Fixed(26.0), gap: 8.0, align: .Center, style: l.notice, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-            v.row("words", ui.Box { h: .Hug }) { mut v => v.text("t", grid.display_text(said, 300), l.caution) }
+            v.row("words", ui.Box { h: .Hug }) { mut v => app.selectable_line(mut v, "t", "notices", grid.display_text(said, 300), l.caution, theme.font(12.0), l, .Hug) }
             app.labelled(mut v, "details", .AlignLeft, if lines > 1 { "All ${app.grouped(lines)} lines" } else { "Read in full" }, l.c.secondary, l.ghost, .ShowText { title: "What the server said", text: said.clone() })
         }
     }
@@ -482,10 +482,14 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
     }
     if app.is_plan(t.query) {
         v.scroll("plan", ui.Box { h: .Fill, pad: ui.Insets.xy(14.0, 8.0) }) { mut v =>
-            for n in 0..t.query.data.rows.len() {
-                let line = match t.query.data.rows[n][0] { .Some(x) => x.clone(), .None => "" }
-                app.text_line(mut v, "p$n", line, l.code)
+            let text = app.plan_text(t.query)
+            let ranges: Vec<(u64, u64)> = []
+            let at: u64 = 0
+            for row in std.text.lines_views(text) {
+                ranges.push((at, at + row.len()))
+                at += row.len() + 1
             }
+            app.selectable_rows(mut v, "lines", "plan", text, ranges, l)
         }
     } else if !t.query.data.columns.is_empty() {
         v.scope("g$tab", { move m: grid.Msg => app.Act.Grid { tab, msg: m } }) { mut c =>

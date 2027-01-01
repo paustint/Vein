@@ -216,3 +216,8 @@ regenerated: the test scripts keep absolute paths in them.
 ## 2027-01-01 opening files from Finder and by drop
 `vendor/patches/0003` lists opened and dropped paths in `open-request`; `Host.take_opened` reads it (WIN-17). Seen on the Mac with a re-identified copy of the
 app: a .sql file opened at launch and another while running. Dragging onto a window and onto the Dock icon are not checked by hand.
+
+## 2027-01-01 selectable text (WIN-18)
+Errors, dialog SQL, plans and the dump command can be selected and copied; plurals and the quit button fixed. 709 tests and trace pass on the Mac.
+`check.sh` stops on macOS at `native-test.sh` (it expects the Linux stall message); `poc/slice` and `poc/pqpoc` do not find `libpq-fe.h`.
+Not tried in the real app.

@@ -1020,7 +1020,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
             } else if !message.is_empty() {
                 w.status = "Export failed: $message"
             } else if !results.is_empty() {
-                w.status = "Exported ${results[0].affected} rows to $path"
+                w.status = "Exported ${results[0].affected} ${if results[0].affected == 1 { "row" } else { "rows" }} to $path"
             }
         }
     }
@@ -2018,7 +2018,7 @@ priv fn export(mut x: app.Ctx, mut w: app.Win, format: dbcore.ExportFormat) {
                 w.dialog = .Closed
                 return
             }
-            let note = if truncated { "only the first $n rows: the result was truncated" } else { "$n rows" }
+            let note = if truncated { "only the first $n rows: the result was truncated" } else { app.rows_of(n) }
             x.outbox.push(app.Effect.WriteExport { win: w.id, tab: pair.0, path: move path, text, format, replace, note: move note })
         }
     }
@@ -2579,7 +2579,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 /// looking around: an act that is not known here must not cost what was typed.
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
-    let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .CopyStructure | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .RecordDrag { .. } | .RecordBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .EditorSide { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ListScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
+    let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .Pick { .. } | .CopyStructure | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .RecordDrag { .. } | .RecordBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .EditorSide { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ListScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
     let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSeen { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
@@ -2796,6 +2796,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             }
         }
         .CopyText { text } => copy_words(mut s, i, text)
+        .Pick { picked } => s.windows[i].picked = move picked
         .CopyStructure => {
             let .Some(t) = active_tab(s.windows[i]) else { return }
             if !(s.windows[i].tabs[t].kind is .Table) { return }

@@ -582,6 +582,7 @@ pub struct Win {
     /// Origin shown in the log panel; empty for all (LOG-02).
     pub log_origin: str = ""
     pub status: str = ""
+    pub picked: Option<app.Picked> = .None
     pub palette: Option<app.Palette> = .None
     pub show_record: bool = false
     pub record_w: f32 = app.RECORD_W
@@ -906,6 +907,8 @@ pub enum Act {
     /// A change to a column, by its number, or an index, by its oid, of the structure view.
     AlterPart { tab: u64, op: app.DdlOp, id: str }
     CopyText { text: str }
+    /// Selects read text, or nothing.
+    Pick { picked: Option<app.Picked> }
     /// Everything the structure view lists.
     CopyStructure
     CloseOthers { tab: u64 }

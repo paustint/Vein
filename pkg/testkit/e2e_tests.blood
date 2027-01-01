@@ -110,7 +110,7 @@ test "[EDIT-03] edit a cell, review the SQL, apply it in one transaction" {
         t.cmd('s')
         assert t.shows("update \"shop\".\"item\" set \"name\" = 'renamed'")
         t.cmd('s')
-        assert t.shows("Applied 1 changes")
+        assert t.shows("Applied 1 change")
         assert value("dbx_e2e_edit", "select name from shop.item where id = 1") == "renamed"
         drop("dbx_e2e_edit")
     }

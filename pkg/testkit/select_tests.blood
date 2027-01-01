@@ -1,0 +1,77 @@
+/// Read text selected with the pointer and copied (WIN-18).
+namespace testkit
+
+/// Presses at the first point, moves to the second and lets go there.
+priv fn drag_over(mut t: testkit.Harness, x0: f32, y0: f32, x1: f32, y1: f32) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    t.send(.Down { x: x0, y: y0 })
+    t.send(.Move { x: x1, y: y1 })
+    t.send(.Up { x: x1, y: y1 })
+}
+
+priv fn where_is(t: testkit.Harness, id: ui.Id) -> ui.Rect {
+    let .Some(r) = t.w.rect_of(id) else {
+        let _ = dbg(t.screen())
+        assert false
+        return ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    }
+    r
+}
+
+test "[WIN-18] an error, the SQL of a dialog and a plan are selected by dragging and copied with cmd-C" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        testkit.exec("postgres", "drop database if exists dbx_select with (force)")
+        testkit.exec("postgres", "create database dbx_select")
+        testkit.exec("dbx_select", "create schema shop; create table shop.item (id int primary key, name text); insert into shop.item values (1, 'apple')")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_select")
+
+        // An error message: the whole of it, a part of it, a word.
+        t.cmd('t')
+        t.type_text("select * from shop.nothing")
+        t.key(.Enter, ui.Mods { cmd: true })
+        let said = t.s.app.windows[0].tabs[0].query.message.clone()
+        assert said.starts_with("ERROR")
+        let line = where_is(t, testkit.in_body("head").child("message").child("t"))
+        let y = line.y + line.h / 2.0
+        drag_over(mut t, line.x, y, line.x + line.w + 40.0, y)
+        t.cmd('c')
+        assert t.clipboard == said
+        drag_over(mut t, line.x, y, line.x + line.w / 2.0, y)
+        t.cmd('c')
+        assert !t.clipboard.is_empty() && t.clipboard.len() < said.len() && said.starts_with(t.clipboard)
+        t.cmd('a')
+        t.cmd('c')
+        assert t.clipboard == said
+
+        // A plan: dragged from its first row down to the end of the second.
+        t.cmd('t')
+        t.type_text("select * from shop.item order by name")
+        t.run_command("explain")
+        let rows = where_is(t, testkit.in_body("plan").child("lines"))
+        let text = app.plan_text(t.s.app.windows[0].tabs[t.s.app.windows[0].active].query)
+        drag_over(mut t, rows.x, rows.y + 4.0, rows.x + rows.w, rows.y + app.TEXT_H + 4.0)
+        t.cmd('c')
+        assert t.clipboard.contains("\n") && text.starts_with(t.clipboard)
+
+        // The SQL of a review.
+        t.click_schema("shop")
+        t.click_table("item")
+        t.edit_cell(0, 1, "pear")
+        t.cmd('s')
+        let shown = match t.s.app.windows[0].dialog { .Review { preview, .. } => preview.clone(), _ => "" }
+        assert !shown.is_empty()
+        let pane = where_is(t, testkit.sheet().child("text"))
+        drag_over(mut t, pane.x + 12.0, pane.y + 12.0, pane.x + 140.0, pane.y + 12.0)
+        t.cmd('c')
+        assert t.clipboard.starts_with("update") && shown.starts_with(t.clipboard)
+        // Everything selected copies as it was written.
+        t.cmd('a')
+        t.cmd('c')
+        assert t.clipboard == shown
+        testkit.exec("postgres", "drop database if exists dbx_select with (force)")
+    }
+}

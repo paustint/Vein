@@ -1,0 +1,196 @@
+/// Text that is only read, selected with the pointer and copied with cmd-C (WIN-18):
+/// error messages, SQL in a dialog, query plans.
+namespace app
+
+/// The one stretch of read text that is selected in a window.
+pub struct Picked {
+    /// Which text on screen it is.
+    pub key: str
+    /// What that text was, so that a new message in the same place starts unselected.
+    pub mark: str
+    /// Byte offsets; the caret is the end that follows the pointer.
+    pub anchor: u64
+    pub caret: u64
+    pub dragging: bool = false
+}
+
+/// A row as it stands on screen: the byte offset before each character and after the
+/// last, and how far from the left each of those is.
+pub struct Stops {
+    pub at: Vec<u64>
+    pub x: Vec<f32>
+}
+
+priv fn mark_of(text: str) -> str { "${text.len()}:${text[..text.floor_char_boundary(std.num.min(text.len(), 64))]}" }
+
+/// The selected bytes of `text`, when some of the text shown under `key` is selected.
+pub fn picked_range(picked: Option<app.Picked>, key: str, text: str) -> Option<(u64, u64)> {
+    let .Some(p) = picked else { return .None }
+    if p.key != key || p.anchor == p.caret || p.mark != mark_of(text) { return .None }
+    let lo = std.num.min(p.anchor, p.caret)
+    let hi = std.num.min(std.num.max(p.anchor, p.caret), text.len())
+    if lo < hi { .Some((lo, hi)) } else { .None }
+}
+
+/// The stops of the bytes `start..end` of `text` in a fixed-width face.
+pub fn mono_stops(text: str, start: u64, end: u64, indent: f32, advance: f32) -> app.Stops {
+    let at: Vec<u64> = [start]
+    let x: Vec<f32> = [indent]
+    let i = start
+    let edge = indent
+    while i < end {
+        let next = std.num.min(std.text.next_grapheme(text, i), end)
+        edge += std.text.grapheme_width(text[i..next]).to_f32() * advance
+        at.push(next)
+        x.push(edge)
+        i = next
+    }
+    app.Stops { at, x }
+}
+
+/// The same for a proportional face, measured character by character.
+priv fn measured_stops(mut v: ui.View<app.Act>, text: str, font: ui.Font) -> app.Stops {
+    let at: Vec<u64> = [0]
+    let x: Vec<f32> = [0.0]
+    let i: u64 = 0
+    let edge: f32 = 0.0
+    while i < text.len() {
+        let next = std.text.next_grapheme(text, i)
+        let one: str = text[i..next].clone()
+        edge += v.measure_text(one, font)
+        at.push(next)
+        x.push(edge)
+        i = next
+    }
+    app.Stops { at, x }
+}
+
+/// The offset between two characters that is nearest to a point of the rows.
+priv fn offset_at(rows: [app.Stops], x: f32, y: f32) -> u64 {
+    if rows.is_empty() { return 0 }
+    let n = if y <= 0.0 { 0 } else { std.num.min(std.f32.floor(y / app.TEXT_H).to_u64(), rows.len() - 1) }
+    let last = rows[n].at.len() - 1
+    let k: u64 = 0
+    while k < last && x > (rows[n].x[k] + rows[n].x[k + 1]) / 2.0 { k += 1 }
+    rows[n].at[k]
+}
+
+priv fn pick_word_byte(b: u8) -> bool { b == '_' || b >= 128 || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+priv fn word_around(text: str, at: u64) -> (u64, u64) {
+    let lo = at
+    let hi = at
+    while lo > 0 && pick_word_byte(text.byte(lo - 1)) { lo -= 1 }
+    while hi < text.len() && pick_word_byte(text.byte(hi)) { hi += 1 }
+    (lo, hi)
+}
+
+priv fn pick(key: str, text: str, anchor: u64, caret: u64, dragging: bool) -> ui.Reply<app.Act> {
+    .Send(.Pick { picked: .Some(app.Picked { key: key.clone(), mark: mark_of(text), anchor, caret, dragging }) })
+}
+
+/// What a press, a drag or a chord does to selectable text. `x` and `y` are measured
+/// from the first row; `held` is the selection as it was drawn.
+pub fn select_input(e: ui.InputEvent, x: f32, y: f32, key: str, text: str, rows: [app.Stops], picked: Option<app.Picked>) -> ui.Reply<app.Act> {
+    let held: Option<app.Picked> = match picked { .Some(p) => if p.key == key && p.mark == mark_of(text) { .Some(app.Picked { key: p.key.clone(), mark: p.mark.clone(), anchor: p.anchor, caret: p.caret, dragging: p.dragging }) } else { .None }, .None => .None }
+    match e.kind {
+        .Down { button: .Left, clicks } => {
+            let at = offset_at(rows, x, y)
+            if clicks >= 3 { return pick(key, text, 0, text.len(), false) }
+            if clicks == 2 {
+                let (lo, hi) = word_around(text, at)
+                return pick(key, text, lo, hi, false)
+            }
+            let anchor = match held { .Some(p) => if e.mods.shift { p.anchor } else { at }, .None => at }
+            pick(key, text, anchor, at, true)
+        }
+        .Move => {
+            let .Some(p) = held else { return .Pass }
+            if !p.dragging { return .Pass }
+            let at = offset_at(rows, x, y)
+            if at == p.caret { .Take } else { pick(key, text, p.anchor, at, true) }
+        }
+        .Up { .. } | .Cancel => {
+            let .Some(p) = held else { return .Pass }
+            if !p.dragging { return .Pass }
+            pick(key, text, p.anchor, p.caret, false)
+        }
+        .Key { key: pressed, .. } => {
+            if !e.mods.cmd { return .Pass }
+            match pressed {
+                .Char { ch: 'a' } => pick(key, text, 0, text.len(), false)
+                .Char { ch: 'c' } => {
+                    let .Some((lo, hi)) = app.picked_range(picked, key, text) else { return .Pass }
+                    let chosen: str = text[lo..hi].clone()
+                    .Send(.CopyText { text: chosen })
+                }
+                _ => .Pass
+            }
+        }
+        _ => .Pass
+    }
+}
+
+/// The wash behind selected text.
+pub fn picked_wash(mut v: ui.View<app.Act>, l: app.Look) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(theme.rgb(l.c.accent).with_alpha(editor.SELECTION_ALPHA)) })
+}
+
+/// The bytes `start..end` of `text` as one row, the selected part of it washed.
+pub fn picked_row(mut v: ui.View<app.Act>, key: str, text: str, start: u64, end: u64, range: Option<(u64, u64)>, style: ui.StyleId, l: app.Look, indent: f32 = 0.0) {
+    let lo = end
+    let hi = end
+    if range is .Some((from, to)) {
+        lo = std.num.clamp(from, start, end)
+        hi = std.num.clamp(to, start, end)
+    }
+    let wash = app.picked_wash(mut v, l)
+    v.row(key, ui.Box { h: .Fixed(app.TEXT_H), align: .Center }) { mut v =>
+        if indent > 0.0 { v.spacer("in", .Fixed(indent), .Fixed(1.0)) }
+        if lo >= hi {
+            let all: str = text[start..end].clone()
+            v.text("a", all, style)
+        } else {
+            let before: str = text[start..lo].clone()
+            let chosen: str = text[lo..hi].clone()
+            let after: str = text[hi..end].clone()
+            if !before.is_empty() { v.text("a", before, style) }
+            v.row("s", ui.Box { h: .Fixed(app.TEXT_H), align: .Center, style: wash }) { mut v => v.text("t", chosen, style) }
+            if !after.is_empty() { v.text("b", after, style) }
+        }
+    }
+}
+
+/// One line of proportional text that can be selected and copied.
+pub fn selectable_line(mut v: ui.View<app.Act>, key: str, id: str, text: str, style: ui.StyleId, font: ui.Font, l: app.Look, w: ui.Sizing = .Fill) {
+    let range = app.picked_range(l.picked, id, text)
+    let stops: Vec<app.Stops> = []
+    stops.push(measured_stops(mut v, text, font))
+    let picked: Option<app.Picked> = match l.picked { .Some(p) => .Some(app.Picked { key: p.key.clone(), mark: p.mark.clone(), anchor: p.anchor, caret: p.caret, dragging: p.dragging }), .None => .None }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row(key, ui.Box { w, h: .Fixed(app.TEXT_H), style: clip }) { mut v =>
+        app.picked_row(mut v, "line", text, 0, text.len(), range, style, l)
+    }
+    let id: str = id.clone()
+    let text: str = text.clone()
+    let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Key)
+    v.on_input_masked(mask, { move e => app.select_input(e, e.x, e.y, id, text, stops.view_of(), picked) })
+}
+
+/// Rows of fixed-width text, each the bytes between two offsets of `text`, selected as
+/// one: a plan, a command.
+pub fn selectable_rows(mut v: ui.View<app.Act>, key: str, id: str, text: str, ranges: Vec<(u64, u64)>, l: app.Look) {
+    let measured = v.measure_text("0000000000", theme.mono(12.0)) / 10.0
+    let advance = if measured > 1.0 { measured } else { 7.8 }
+    let range = app.picked_range(l.picked, id, text)
+    let rows: Vec<app.Stops> = []
+    for r in ranges { rows.push(app.mono_stops(text, r.0, r.1, 0.0, advance)) }
+    let picked: Option<app.Picked> = match l.picked { .Some(p) => .Some(app.Picked { key: p.key.clone(), mark: p.mark.clone(), anchor: p.anchor, caret: p.caret, dragging: p.dragging }), .None => .None }
+    v.col(key, ui.Box { h: .Hug }) { mut v =>
+        for n in 0..ranges.len() { app.picked_row(mut v, "r$n", text, ranges[n].0, ranges[n].1, range, l.code, l) }
+    }
+    let id: str = id.clone()
+    let text: str = text.clone()
+    let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Key)
+    v.on_input_masked(mask, { move e => app.select_input(e, e.x, e.y, id, text, rows.view_of(), picked) })
+}

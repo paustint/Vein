@@ -86,7 +86,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     json = q.results[q.shown].columns.any({ c => app.column_kind(c.type_oid) is .Json })
                     let n = q.results[q.shown].rows.len()
                     title = if !q.results[q.shown].truncated {
-                        "Export the $n rows of this result"
+                        if n == 1 { "Export the row of this result" } else { "Export the $n rows of this result" }
                     } else if app.rerunnable(q).is_some() {
                         "Export every row. The query runs again, read-only"
                     } else {
@@ -133,7 +133,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                         app.text_line(mut v, "unsaved$k-$t", "$other${s.windows[k].tabs[t].title}: text that could not be saved", l.soft)
                     }
                     if s.windows[k].tabs[t].kind is .Table && !s.windows[k].tabs[t].table.staged.is_empty() {
-                        app.text_line(mut v, "staged$k-$t", "$other${s.windows[k].tabs[t].title}: ${s.windows[k].tabs[t].table.staged.count()} staged changes", l.soft)
+                        app.text_line(mut v, "staged$k-$t", "$other${s.windows[k].tabs[t].title}: ${app.counted(s.windows[k].tabs[t].table.staged.count(), "staged change")}", l.soft)
                     }
                 }
                 if s.windows[k].in_transaction() {
@@ -146,7 +146,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
             app.dialog_actions(mut v) { mut v =>
                 app.button(mut v, "close", "Keep", l.outline, .CloseDialog)
-                app.button(mut v, "discard", "Discard them and close", l.danger, .DiscardAndClose)
+                app.button(mut v, "discard", if quit { "Discard them and quit" } else { "Discard them and close" }, l.danger, .DiscardAndClose)
             }
         }
         .GiveUp => {
@@ -268,14 +268,14 @@ priv fn dump_dialog(w: app.Win, d: app.Dump, scroll: app.DialogScroll, l: app.Lo
     let command = app.dump_command(d, w.tool_profile())
     // A long file path must not push the output and controls off the window.
     v.scroll("command", ui.Box { h: .Fixed(3.0 * app.TEXT_H) }) { mut v =>
-        let k: u64 = 0
+        let ranges: Vec<(u64, u64)> = []
         let start: u64 = 0
         while start < command.len() {
             let end = if start + 90 >= command.len() { command.len() } else { command.floor_char_boundary(start + 90) }
-            app.text_line(mut v, "cmd$k", command[start..end].clone(), l.code)
+            ranges.push((start, end))
             start = end
-            k += 1
         }
+        app.selectable_rows(mut v, "lines", "command", command, ranges, l)
     }
     app.dialog_actions(mut v) { mut v =>
         app.button(mut v, "copy", "Copy command", l.outline, .DumpCopy)

@@ -153,3 +153,5 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `perform` runs on the main thread. Anything in it that waits for the user (a modal panel) stops the window.
 
 - testkit: `t.hold` is not a freeze. A test that needs the database not to have answered sets `t.unheard`; with `hold` it passes or fails by how fast the server is.
+- The toolkit has no selectable static text. Use `app.selectable_line` or `app.selectable_rows`.
+- A `Vec<T>` passed to a function that only reads it takes no `move`; an array literal has no `.view_of`.

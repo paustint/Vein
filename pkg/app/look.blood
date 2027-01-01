@@ -10,6 +10,8 @@ pub const TEXT_H: f32 = 22.0
 pub struct Look {
     /// The colours all of these are made of.
     pub c: theme.Colors
+    /// The read text that is selected in the window being drawn.
+    pub picked: Option<app.Picked> = .None
     // Text.
     pub text: ui.StyleId
     pub soft: ui.StyleId
@@ -262,6 +264,9 @@ pub fn dropdown(mut v: ui.View<app.Act>, key: str, value: str, w: ui.Sizing, h: 
     v.describe_label(value)
 }
 
+/// `n` of a thing, named in the singular or the plural.
+pub fn counted(n: u64, thing: str) -> str { if n == 1 { "1 $thing" } else { "${app.grouped(n)} ${thing}s" } }
+
 /// One line of text to read, cut at the edge.
 pub fn text_line(mut v: ui.View<app.Act>, key: str, text: str, style: ui.StyleId) {
     v.row(key, ui.Box { h: .Fixed(app.TEXT_H), align: .Center }) { mut v => v.text_box("t", text, .Fill, .Fixed(app.TEXT_H), style) }
@@ -270,12 +275,12 @@ pub fn text_line(mut v: ui.View<app.Act>, key: str, text: str, style: ui.StyleId
 /// A line that says what went wrong, with a way to take it elsewhere.
 pub fn error_line(mut v: ui.View<app.Act>, key: str, text: str, l: app.Look, mild: bool = false) {
     v.row(key, ui.Box { h: .Fixed(app.TEXT_H), gap: 6.0, align: .Center }) { mut v =>
-        v.text_box("t", text, .Fill, .Fixed(app.TEXT_H), if mild { l.caution } else { l.bad })
+        app.selectable_line(mut v, "t", "error.$key", text, if mild { l.caution } else { l.bad }, theme.font(12.0), l)
         if !text.is_empty() { app.copy_button(mut v, l, text) }
     }
 }
 
-/// Copies a message that cannot be selected.
+/// Copies the whole of a message.
 pub fn copy_button(mut v: ui.View<app.Act>, l: app.Look, text: str) {
     app.icon_button(mut v, "copy_text", .Copy, "Copy this message", l.c.secondary, l.ghost, .CopyText { text: text.clone() }, 21.0, 13.0)
 }

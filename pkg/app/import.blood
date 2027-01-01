@@ -295,7 +295,7 @@ pub fn stage_import(mut t: app.TableTab, p: app.ImportPlan) -> Option<str> {
         t.staged.push_insert(move cells, "line ${table.lines[r]} of $source")
     }
     let n = table.rows.len()
-    t.notice = "$n rows staged from the file. Review and apply them."
+    t.notice = "${app.counted(n, "row")} staged from the file. Review and apply."
     t.refresh()
     .None
 }

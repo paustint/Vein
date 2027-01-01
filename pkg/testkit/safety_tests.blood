@@ -68,7 +68,7 @@ test "[SAFE-02] production is marked and changes wait for Commit" {
         t.edit_cell(0, 1, "held back")
         t.cmd('s')
         t.cmd('s')
-        assert t.shows("Applied 1 changes (in the open transaction)") && t.shows("IN TRANSACTION")
+        assert t.shows("Applied 1 change (in the open transaction)") && t.shows("IN TRANSACTION")
         assert sf_value("dbx_sf_prod", "select name from shop.item where id = 1") == "item-1"
         t.click(testkit.status("commit"))
         assert sf_value("dbx_sf_prod", "select name from shop.item where id = 1") == "held back"
@@ -168,7 +168,7 @@ test "[EDIT-08] closing a window or quitting with unsaved work asks first" {
         sf_open(mut t, "dbx_sf_close")
         t.edit_cell(0, 1, "unsaved")
         t.close_window()
-        assert t.shows("Close this window and lose this work?") && t.shows("shop.item: 1 staged changes")
+        assert t.shows("Close this window and lose this work?") && t.shows("shop.item: 1 staged change")
         t.click(testkit.sheet().child("actions").child("close"))
         assert t.s.app.windows.len() == 1 && t.shows("unsaved")
         t.run_command("begin transaction")
