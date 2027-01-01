@@ -102,6 +102,7 @@ pub fn reload_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
     w.tabs[i].table.forget_structure()
     w.tabs[i].table.meta = .None
     w.tabs[i].table.fks = []
+    w.tabs[i].table.fks_read = false
     w.tabs[i].table.query = model.Query {}
     w.tabs[i].table.shown = .None
     w.tabs[i].table.failed = .None
@@ -980,6 +981,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         }
         .ForeignKeys { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
+            w.tabs[i].table.fks_read = true
             if message.is_empty() && !results.is_empty() {
                 w.tabs[i].table.fks = model.parse_foreign_keys(results[0])
                 w.tabs[i].table.refresh()
@@ -1011,6 +1013,7 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         .Labels { tab, type_oid } => app.labels_read(mut w, tab, job, type_oid, results, message)
         .RefRows => app.refs_read(mut w, job, results, failure)
         .Peek => app.peek_read(mut w, job, results, failure)
+        .Related => app.related_read(mut w, job, results, failure)
         .Storage { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
             if w.tabs[i].table.storage_job != job { return }
@@ -2218,6 +2221,7 @@ priv fn settle(mut s: app.App, mut cmds: ui.Cmds<app.Msg>) {
     app.settle_structures(mut s)
     app.settle_labels(mut s)
     app.settle_refs(mut s)
+    app.settle_related(mut s)
     app.settle_text(mut s)
     settle_grids(mut s)
     app.settle_palettes(mut s)
@@ -3263,6 +3267,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .ToggleSide => s.windows[i].side_hidden = !s.windows[i].side_hidden
         .ToggleRecord => s.windows[i].show_record = !s.windows[i].show_record
+        .RecordShows { related } => {
+            s.windows[i].show_record = true
+            s.windows[i].record_related = related
+        }
         .RecordRow { delta } => {
             let .Some(t) = active_tab(s.windows[i]) else { return }
             let w = s.windows[i].tabs[t].grid.view_w
@@ -3547,6 +3555,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .FocusRecord => {
             if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table {
                 s.windows[i].show_record = true
+                s.windows[i].record_related = false
                 cmds.focus(app.record_field_id(s.windows[i].tabs[t].grid.cursor.col, s.windows[i].tabs[t].table.loaded, s.windows[i].tabs[t].table.data.id_of(s.windows[i].tabs[t].grid.cursor.row)))
             }
         }

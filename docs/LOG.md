@@ -246,3 +246,7 @@ The README said everything in body parts and the banner's line, "only reads what
 states the problem (clients that read the whole catalog on connect), what Vein fetches and when, the timings, and the features under plain headings. The name, the art, the language
 and the demo data keep the theme. The first line of `GUIDE.md` follows. No code changed. `check.sh` was not run to the end: `pg-test.sh` needs `apt-get`.
 A review by codex found the README promising a question before every write on production: startup SQL runs without one, and a write inside a function is not seen. The README and `GUIDE.md` now say so.
+
+## 2027-01-01 the referenced row in the record sidebar
+The record sidebar has a switch over a table, Selected row or Referenced row (DATA-20), also in the … menu and the palette. The referenced row follows the
+selected cell, one read at a time on the catalog's connection, and is only read. The choice comes back after a restart.

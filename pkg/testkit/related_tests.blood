@@ -1,4 +1,4 @@
-/// Foreign keys picked and previewed (EDIT-14, DATA-19), queries dragged and renamed in the
+/// Foreign keys picked and previewed (EDIT-14, DATA-19, DATA-20), queries dragged and renamed in the
 /// sidebar (SQL-15), results put away (SQL-16), and names that need quotes (SQL-09).
 namespace testkit
 
@@ -176,6 +176,114 @@ test "[DATA-19] cmd-U shows the row a foreign key points at, and opens it from t
         t.cmd('u')
         assert t.shows("No committed row has this key")
         dl_drop("dbx_rl_peek")
+    }
+}
+
+priv fn rl_at(mut t: testkit.Harness, row: u64, col: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(row, col)
+    t.click_at(x - 10.0, y)
+}
+
+priv fn rl_side(name: str) -> ui.Id { testkit.root().child("cols").child("record").child("shows").child("which").child(name) }
+
+test "[DATA-20] the record sidebar shows the row that the selected cell references" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rl_side", RL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rl_start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_rl_side", "seat")
+        rl_at(mut t, 0, 1)
+        t.cmd('i')
+        // Nothing is read before it is asked for.
+        assert rl_asked(t) == 0 && !t.shows("bea")
+        t.click(rl_side("related"))
+        assert rl_asked(t) == 1 && t.shows("public.person") && t.shows("id = 2") && t.shows("bea") && t.shows("two")
+        assert t.w.rect_of(t.record_field(1)).is_none()
+        // It follows the cursor, and asks again only when the cell points elsewhere.
+        rl_at(mut t, 2, 1)
+        assert rl_asked(t) == 2 && t.shows("id = 1") && t.shows("ann") && !t.shows("bea")
+        t.key(.Down)
+        assert hh_tab(t).grid.cursor.row == 3 && rl_asked(t) == 2 && t.shows("ann")
+        // NULL, and a column that is no key.
+        rl_at(mut t, 1, 1)
+        assert t.shows("This reference is NULL") && !t.shows("ann") && rl_asked(t) == 2
+        rl_at(mut t, 0, 0)
+        assert t.shows("id is not part of a foreign key") && !t.shows("public.person")
+        // A staged key is followed, also to no row.
+        t.edit_cell(3, 1, "77")
+        rl_at(mut t, 3, 1)
+        assert t.shows("id = 77") && t.shows("No committed row has this key")
+        // What changed on the server is read by a refresh.
+        testkit.exec("dbx_rl_side", "update person set name = 'bette' where id = 2")
+        rl_at(mut t, 0, 1)
+        assert t.shows("bette")
+        testkit.exec("dbx_rl_side", "alter table person rename to gone")
+        rl_at(mut t, 2, 1)
+        assert t.shows("Not read:")
+        testkit.exec("dbx_rl_side", "alter table gone rename to person")
+        // The same from the menu, and back.
+        t.more("related")
+        assert !hh_win(t).record_related && t.w.rect_of(t.record_field(1)).is_some()
+        t.more("related")
+        rl_at(mut t, 0, 1)
+        assert t.shows("bette")
+        // Editing the row shows the row.
+        t.run_command("edit the row in the record sidebar")
+        assert !hh_win(t).record_related && ui.Scene.focused(t.w) == t.record_field(1)
+        t.run_command("record sidebar: show the referenced")
+        // Into a tab, whose rows have keys or not of their own.
+        t.click(testkit.root().child("cols").child("record").child("target").child("open"))
+        assert hh_tab(t).title == "public.person" && dl_column(t, 2) == "bette" && hh_win(t).record_related
+        dl_drop("dbx_rl_side")
+    }
+}
+
+test "[DATA-20] only the last of the cells passed while a read is on its way is asked for" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rl_pass", RL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rl_start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_rl_pass", "stay")
+        t.run_command("record sidebar: show the referenced")
+        // A key of two columns.
+        rl_at(mut t, 0, 2)
+        assert t.shows("public.room") && t.shows("floor = 1, no = 1") && t.shows("low a")
+        t.click_table("seat")
+        rl_at(mut t, 0, 0)
+        let before = rl_asked(t)
+        t.unheard = true
+        rl_at(mut t, 0, 1)
+        rl_at(mut t, 1, 1)
+        rl_at(mut t, 2, 1)
+        assert t.shows("id = 1") && t.shows("Reading…")
+        t.unheard = false
+        t.key(.Down)
+        assert t.shows("ann") && !t.shows("bea") && rl_asked(t) == before + 2
+        dl_drop("dbx_rl_pass")
+    }
+}
+
+test "[DATA-20] a restart keeps the record sidebar on the referenced row" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rl_kept", RL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        {
+            let t = rl_start(root)
+            defer t.close()
+            hh_open(mut t, "dbx_rl_kept", "seat")
+            t.run_command("record sidebar: show the referenced")
+        }
+        let keys: Map<str, str> = []
+        let u = testkit.restart(root, move keys)
+        defer u.close()
+        assert hh_win(u).show_record && hh_win(u).record_related
+        dl_drop("dbx_rl_kept")
     }
 }
 

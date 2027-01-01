@@ -1,6 +1,6 @@
 /// What a foreign key points at: the rows listed under one that is being edited (EDIT-14),
-/// and the row shown in a dialog (DATA-19). Both are read on the catalog's connection, so that
-/// neither waits for the session nor ends a transaction by failing.
+/// and the row shown in a dialog (DATA-19) or in the record sidebar (DATA-20). All are read on the catalog's connection, so that
+/// none waits for the session nor ends a transaction by failing.
 namespace app
 
 /// The list under the cell editor.
@@ -27,6 +27,19 @@ pub struct Peek {
     pub filters: Vec<model.Filter> = []
     pub job: u64 = 0
     pub done: bool = false
+    pub rows: Vec<(str, Option<str>)> = []
+    pub error: str = ""
+}
+
+/// The row that the selected cell references, in the record sidebar.
+pub struct Related {
+    /// What it was read for: the tab, its page, and where the cell pointed.
+    pub tab: u64
+    pub page: u64
+    pub rel: model.Relation
+    pub filters: Vec<model.Filter> = []
+    /// The read that is on its way.
+    pub job: u64 = 0
     pub rows: Vec<(str, Option<str>)> = []
     pub error: str = ""
 }
@@ -230,16 +243,22 @@ pub fn peek_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64) {
     w.dialog = .Peek { peek: app.Peek { rel: move rel, filters: move filters, job } }
 }
 
+/// The names and values of the row that `model.referenced_sql` found; none when there is none.
+priv fn row_found(results: Vec<dbcore.ResultSet>) -> Vec<(str, Option<str>)> {
+    let out: Vec<(str, Option<str>)> = []
+    if results.len() > 1 && !results[1].rows.is_empty() {
+        let r = results[1]
+        for c in 0..r.columns.len() { out.push((r.columns[c].name.clone(), r.rows[0][c].clone())) }
+    }
+    out
+}
+
 pub fn peek_read(mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, failure: Option<dbcore.PgError>) {
     if !(w.dialog is .Peek { peek } && peek.job == job) { return }
     let .Peek { peek } = std.mem.replace(mut w.dialog, .Closed) else { return }
     let p = move peek
     p.done = true
-    if failure is .Some(e) { p.error = app.unread(e) }
-    else if results.len() > 1 && !results[1].rows.is_empty() {
-        let r = results[1]
-        for c in 0..r.columns.len() { p.rows.push((r.columns[c].name.clone(), r.rows[0][c].clone())) }
-    }
+    if failure is .Some(e) { p.error = app.unread(e) } else { p.rows = row_found(results) }
     w.dialog = .Peek { peek: move p }
 }
 
@@ -275,4 +294,112 @@ pub fn peek_dialog(p: app.Peek, reachable: bool, l: app.Look, mut v: ui.View<app
         app.button(mut v, "close", "Close", l.outline, .CloseDialog)
         app.button(mut v, "open", "Open in a tab  ↩", l.primary, .PeekOpen)
     }
+}
+
+/// Where the selected cell of the tab in front points, for the record sidebar. Of several
+/// keys it is the one the cell's editor picks from.
+priv fn related_to(w: app.Win) -> app.Reference {
+    if !w.show_record || !w.record_related || w.active >= w.tabs.len() { return .Nowhere { why: "" } }
+    let t = w.tabs[w.active]
+    let (row, col) = (t.grid.cursor.row, t.grid.cursor.col)
+    if !(t.kind is .Table) || t.grid.cleared || row >= t.table.data.rows.len() || col >= t.table.data.columns.len() { return .Nowhere { why: "" } }
+    if !(w.conn is .Connected) || w.meta_down { return .Nowhere { why: "Not connected. Reconnect to read the referenced row" } }
+    if !t.table.fks_read { return .Nowhere { why: "Reading foreign keys…" } }
+    let keys = app.keys_of(t.table, col)
+    let nth: u64 = 0
+    if key_for(t.table, col) is .Some(k) { for n in 0..keys.len() { if keys[n] == k { nth = n } } }
+    app.reference_at(t.table, row, col, nth)
+}
+
+priv fn Related.answers(r: app.Related, w: app.Win, rel: model.Relation, filters: Vec<model.Filter>) -> bool {
+    let t = w.tabs[w.active]
+    r.tab == t.id && r.page == t.table.loaded && r.rel.oid == rel.oid && model.same_filters(r.filters, filters)
+}
+
+/// Keeps the record sidebar's referenced row that of the selected cell, after whatever has
+/// just happened.
+pub fn settle_related(mut s: app.App) {
+    for i in 0..s.windows.len() { ask_related(mut s.ctx, mut s.windows[i]) }
+}
+
+priv fn ask_related(mut x: app.Ctx, mut w: app.Win) {
+    let job: u64 = match w.related { .Some(r) => r.job, .None => 0 }
+    // One question at a time: where the cursor went meanwhile is asked when it is answered.
+    if job != 0 && x.pending.any({ p => p.job == job }) { return }
+    match related_to(w) {
+        .Nowhere { .. } => { if w.related.is_some() { w.related = .None } }
+        .Row { rel, filters, .. } => {
+            if job == 0 && w.related is .Some(r) && r.answers(w, rel, filters) { return }
+            let n = w.active
+            let tab = w.tabs[n].id
+            let page = w.tabs[n].table.loaded
+            let sql = model.referenced_sql(rel, filters)
+            let asked = app.send(mut x, w, w.meta_key(), .Catalog, dbcore.Statement { sql: move sql }, .Related)
+            w.related = .Some(app.Related { tab, page, rel: app.copy_relation(rel), filters: filters.clone(), job: asked })
+        }
+    }
+}
+
+pub fn related_read(mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, failure: Option<dbcore.PgError>) {
+    if !(w.related is .Some(r) && r.job == job) { return }
+    let .Some(taken) = std.mem.replace(mut w.related, .None) else { return }
+    let r = move taken
+    r.job = 0
+    if failure is .Some(e) { r.error = app.unread(e) } else { r.rows = row_found(results) }
+    w.related = .Some(move r)
+}
+
+/// Characters of a value shown in the record sidebar.
+priv const RELATED_TEXT: u64 = 2000
+
+/// The record sidebar's fields when it shows the referenced row, which is only read.
+pub fn related_panel(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let inset = ui.Insets.xy(14.0, 6.0)
+    let .Row { rel, filters, nth } = related_to(w) else {
+        if related_to(w) is .Nowhere { why } { v.col("nowhere", ui.Box { h: .Hug, pad: inset }) { mut v => v.text("t", why, l.note) } }
+        return
+    }
+    v.row("target", ui.Box { h: .Fixed(44.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0, top: 4.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("words", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("table", "${rel.schema}.${rel.name}", l.label)
+            v.text("key", std.text.join([f.words(grid.display_text(f.value, 60)) for f in filters], ", "), l.note)
+        }
+        app.icon_button(mut v, "open", .ArrowRight, "Open in a tab", l.c.secondary, l.ghost, .FollowNth { nth })
+    }
+    v.scroll("related", ui.Box { h: .Fill, pad: inset }) { mut v =>
+        let known = w.related is .Some(r) && r.job == 0 && r.answers(w, rel, filters)
+        let .Some(r) = w.related else { return }
+        if !known { app.text_line(mut v, "wait", "Reading…", l.note) }
+        else if !r.error.is_empty() { v.text("error", "Not read: ${r.error}", l.caution) }
+        else if r.rows.is_empty() { app.text_line(mut v, "none", "No committed row has this key", l.caution) }
+        if !known { return }
+        let advance = v.measure_text("0000000000", theme.mono(12.0)) / 10.0
+        let wide = std.num.max((std.f32.max(app.record_width(w) - 32.0, 40.0) / std.f32.max(advance, 1.0)).to_u64(), 1)
+        for n in 0..r.rows.len() {
+            let (name, value) = r.rows[n]
+            v.row("n$n", ui.Box { h: .Fixed(30.0), gap: 6.0, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 5.0, specified: true } }) { mut v =>
+                v.row("words", ui.Box { h: .Hug }) { mut v => v.text("name", name, l.label) }
+                if value is .None { v.text("null", "NULL", l.note) }
+            }
+            if value is .Some(text) {
+                let shown = grid.display_text(text, RELATED_TEXT)
+                app.selectable_rows(mut v, "v$n", "related$n", shown, folded(shown, wide), l)
+            }
+        }
+        v.spacer("end", .Fill, .Fixed(12.0))
+    }
+}
+
+/// The lines of `text` when each holds `wide` bytes at most.
+priv fn folded(text: str, wide: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let to = if text.len() - from <= wide { text.len() } else { text.floor_char_boundary(from + wide) }
+        // One character wider than the line.
+        if to <= from { to = text.len() }
+        out.push((from, to))
+        from = to
+    }
+    out
 }

@@ -46,6 +46,9 @@ joined with `or` stand in brackets, as they do in the SQL.
 A text of several lines opens in the record sidebar where its field was. Going elsewhere stages it, Escape asks once. When its row
 is no longer the one shown, the same editor stands in a dialog: text being typed is never out of sight.
 
+Over a table the record sidebar has a switch, **Selected row | Referenced row**. The second follows the selected cell and is only read; a cell that
+references nothing leaves it empty but for the reason.
+
 A cell with a few possible values (boolean, enum, date or time) opens a menu under it on Return or a double-click, the present value ticked,
 with "Type a value…" last. Typing a letter still types. In the record sidebar a boolean and a time have pills, an enum a button with the same menu.
 

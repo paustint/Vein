@@ -157,6 +157,8 @@ pub struct TableTab {
     pub locked: bool = false
     pub show_hidden_columns: bool = false
     pub fks: Vec<model.ForeignKey> = []
+    /// The server has answered which there are.
+    pub fks_read: bool = false
     /// The keys that point here, read when a row's menu first asks, and why they were not.
     pub backs: Option<Vec<model.ForeignKey>> = .None
     pub backs_job: u64 = 0
@@ -600,6 +602,9 @@ pub struct Win {
     pub picked: Option<app.Picked> = .None
     pub palette: Option<app.Palette> = .None
     pub show_record: bool = false
+    /// It shows the row that the selected cell references, not the row the cell is in.
+    pub record_related: bool = false
+    pub related: Option<app.Related> = .None
     pub record_w: f32 = app.RECORD_W
     /// Where the pointer took hold of its edge.
     pub record_grab: Option<f32> = .None
@@ -659,6 +664,7 @@ pub enum Purpose {
     /// Rows to pick a foreign key from, and the row one points at.
     RefRows
     Peek
+    Related
     /// Who holds a table that is waited for, and whom the session's statement waits for.
     Holder { tab: u64 }
     Blockers { of: u64 }
@@ -1052,6 +1058,8 @@ pub enum Act {
     /// Puts the results of a query tab away.
     CloseResults
     ToggleRecord
+    /// The record sidebar shows the row the selected cell references, or the cell's own.
+    RecordShows { related: bool }
     /// The record sidebar's arrows: `delta` rows down.
     RecordRow { delta: i64 }
     /// NULL for a field of the record sidebar.
