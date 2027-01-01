@@ -786,7 +786,7 @@ test "[CAT-06] the catalog of last time is shown while connecting, then refreshe
         t.fill(t.form("password"), testkit.PASSWORD)
         t.fill(t.form("dbname"), "dbx_sp_cat6")
         t.choose("sslmode", "disable")
-        t.hold = true
+        t.unheard = true
         t.click(t.form("actions").child("connect"))
         assert t.s.app.windows[0].conn is .Connecting
         assert t.shows("CACHED") && t.lists("billing") && !t.shows("added")
@@ -794,7 +794,7 @@ test "[CAT-06] the catalog of last time is shown while connecting, then refreshe
         t.click_schema("shop")
         assert t.shows("tag") && !t.shows("newest")
         t.click_schema("billing")
-        t.hold = false
+        t.unheard = false
         t.pump()
         assert t.s.app.windows[0].conn is .Connected && !t.shows("cached")
         assert t.shows("added") && !t.shows("billing") && t.shows("newest") && !t.shows("tag")

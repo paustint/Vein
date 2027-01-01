@@ -151,3 +151,5 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - Default arguments cannot be left out where a function is passed on as a value or called from another package; write a second function.
 - After a change in `vendor/` or of a `package.blood`: `rm package.lock && blood pkg lock`.
 - `perform` runs on the main thread. Anything in it that waits for the user (a modal panel) stops the window.
+
+- testkit: `t.hold` is not a freeze. A test that needs the database not to have answered sets `t.unheard`; with `hold` it passes or fails by how fast the server is.

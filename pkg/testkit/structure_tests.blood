@@ -190,13 +190,13 @@ test "[CAT-07] an answer from before a refresh is not taken for the table as it 
         let t = testkit.start(dir.join(".")?)
         defer t.close()
         st_open(mut t, "dbx_st_old", "item")
-        t.hold = true
+        t.unheard = true
         t.click(testkit.action("structure"))
         let first = st_table(t).parts_job
         t.click(testkit.action("refresh"))
         // It is read once the columns are there again.
         assert first != 0 && st_table(t).parts is .None
-        t.hold = false
+        t.unheard = false
         t.pump()
         assert t.shows("item_name") && st_table(t).parts_job == 0 && st_table(t).storage_job == 0
         assert st_reads(t, "pg_get_triggerdef") == 2

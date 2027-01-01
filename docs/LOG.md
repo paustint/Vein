@@ -203,3 +203,7 @@ Changed on purpose in older tests: wording, EDIT-05, the ids of path fields, and
 The import tables, verified TLS and delimiter detection from the Mac, with the fixes above on top: the mapping and preview stand in the centred, scrolling dialog with the folder
 icon in the path field. Saving a connection now fixes its SSL mode, as the entry on TLS says; the note under the SSL mode wraps, since it was cut off; a notice stays while the
 pointer is over the preview. Two tests in `testkit/feedback_tests.blood`. Decisions 126 to 134 of the second line became 128 to 136.
+
+## 2027-01-01 CAT-06 and CAT-07 on the Mac
+Not the app: `Harness.hold` only stops waiting, and `tick` still hears what a local server has already answered, so the "held" reply could arrive during the
+next click. The two tests now use `Harness.unheard`, which listens to nothing. Making `hold` itself deaf breaks tests that watch a statement make progress.

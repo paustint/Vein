@@ -53,7 +53,7 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
   About half is the software renderer. Measure on the Mac.
 
 ## Known limits
-- On the Mac: `CAT-07` fails, a restore test in `review9_tests` fails now and then, and four dump/restore tests fail when `pg_dump` is version 19.
+- On the Mac: a restore test in `review9_tests` fails now and then, and four dump/restore tests fail when `pg_dump` is version 19.
 - Query export streams the full result only for a single read-only statement; otherwise the rows kept.
 - A table export without a sort has no `ORDER BY`.
 - In manual commit, `commit; delete ...` run as one batch autocommits the delete (production asks first).
