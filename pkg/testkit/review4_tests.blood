@@ -151,6 +151,11 @@ test "[EDIT-04] R42 a statement is marked as the transaction's when one is being
 test "[EDIT-04] R43 cancelling an apply stops it and leaves the open transaction usable" {
     provide { pq.Libpq, std.sys.Host } {
         r4_seed("dbx_r4_cancel")
+        // Slow enough that the apply is still running when it is cancelled.
+        testkit.exec("dbx_r4_cancel", """
+            create function shop.slow() returns trigger language plpgsql as 'begin perform pg_sleep(20); return new; end';
+            create trigger slow before update on shop.item for each row execute function shop.slow();
+            """)
         let dir = std.r#test.TempDir.with_prefix("dbx")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let t = testkit.start(dir.join(".")?)

@@ -27,6 +27,8 @@ pub struct Harness {
     pub hold: bool = false
     /// Hear nothing from the database, however long it has had to answer.
     pub unheard: bool = false
+    /// Answers that came in while a statement was sent, kept until something is heard again.
+    pub late: Vec<app.Msg> = []
     /// The time of the last press made with `press_with`.
     pub presses: u64 = 1_000_000_000
 }
@@ -84,7 +86,12 @@ pub fn Harness.pump(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sy
         let effects = t.s.app.take_effects()
         let msgs: Vec<app.Msg> = []
         let platform: Vec<app.Effect> = []
-        for e in move effects { t.host.perform(move e, mut msgs, mut platform) }
+        if !t.unheard { msgs = std.mem.replace(mut t.late, []) }
+        for e in move effects {
+            // Sending a statement also takes in what the server has answered so far.
+            if t.unheard && e is .Db { .. } { t.host.perform(move e, mut t.late, mut platform) }
+            else { t.host.perform(move e, mut msgs, mut platform) }
+        }
         for p in move platform {
             match move p {
                 .Copy { text } => t.clipboard = move text

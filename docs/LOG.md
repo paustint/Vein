@@ -250,3 +250,8 @@ A review by codex found the README promising a question before every write on pr
 ## 2027-01-01 the referenced row in the record sidebar
 The record sidebar has a switch over a table, Selected row or Referenced row (DATA-20), also in the … menu and the palette. The referenced row follows the
 selected cell, one read at a time on the catalog's connection, and is only read. The choice comes back after a restart.
+
+## 2027-01-01 CI
+GitHub Actions run `scripts/check.sh` on Linux and macOS and build `Vein.app` (TESTING.md, CI). Changes now go through pull requests. Found on clean machines:
+`pg-test.sh` needed `.local/` and a UTF-8 locale; `native-test.sh` did not serve the main queue on macOS; the `poc` shims did not look in Homebrew's keg for the libpq header.
+Two tests failed under load and are fixed: `CAT-07` (answers taken in while sending, `Harness.late`) and `EDIT-04` R43 (the apply finished before the cancel).

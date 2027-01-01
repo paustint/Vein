@@ -60,6 +60,8 @@ jobs:
       - name: Install PostgreSQL and libpq
         run: |
           brew install libpq postgresql@16
+          # Both want the same names in Homebrew's lib; the app links libpq's.
+          brew unlink postgresql@16
           brew link --force libpq
           echo "$PG_BIN" >> "$GITHUB_PATH"
       - name: Install Blood
