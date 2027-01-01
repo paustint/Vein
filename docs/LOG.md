@@ -239,3 +239,6 @@ Asked for after a look at BloodQL. Editing a foreign key lists the rows it may p
 folders are dragged in the sidebar and a double click renames (SQL-15), results can be closed (SQL-16). Completion finds names that need quotes. DDL no longer repeats
 NOT NULL as constraints on Postgres 18, checked against a real one. Rebased on the review of the whole codebase. 726 tests and trace pass on the Mac; the picker,
 the preview and the results bar were looked at in headless renders, dragging only in tests.
+
+## 2027-01-01 security audit
+A deepsec audit gave 28 findings; all are fixed. Operators another database user plants in a schema of the search path are no longer run (checked by running the suite with such operators in every database), a restart takes TLS and read-only settings from the saved connection, the tools check the root certificate, psql's key left its arguments, and row values left the log.

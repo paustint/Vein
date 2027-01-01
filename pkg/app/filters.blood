@@ -288,7 +288,7 @@ pub fn referenced(mut w: app.Win, i: u64, nth: u64) -> Option<(model.Relation, V
     let fk = w.tabs[i].table.fks[keys[nth]]
     let filters: Vec<model.Filter> = []
     for k in 0..fk.columns.len() {
-        if column_value(w.tabs[i].table, row, fk.columns[k]) is .Some(v) { filters.push(model.Filter { column: fk.targets[k].clone(), op: .Eq, value: v }) }
+        if column_value(w.tabs[i].table, row, fk.columns[k]) is .Some(v) { filters.push(model.Filter { column: fk.targets[k].clone(), op: .Eq, value: v, qualify: fk.qualify.contains(fk.targets[k]) }) }
     }
     if filters.len() < fk.columns.len() {
         w.tabs[i].table.refuse("This reference is NULL")

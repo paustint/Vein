@@ -22,6 +22,8 @@ pub struct ColumnInfo {
     pub not_null: bool = false
     pub has_default: bool = false
     pub generated: bool = false
+    /// Generated when read, not stored.
+    pub computed_on_read: bool = false
     pub attnum: str = ""
     /// The default or generation expression.
     pub default: str = ""
@@ -32,6 +34,8 @@ pub struct ColumnInfo {
     pub labelled: bool = false
     /// The oid of its type and the type's modifier, as `23/-1`.
     pub type_id: str = ""
+    /// Comparisons with it name pg_catalog's operators (see `operator`).
+    pub qualify: bool = false
 }
 
 pub struct TableColumns {
@@ -48,7 +52,7 @@ pub struct TableMeta {
     pub inherited: bool = false
 }
 
-pub const SCHEMAS_SQL: str = "select oid::text, nspname from pg_catalog.pg_namespace where nspname !~ '^pg_(toast|temp)' order by nspname"
+pub const SCHEMAS_SQL: str = "select oid::text, nspname from pg_catalog.pg_namespace where nspname operator(pg_catalog.!~) '^pg_(toast|temp)' order by nspname"
 
 /// The databases of the server that this role may connect to. Asked for only when a list of
 /// them is to be shown.
@@ -59,9 +63,11 @@ pub const RELATIONS_SQL: str = "select oid::text, relname, relkind::text from pg
 /// As many as SEARCH_SQL answers.
 pub const SEARCH_MAX: u64 = 100
 
-pub const SEARCH_SQL: str = "select c.oid::text, n.nspname, c.relname, c.relkind::text from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r','p','v','m','f') and not c.relispartition and c.relname ilike $1 and n.nspname ilike $2 and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_(toast|temp)' order by pg_catalog.length(c.relname::text), c.relname, n.nspname limit 100"
+pub const SEARCH_SQL: str = "select c.oid::text, n.nspname, c.relname, c.relkind::text from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r','p','v','m','f') and not c.relispartition and c.relname operator(pg_catalog.~~*) $1 and n.nspname operator(pg_catalog.~~*) $2 and n.nspname not in ('pg_catalog','information_schema') and n.nspname operator(pg_catalog.!~) '^pg_(toast|temp)' order by pg_catalog.length(c.relname::text), c.relname, n.nspname limit 100"
 
-pub const COLUMNS_SQL: str = "select a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef or a.attidentity <> '', a.attgenerated <> '', a.attnum::text, pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, t.typtype = 'e' or (t.typtype = 'd' and exists (select 1 from pg_catalog.pg_type b where b.oid = t.typbasetype and b.typtype = 'e')), a.atttypid::text || '/' || a.atttypmod::text from pg_catalog.pg_attribute a join pg_catalog.pg_type t on t.oid = a.atttypid left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped order by a.attnum"
+pub fn columns_query() -> str { COLUMNS_SQL.replace("qualify_here", model.catalog_compares("a.atttypid")) }
+
+priv const COLUMNS_SQL: str = "select a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef or a.attidentity <> '', a.attgenerated::text, a.attnum::text, pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, t.typtype = 'e' or (t.typtype = 'd' and exists (select 1 from pg_catalog.pg_type b where b.oid = t.typbasetype and b.typtype = 'e')), a.atttypid::text || '/' || a.atttypmod::text, qualify_here from pg_catalog.pg_attribute a join pg_catalog.pg_type t on t.oid = a.atttypid left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped order by a.attnum"
 
 /// Who holds, or is about to hold, the table in a way that keeps everyone else out: pid, user,
 /// application and state. A prepared transaction has no pid. Asked without waiting for it.
@@ -82,7 +88,7 @@ pub const BLOCKERS_SQL: str = "select a.pid::text, a.usename::text, a.applicatio
 /// the second result, the estimate the third and the columns the last.
 pub fn columns_sql(oid: str) -> str {
     let quick = "select pg_catalog.set_config('search_path', '', true), pg_catalog.set_config('lock_timeout', '500', true)"
-    "$quick; ${model.with_oid(HOLDER_SQL, oid)}; ${model.with_oid(ESTIMATE_SQL, oid)}; ${model.with_oid(COLUMNS_SQL, oid)}"
+    "$quick; ${model.with_oid(HOLDER_SQL, oid)}; ${model.with_oid(ESTIMATE_SQL, oid)}; ${model.with_oid(model.columns_query(), oid)}"
 }
 
 /// The statement with the oid written into it.
@@ -169,13 +175,15 @@ pub fn parse_meta(columns: dbcore.ResultSet, keys: dbcore.ResultSet) -> model.Ta
         type_name: cell(row, 1)
         not_null: cell(row, 2) == "t"
         has_default: cell(row, 3) == "t"
-        generated: cell(row, 4) == "t"
+        generated: !cell(row, 4).is_empty()
+        computed_on_read: cell(row, 4) == "v"
         attnum: cell(row, 5)
         default: cell(row, 6)
         identity: !cell(row, 7).is_empty()
         always: cell(row, 7) == "a"
         labelled: cell(row, 8) == "t"
         type_id: cell(row, 9)
+        qualify: cell(row, 10) == "t"
     } for row in columns.rows]
     // The first index whose columns are all NOT NULL wins.
     let i: u64 = 0
@@ -205,13 +213,17 @@ pub struct ForeignKey {
     pub kind: str = "r"
     /// The column of that table that says in words which row it is; empty when none does.
     pub label: str = ""
+    /// Those of `targets` whose comparisons name pg_catalog's operators.
+    pub qualify: Vec<str> = []
 }
 
 /// One row per column of each foreign key. The seventh field is the text column that tells people
 /// which row is meant: one of the usual names, else one ending in name or title, else the
 /// first. What looks like a secret is never taken; the words are cut short, as the log hides a
 /// statement that has them in full.
-pub const FOREIGN_KEYS_SQL: str = "select c.conname, a.attname, n.nspname, t.relname, t.oid::text, b.attname, coalesce((select l.attname::text from pg_catalog.pg_attribute l join pg_catalog.pg_type y on y.oid = l.atttypid where l.attrelid = t.oid and l.attnum > 0 and not l.attisdropped and y.typcategory = 'S' and l.attnum <> all (c.confkey) and l.attname::text !~* '(passw|secre|token|hash|salt)' order by coalesce(pg_catalog.array_position(array['name', 'title', 'label', 'display_name', 'displayname', 'full_name', 'fullname', 'username', 'user_name', 'email', 'slug', 'code', 'description'], pg_catalog.lower(l.attname::text)), case when l.attname::text ~* '(name|title)$$' then 100 else 200 end), l.attnum limit 1), ''), t.relkind::text from pg_catalog.pg_constraint c cross join lateral rows from (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey)) with ordinality as k(here, there, ord) join pg_catalog.pg_class t on t.oid = c.confrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.here join pg_catalog.pg_attribute b on b.attrelid = c.confrelid and b.attnum = k.there where c.conrelid = $1::oid and c.contype = 'f' order by c.conname, k.ord"
+pub fn foreign_keys_query() -> str { FOREIGN_KEYS_SQL.replace("qualify_here", model.catalog_compares("b.atttypid")) }
+
+priv const FOREIGN_KEYS_SQL: str = "select c.conname, a.attname, n.nspname, t.relname, t.oid::text, b.attname, coalesce((select l.attname::text from pg_catalog.pg_attribute l join pg_catalog.pg_type y on y.oid = l.atttypid where l.attrelid = t.oid and l.attnum > 0 and not l.attisdropped and y.typcategory = 'S' and l.attnum <> all (c.confkey) and l.attname::text !~* '(passw|secre|token|hash|salt)' order by coalesce(pg_catalog.array_position(array['name', 'title', 'label', 'display_name', 'displayname', 'full_name', 'fullname', 'username', 'user_name', 'email', 'slug', 'code', 'description'], pg_catalog.lower(l.attname::text)), case when l.attname::text ~* '(name|title)$$' then 100 else 200 end), l.attnum limit 1), ''), t.relkind::text, qualify_here from pg_catalog.pg_constraint c cross join lateral rows from (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey)) with ordinality as k(here, there, ord) join pg_catalog.pg_class t on t.oid = c.confrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.here join pg_catalog.pg_attribute b on b.attrelid = c.confrelid and b.attnum = k.there where c.conrelid = $1::oid and c.contype = 'f' order by c.conname, k.ord"
 
 pub fn parse_foreign_keys(r: dbcore.ResultSet) -> Vec<model.ForeignKey> {
     let out: Vec<model.ForeignKey> = []
@@ -224,6 +236,7 @@ pub fn parse_foreign_keys(r: dbcore.ResultSet) -> Vec<model.ForeignKey> {
         let n = out.len() - 1
         out[n].columns.push(cell(row, 1))
         out[n].targets.push(cell(row, 5))
+        if cell(row, 8) == "t" { out[n].qualify.push(cell(row, 5)) }
     }
     out
 }
@@ -250,7 +263,8 @@ pub fn parse_referencing(r: dbcore.ResultSet) -> Vec<model.ForeignKey> {
 
 /// A line of the structure view: an index, constraint, trigger and so on.
 pub struct StructurePart {
-    /// index, constraint, referenced, trigger, view, comment, column_comment or partition_key.
+    /// index, constraint, referenced, trigger, view, comment, column_comment, partition_key,
+    /// options, rls or policy.
     pub kind: str
     pub name: str
     pub definition: str
@@ -260,7 +274,7 @@ pub struct StructurePart {
     pub id: str = ""
 }
 
-pub const STRUCTURE_SQL: str = "select 'index' as kind, c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as def, '' as note, i.indexrelid::text as id from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = $1::oid union all select 'constraint', conname::text, pg_catalog.pg_get_constraintdef(oid), '', case when contype in ('p', 'u', 'x') then conindid::text else '' end from pg_catalog.pg_constraint where conrelid = $1::oid and (contype <> 'n' or connoinherit or not convalidated) union all select 'referenced', conrelid::regclass::text || ' ' || conname, pg_catalog.pg_get_constraintdef(oid), '', '' from pg_catalog.pg_constraint where confrelid = $1::oid union all select 'view', '', pg_catalog.pg_get_viewdef(oid, true), '', '' from pg_catalog.pg_class where oid = $1::oid and relkind in ('v','m') union all select 'trigger', tgname::text, pg_catalog.pg_get_triggerdef(oid), case tgenabled when 'D' then 'disabled' when 'R' then 'replica only' when 'A' then 'always' else '' end, '' from pg_catalog.pg_trigger where tgrelid = $1::oid and not tgisinternal union all select 'comment', '', pg_catalog.obj_description(oid, 'pg_class'), '', '' from pg_catalog.pg_class where oid = $1::oid and pg_catalog.obj_description(oid, 'pg_class') is not null union all select 'column_comment', attname::text, pg_catalog.col_description(attrelid, attnum), '', '' from pg_catalog.pg_attribute where attrelid = $1::oid and attnum > 0 and not attisdropped and pg_catalog.col_description(attrelid, attnum) is not null union all select 'partition_key', '', pg_catalog.pg_get_partkeydef(oid), '', '' from pg_catalog.pg_class where oid = $1::oid and relkind = 'p' order by 1, 2"
+pub const STRUCTURE_SQL: str = "select 'index' as kind, c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as def, '' as note, i.indexrelid::text as id from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = $1::oid union all select 'constraint', conname::text, pg_catalog.pg_get_constraintdef(oid), '', case when contype in ('p', 'u', 'x') then conindid::text else '' end from pg_catalog.pg_constraint where conrelid = $1::oid and (contype <> 'n' or connoinherit or not convalidated) union all select 'referenced', conrelid::regclass::text || ' ' || conname, pg_catalog.pg_get_constraintdef(oid), '', '' from pg_catalog.pg_constraint where confrelid = $1::oid union all select 'view', '', pg_catalog.pg_get_viewdef(oid, true), '', '' from pg_catalog.pg_class where oid = $1::oid and relkind in ('v','m') union all select 'trigger', tgname::text, pg_catalog.pg_get_triggerdef(oid), case tgenabled when 'D' then 'disabled' when 'R' then 'replica only' when 'A' then 'always' else '' end, '' from pg_catalog.pg_trigger where tgrelid = $1::oid and not tgisinternal union all select 'comment', '', pg_catalog.obj_description(oid, 'pg_class'), '', '' from pg_catalog.pg_class where oid = $1::oid and pg_catalog.obj_description(oid, 'pg_class') is not null union all select 'column_comment', attname::text, pg_catalog.col_description(attrelid, attnum), '', '' from pg_catalog.pg_attribute where attrelid = $1::oid and attnum > 0 and not attisdropped and pg_catalog.col_description(attrelid, attnum) is not null union all select 'partition_key', '', pg_catalog.pg_get_partkeydef(oid), '', '' from pg_catalog.pg_class where oid = $1::oid and relkind = 'p' union all select 'options', '', pg_catalog.array_to_string(reloptions, ', '), '', '' from pg_catalog.pg_class where oid = $1::oid and relkind in ('v','m') and reloptions is not null union all select 'rls', 'enable', '', '', '' from pg_catalog.pg_class where oid = $1::oid and relrowsecurity union all select 'rls', 'force', '', '', '' from pg_catalog.pg_class where oid = $1::oid and relforcerowsecurity union all select 'policy', p.policyname::text, pg_catalog.concat_ws(' ', 'as', p.permissive, 'for', p.cmd, 'to', (select pg_catalog.string_agg(case when r = 'public' then 'public' else pg_catalog.quote_ident(r) end, ', ') from pg_catalog.unnest(p.roles) r), 'using (' || p.qual || ')', 'with check (' || p.with_check || ')'), '', '' from pg_catalog.pg_policies p join pg_catalog.pg_class c on c.relname = p.tablename join pg_catalog.pg_namespace n on n.oid = c.relnamespace and n.nspname = p.schemaname where c.oid = $1::oid order by 1, 2"
 
 pub fn parse_structure(r: dbcore.ResultSet) -> Vec<model.StructurePart> {
     [model.StructurePart { kind: cell(row, 0), name: cell(row, 1), definition: cell(row, 2), note: cell(row, 3), id: cell(row, 4) } for row in r.rows]
@@ -370,14 +384,17 @@ pub fn ddl(rel: model.Relation, meta: model.TableMeta, parts: Vec<model.Structur
     let out = ""
     if rel.kind == "v" || rel.kind == "m" {
         let what = if rel.kind == "v" { "view" } else { "materialized view" }
-        for p in parts { if p.kind == "view" { out.push("create $what $name as\n${p.definition}\n") } }
+        // Without `security_invoker` a view reads with its owner's rights.
+        let with_ = ""
+        for p in parts { if p.kind == "options" { with_ = " with (${p.definition})" } }
+        for p in parts { if p.kind == "view" { out.push("create $what $name$with_ as\n${p.definition}\n") } }
     } else {
         let lines: Vec<str> = []
         for c in meta.columns {
             let col = sqltext.quote_ident(c.name) ?? "\"\""
             let line = "    $col ${c.type_name}"
             if !c.default.is_empty() {
-                if c.generated { line.push(" generated always as (${c.default}) stored") }
+                if c.generated { line.push(" generated always as (${c.default}) ${if c.computed_on_read { "virtual" } else { "stored" }}") }
                 else { line.push(" default ${c.default}") }
             }
             if c.identity { line.push(" generated ${if c.always { "always" } else { "by default" }} as identity") }
@@ -413,6 +430,10 @@ pub fn ddl(rel: model.Relation, meta: model.TableMeta, parts: Vec<model.Structur
         out.push("${p.definition};\n")
         let how = match p.note { "disabled" => "disable", "replica only" => "enable replica", "always" => "enable always", _ => "" }
         if !how.is_empty() { out.push("alter table $name $how trigger ${sqltext.quote_ident(p.name) ?? "\"\""};\n") }
+    }
+    for p in parts {
+        if p.kind == "rls" { out.push("alter table $name ${p.name} row level security;\n") }
+        if p.kind == "policy" { out.push("create policy ${sqltext.quote_ident(p.name) ?? "\"\""} on $name ${p.definition};\n") }
     }
     let noun = match rel.kind { "v" => "view", "m" => "materialized view", _ => "table" }
     for p in parts {

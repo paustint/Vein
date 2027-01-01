@@ -26,9 +26,10 @@ pub fn key_rows_sql(fk: model.ForeignKey, at: u64, given: Vec<(str, str)>, now: 
     let label = "r.${column(fk.label)}"
     let fields = "$key::text, ${if named { "pg_catalog.left($label::text, 200)" } else { "''" }}"
     let conds: Vec<str> = ["$key is not null"]
-    for g in given { conds.push("r.${column(g.0)} = ${literal(g.1)}") }
+    for g in given { conds.push("r.${column(g.0)} ${model.operator("=", fk.qualify.contains(g.0))} ${literal(g.1)}") }
+    let equals = model.operator("=", fk.qualify.contains(fk.targets[at]))
     let out = limits()
-    if now is .Some(v) && last { out.push("; select $fields from $from where ${std.text.join(conds, " and ")} and $key = ${literal(v)} limit 1") }
+    if now is .Some(v) && last { out.push("; select $fields from $from where ${std.text.join(conds, " and ")} and $key $equals ${literal(v)} limit 1") }
     let order = key.clone()
     if !typed.is_empty() {
         let inside = model.like_contains(typed)
@@ -44,6 +45,6 @@ pub fn key_rows_sql(fk: model.ForeignKey, at: u64, given: Vec<(str, str)>, now: 
 
 /// The row that has these values, in the second result.
 pub fn referenced_sql(rel: model.Relation, filters: Vec<model.Filter>) -> str {
-    let conds = ["${column(f.column)} = ${literal(f.value)}" for f in filters]
+    let conds = ["${column(f.column)} ${model.operator("=", f.qualify)} ${literal(f.value)}" for f in filters]
     "${limits()}; select * from ${model.relation_name(rel)} where ${std.text.join(conds, " and ")} limit 1"
 }

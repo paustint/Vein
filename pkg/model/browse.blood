@@ -60,6 +60,8 @@ pub struct Filter {
     /// Tells it from another of the same table that asks for the same; 0 until it is given.
     /// It stays through a change of what the filter asks.
     pub id: u64 = 0
+    /// For a lookup by key: its column is compared by pg_catalog's operators.
+    pub qualify: bool = false
 }
 
 pub const ANY_COLUMN: str = "Any column"
@@ -119,7 +121,7 @@ pub struct Sql {
     pub params: Vec<Option<str>> = []
 }
 
-pub fn copy_filter(f: model.Filter) -> model.Filter { model.Filter { column: f.column.clone(), op: f.op, value: f.value.clone(), everywhere: f.everywhere, or_: f.or_, id: f.id } }
+pub fn copy_filter(f: model.Filter) -> model.Filter { model.Filter { column: f.column.clone(), op: f.op, value: f.value.clone(), everywhere: f.everywhere, or_: f.or_, id: f.id, qualify: f.qualify } }
 
 pub fn copy_query(q: model.Query) -> model.Query {
     model.Query {
@@ -164,7 +166,7 @@ priv fn text_param(f: model.Filter) -> str {
 }
 
 /// One filter as SQL that can stand beside AND and OR.
-priv fn condition(f: model.Filter, columns: Vec<str>, mut params: Vec<Option<str>>) -> str {
+priv fn condition(f: model.Filter, columns: Vec<str>, qualified: Vec<str>, mut params: Vec<Option<str>>) -> str {
     let n = params.len() + 1
     if f.everywhere {
         let negated = f.op is .NotContains | .NotRegex
@@ -195,27 +197,53 @@ priv fn condition(f: model.Filter, columns: Vec<str>, mut params: Vec<Option<str
             }
             let list = std.text.join(places, ", ")
             let not = if f.op is .In { "" } else { "not " }
-            if f.op is .NoneOf { "($col is null or $col not in ($list))" } else { "$col ${not}in ($list)" }
+            // `in` would pick its operator by the search path: each value is compared alone.
+            let among = if qualified.contains(f.column) {
+                let op = model.operator(if f.op is .In { "=" } else { "<>" }, true)
+                "(${std.text.join(["$col $op $p" for p in places], if f.op is .In { " or " } else { " and " })})"
+            } else { "$col ${not}in ($list)" }
+            if f.op is .NoneOf { "($col is null or $among)" } else { move among }
         }
         _ => {
-            let op = if f.op is .Ne { "<>" } else { f.op.label() }
+            let op = model.operator(if f.op is .Ne { "<>" } else { f.op.label() }, qualified.contains(f.column))
             params.push(.Some(f.value.clone()))
             "$col $op $$$n"
         }
     }
 }
 
+/// Whether the row comparison of paging names pg_catalog: some column of the key needs it,
+/// and none is of a type that brings its own operators.
+priv fn key_needs_catalog(meta: model.TableMeta) -> bool {
+    let needed = false
+    for k in meta.key {
+        for c in meta.columns {
+            if c.name != k { continue }
+            if c.qualify { needed = true }
+            else if !built_in(c.type_id) { return false }
+        }
+    }
+    needed
+}
+
+/// Whether a `type_id` is of a type the server comes with.
+priv fn built_in(type_id: str) -> bool {
+    let oid: Option<u64> = try std.num.parse_u64(std.text.split(type_id, "/")[0].clone())
+    (oid ?? 0) < 16384
+}
+
 /// The WHERE conditions of filters and raw text, adding their parameters.
 priv fn conditions(q: model.Query, meta: model.TableMeta, mut params: Vec<Option<str>>) -> Vec<str> {
     let out: Vec<str> = []
     let columns = [c.name.clone() for c in meta.columns]
+    let qualified = [c.name.clone() for c in meta.columns if c.qualify]
     let group: Vec<str> = []
     for n in 0..q.filters.len() {
         if n > 0 && !q.filters[n].or_ {
             out.push(if group.len() > 1 { "(${std.text.join(group, " or ")})" } else { std.text.join(group, "") })
             group = []
         }
-        group.push(condition(q.filters[n], columns, mut params))
+        group.push(condition(q.filters[n], columns, qualified, mut params))
     }
     if !group.is_empty() { out.push(if group.len() > 1 { "(${std.text.join(group, " or ")})" } else { std.text.join(group, "") }) }
     let raw = q.raw_where.trim()
@@ -257,7 +285,8 @@ pub fn page_sql(rel: model.Relation, meta: model.TableMeta, q: model.Query) -> m
         }
         let left = std.text.join(cols, ", ")
         let right = std.text.join(places, ", ")
-        cond.push("($left) > ($right)")
+        let after = model.operator(">", key_needs_catalog(meta))
+        cond.push("($left) $after ($right)")
     }
     let select = if model.editable(rel, meta) { "xmin::text as \"__xmin\", tableoid::text as \"__tableoid\", *" } else { "*" }
     let text = "select $select from ${model.relation_name(rel)}"

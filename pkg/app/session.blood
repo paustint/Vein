@@ -124,6 +124,18 @@ pub fn App.start(mut s: app.App, session: str) {
     s.ctx.outbox.push(app.Effect.ListScratch)
 }
 
+/// Takes from the saved connection `now` what guards a session. True when it now leads
+/// somewhere else, so that a window must not reconnect by itself.
+priv fn protect_as(mut p: model.Profile, now: model.Profile) -> bool {
+    p.sslmode = now.sslmode.clone()
+    p.sslrootcert = now.sslrootcert.clone()
+    p.extra = [model.ProfileParam { key: e.key.clone(), value: e.value.clone() } for e in now.extra]
+    p.read_only = now.read_only
+    p.env = now.env.clone()
+    p.startup_sql = now.startup_sql.clone()
+    p.host != now.host || p.port != now.port || p.user != now.user || p.ssh != now.ssh || p.ssh_port != now.ssh_port
+}
+
 /// Rebuilds the windows of `json`, the last saved arrangement. A damaged one is ignored.
 pub fn App.restore(mut s: app.App, json: str) {
     let parsed: Option<app.SessionFile> = try std.json.decode<app.SessionFile>(json)
@@ -133,8 +145,14 @@ pub fn App.restore(mut s: app.App, json: str) {
         if n >= s.windows.len() { let _ = s.add_window() }
         let saved = file.windows[n]
         let id = s.windows[n].id
-        s.windows[n].profile = saved.profile.duplicate()
-        let form = app.form_of(saved.profile)
+        // The saved connection says how it is protected, not the window's older copy of it.
+        let profile = saved.profile.duplicate()
+        let moved = false
+        for p in s.profiles {
+            if p.name == saved.profile.name { moved = protect_as(mut profile, p) }
+        }
+        s.windows[n].profile = profile.duplicate()
+        let form = app.form_of(profile)
         // What was saved under this name may have changed since, or change yet.
         for p in s.profiles {
             if p.name == saved.profile.name {
@@ -145,12 +163,12 @@ pub fn App.restore(mut s: app.App, json: str) {
         // Another database of a saved connection's server: the password is that one's.
         // Only the very account it came from will do, on the same server by the same way.
         let account = saved.profile.account()
-        let changed = false
+        let changed = moved
         if !saved.password_of.is_empty() && !s.profiles.any({ p => p.account() == account }) {
             for p in s.profiles {
                 if p.save_password && p.account() == saved.password_of && p.host == saved.profile.host && p.port == saved.profile.port && p.user == saved.profile.user && p.ssh == saved.profile.ssh && p.ssh_port == saved.profile.ssh_port { form.password_from = p.account() }
             }
-            changed = form.password_from.is_empty() && !form.editing.is_empty()
+            changed = moved || (form.password_from.is_empty() && !form.editing.is_empty())
             form.password_of = saved.password_of.clone()
         }
         if !form.password_from.is_empty() { account = form.password_from.clone() }
@@ -179,7 +197,7 @@ pub fn App.restore(mut s: app.App, json: str) {
         }
         if saved.active < s.windows[n].tabs.len() { s.windows[n].active = saved.active }
         // Startup SQL is run by connecting, so that waits to be asked for.
-        let connect = saved.connected && saved.profile.startup_sql.is_empty()
+        let connect = saved.connected && profile.startup_sql.is_empty()
         if saved.connected && !connect { s.windows[n].status = "Press Reconnect. It runs this connection's startup SQL" }
         if saved.connected && changed {
             s.windows[n].status = "Not reconnected: ${saved.profile.name} was changed. Check the connection and enter its password"

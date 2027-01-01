@@ -10,6 +10,7 @@ A new window shows saved connections on the left and the connection form on the 
 
 - **Saved connections:** Click a saved connection to load it into the form with its password from the system keychain. Double-click it to connect. **Save** updates the loaded entry, also after a rename. Hover over an entry for **Duplicate**, **Copy URL** (without the password), and **Delete**. Click **+ New** for a blank form. The search field matches name, folder, host, database, and environment.
 - **Unsaved form edits:** Selecting another connection keeps the edits you made to the first one until the window closes. Select it again to continue, or press **Discard edits**. If an entry or its password was changed in another window, **Save** reports it and overwrites only when pressed again.
+- **Fill from URL keeps** the name, environment, read-only setting, folder, colour, startup SQL and SSH tunnel of the form.
 - **Fill from URL:** Paste a `postgres://` or `postgresql://` URL into **Connection URL** and press `Enter` or **Fill in**. Other supported libpq parameters (`options`, `connect_timeout`, `sslcert`, `sslkey`, `channel_binding`, and so on) are kept and listed below the field, with **Drop those settings** to remove them. Unsupported parameters are reported. Without `sslmode` in the URL, a stronger mode already in the form is kept; a URL that lowers it is reported. `ssl=true` means `require` unless the URL names a stronger mode. A URL with contradicting SSL settings is refused.
 - **Fields:** `Enter` in any field connects. **Colour** tags the connection. **Read-only** connects with `default_transaction_read_only=on` and disables editing.
 - **Password:** The eye icon shows or hides the password. While it is hidden, an edit that cannot be matched to the text clears the field; the form reports it, and the keychain keeps the saved password.
@@ -27,7 +28,7 @@ A new window shows saved connections on the left and the connection form on the 
 
 - **Connection menu:** Click the connection name in the title bar to refresh (`⌘R`), copy the connection URL, open **Query history** (`⌘Y`) or the **Statement log** (`⇧⌘L`), fold the sidebar (`⌘\`), open a new window (`⌘N`), or disconnect. It also lists the server's databases and your saved connections.
 - **Switching databases:** Click a database to open it in this window, or its **+** to open it in a new one. Staged edits, unsaved text, and open transactions are guarded as on disconnect. A saved connection opens in a new window. In the command palette: **Switch to database**, **Open database**, **Open connection**.
-- **Restore:** After a restart Vein restores windows, tabs, filters, sort order, and `WHERE` clauses. Restored `WHERE` clauses run read-only.
+- **Restore:** After a restart Vein restores windows, tabs, filters, sort order, and `WHERE` clauses. Restored `WHERE` clauses run read-only. A restored window takes SSL mode, read-only, environment and startup SQL from the saved connection.
 - **Sidebar width:** Drag its edge. Double-click the edge to reset it.
 
 ---
@@ -108,7 +109,7 @@ The status bar shows `Idle`, `IN TRANSACTION` or `TRANSACTION FAILED` with the t
 
 - **Auto commit and manual commit:** Click the mode in the status bar to change it. In manual commit, Vein sends `BEGIN` before each statement that does not manage transactions itself, including `SELECT`. The transaction stays open until you press **Commit** or **Roll back**.
 - **Manual control:** **Begin**, **Commit**, and **Roll back** are in the status bar and the command palette. After an error, roll back before running further statements.
-- **Confirmation:** Closing a tab or window with staged edits, unsaved text, or an open transaction asks first, as does quitting. Disconnecting is refused while a transaction is open. `UPDATE` and `DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER … DROP`, and every write on **Production** ask before running.
+- **Confirmation:** Closing a tab or window with staged edits, unsaved text, or an open transaction asks first, as does quitting. Closing a window or quitting during a dump or restore asks first and stops it. Disconnecting is refused while a transaction is open. `UPDATE` and `DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER … DROP`, and every write on **Production** ask before running.
 
 ---
 

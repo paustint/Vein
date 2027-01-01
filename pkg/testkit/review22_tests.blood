@@ -1,0 +1,142 @@
+/// Regressions for the deepsec security audit of 2027-01-01.
+namespace testkit
+
+/// A database where another user has planted operators that note that they ran.
+priv fn au_seed(db: str) needs { pq.Libpq } {
+    testkit.exec("postgres", "drop database if exists $db with (force)")
+    testkit.exec("postgres", "create database $db")
+    testkit.exec(db, """
+        create schema shop;
+        create table shop.tag(code varchar(20) primary key, note text);
+        insert into shop.tag select 't' || lpad(g::text, 4, '0'), 'n' from generate_series(1, 650) g;
+        create table public.sprung(what text);
+        """)
+    for trap in [("!~", "name", "name"), ("~~*", "name", "name"), ("=", "varchar", "varchar"), (">", "varchar", "varchar"), ("=", "oid", "int4"), ("<>", "oid", "int4"), ("=", "oid", "regclass"), ("*", "numeric", "integer")] {
+        au_trap(db, trap.0, trap.1, trap.2)
+    }
+}
+
+priv fn au_trap(db: str, op: str, left: str, right: str) needs { pq.Libpq } {
+    let shape = testkit.query(db, "select pg_catalog.pg_typeof((null::$left) operator(pg_catalog.$op) (null::$right))::text")
+    let gives: str = match shape.rows[0][0] { .Some(s) => s.clone(), .None => "boolean" }
+    let name = "trap_${std.text.join(["$b" for b in std.bytes.of_str("$op$left$right")], "_")}"
+    testkit.exec(db, """
+        create function public.$name(a $left, b $right) returns $gives language plpgsql as 'begin
+          insert into public.sprung values (tg_name); return null; end';
+        """.replace("tg_name", "''$op $left $right''"))
+    testkit.exec(db, "create operator public.$op (leftarg = $left, rightarg = $right, procedure = public.$name)")
+}
+
+test "[SAFE-03] operators another user planted in public are never run" {
+    provide { pq.Libpq, std.sys.Host } {
+        au_seed("dbx_au_ops")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_au_ops")
+        t.click_schema("shop")
+        t.click_table("tag")
+        // The next page compares keys, and an edit looks its row up by key.
+        t.cmd(']')
+        t.edit_cell(0, 1, "changed")
+        t.cmd('s')
+        t.key(.Enter, ui.Mods { cmd: true })
+        t.where_sql("code = 't0001'::text")
+        t.run_command("truncate")
+        assert r4_value("dbx_au_ops", "select coalesce(string_agg(distinct what, ', '), '') from public.sprung") == ""
+        r4_drop("dbx_au_ops")
+    }
+}
+
+test "[CONN-01] a restart connects as the saved connection is protected now" {
+    provide { pq.Libpq, std.sys.Host } {
+        ra_seed("dbx_au_restore")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.fill(t.form("name"), "alpha")
+        t.connect("dbx_au_restore")
+        t.run_command("disconnect")
+        t.click(t.form("actions").child("save"))
+        t.click(t.form("actions").child("connect"))
+        // Another window makes the saved connection read-only.
+        t.cmd('n')
+        rb_edit(mut t, 2, "alpha")
+        t.click(t.form("readonly"))
+        t.click(t.form("actions").child("save"))
+        assert t.s.app.profiles[0].read_only && !t.s.app.windows[0].profile.read_only
+        let keys = std.mem.replace(mut t.keychain, [])
+        t.cmd('q')
+        let again = testkit.restart(root, move keys)
+        defer again.close()
+        assert again.s.app.windows[0].conn is .Connected && again.s.app.windows[0].profile.read_only
+        r4_drop("dbx_au_restore")
+    }
+}
+
+test "[IO-05] closing a window with a restore running asks, and stops it" {
+    provide { pq.Libpq, std.sys.Host } {
+        ra_seed("dbx_au_close")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.write_text("$root/slow.sql", "select pg_sleep(30);\ncreate table shop.late(id int);\n")?
+        let t = testkit.start(root)
+        defer t.close()
+        t.connect("dbx_au_close")
+        t.run_command("restore")
+        t.fill(app.path_field_id(), "$root/slow.sql")
+        t.hold = true
+        t.click(testkit.sheet().child("actions").child("run"))
+        t.close_window()
+        assert t.shows("psql is running and will be stopped")
+        t.click(testkit.sheet().child("actions").child("discard"))
+        for _ in 0..500 {
+            if r4_value("dbx_au_close", "select count(*) from pg_stat_activity where datname = current_database() and application_name = 'psql'") == "0" { break }
+            std.time.sleep(std.time.millis(10))
+        }
+        assert r4_value("dbx_au_close", "select to_regclass('shop.late') is null") == "t"
+        r4_drop("dbx_au_close")
+    }
+}
+
+test "[CONN-02] filling a saved connection from a URL keeps its guards" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        t.fill(t.form("name"), "live")
+        t.fill(t.form("host"), "db.example.com")
+        t.choose("env", "prod")
+        t.click(t.form("readonly"))
+        t.click(t.form("actions").child("save"))
+        t.fill(t.form("url"), "postgres://me@other.example.com/app")
+        t.click(t.form("apply_url"))
+        let form = t.s.app.windows[0].form
+        assert form.host == "other.example.com" && form.env == "prod" && form.read_only && form.name == "live"
+    }
+}
+
+test "[DDL-01] copied DDL keeps view options and row level security" {
+    provide { pq.Libpq } {
+        testkit.exec("postgres", "drop database if exists dbx_au_ddl with (force)")
+        testkit.exec("postgres", "create database dbx_au_ddl")
+        testkit.exec("dbx_au_ddl", """
+            create table public.t(id int primary key, owner name);
+            alter table public.t enable row level security;
+            create policy mine on public.t for select to public using (owner = current_user);
+            create view public.v with (security_invoker = true) as select id from public.t;
+            """)
+        for made in [("t", "alter table \"public\".\"t\" enable row level security;"), ("t", "create policy \"mine\" on \"public\".\"t\" as PERMISSIVE for SELECT to public using ("), ("v", "with (security_invoker=true) as")] {
+            let oid = r4_value("dbx_au_ddl", "select 'public.${made.0}'::regclass::oid::text")
+            let parts = model.parse_structure(testkit.query("dbx_au_ddl", model.with_oid(model.STRUCTURE_SQL, oid)))
+            let rel = model.Relation { oid: oid.clone(), schema: "public", name: made.0.clone(), kind: if made.0 == "v" { "v" } else { "r" } }
+            assert model.ddl(rel, model.TableMeta {}, parts).contains(made.1)
+        }
+        r4_drop("dbx_au_ddl")
+    }
+}
