@@ -294,7 +294,7 @@ priv fn viewer(mut v: ui.View<app.Act>, text: str, scroll: app.DialogScroll, l: 
     if width > across { summary.push(".  $width characters wide") }
     // As tall as the text while the window has room for it. What is under the sheet's
     // other lines, `taken`, is set aside, so its buttons are never pushed out.
-    let room = std.num.max(((v.vp().h - taken) / app.TEXT_H).to_u64(), 5)
+    let room = std.num.max((std.f32.max(v.vp().h - taken, 0.0) / app.TEXT_H).to_u64(), 5)
     let shown = std.num.min(std.num.max(count, 2), room)
     let place = app.Scroller { at: scroll.y, grab: scroll.grab }
     let top = place.first(count, shown)

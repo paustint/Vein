@@ -193,7 +193,7 @@ pub fn writes(sql: str) -> bool {
 }
 
 /// Whether any statement would let the session or its transaction write again after it was
-/// made read-only. Not for what a function or a computed name hides.
+/// made read-only. Comments are not considered. Not for what a function or a computed name hides.
 pub fn lifts_read_only(sql: str) -> bool {
     for words in statement_words(sql) {
         let first: view str = words[0].text
@@ -202,19 +202,37 @@ pub fn lifts_read_only(sql: str) -> bool {
         }
         let text = std.text.ascii_lower_str(sql[words[0].start..words[words.len() - 1].end].clone())
         if !text.contains("transaction_read_only") { continue }
-        for w in words { if w.text == "set_config" { return true } }
+        // The setting as a name of the statement, quoted or not; in `set_config` it is a string.
+        let named: Option<u64> = .None
+        for i in 0..words.len() {
+            let name = name_of(sql, words[i])
+            if name == "set_config" { return true }
+            if named is .None && (name == "transaction_read_only" || name == "default_transaction_read_only") { named = .Some(i) }
+        }
+        let .Some(at) = named else { continue }
+        // The default goes back to what the connection started with, which is read-only.
+        if first == "reset" && name_of(sql, words[at]) == "transaction_read_only" { return true }
         if first != "set" { continue }
-        let parts = std.text.split(text, "transaction_read_only")
         let value = ""
-        let last: view str = parts[parts.len() - 1]
-        for i in 0..last.len() {
-            let c = last.byte(i)
-            if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { value.push(last[i..i + 1]) }
+        let after = at + 1
+        for i in after..words.len() {
+            let piece = lower_word(sql, words[i].start, words[i].end)
+            for k in 0..piece.len() {
+                let c = piece.byte(k)
+                if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { value.push(piece[k..k + 1]) }
+            }
         }
         let stays: Vec<str> = ["on", "toon", "true", "totrue", "yes", "toyes", "1", "to1"]
         if !stays.contains(value) { return true }
     }
     false
+}
+
+/// A word as a name: lower case, and a quoted identifier without its quotes.
+priv fn name_of(sql: str, w: Word) -> str {
+    if !w.text.is_empty() { return w.text.clone() }
+    if w.end >= w.start + 2 && sql.byte(w.start) == '"' && sql.byte(w.end - 1) == '"' { return lower_word(sql, w.start + 1, w.end - 1) }
+    ""
 }
 
 priv fn words_write(words: Vec<Word>, sql: str) -> bool {

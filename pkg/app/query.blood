@@ -192,7 +192,7 @@ pub fn jobs_in_front(x: app.Ctx, w: app.Win) -> Vec<u64> {
         if mine { for j in with_begin(x, p.job) { out.push(j) } }
     }
     // A table still reading its columns has not come to asking the session for its rows.
-    let reading = dialog == 0 && tab != 0 && w.tabs[w.active].table.loading
+    let reading = dialog == 0 && tab != 0 && w.tabs[w.active].kind is .Table && w.tabs[w.active].table.loading
     if out.is_empty() && first != 0 && !reading { out.push(first) }
     out
 }

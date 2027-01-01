@@ -189,6 +189,9 @@ pub fn App.restore(mut s: app.App, json: str) {
             s.windows[n].editing_connection = true
         } else if saved.connected {
             s.ctx.outbox.push(app.Effect.RestorePassword { win: id, account: move account, connect })
+        } else if !changed && saved.profile.save_password && s.windows[n].tabs.len() > 0 {
+            // Reconnect is offered over the tabs, and needs the saved password.
+            s.ctx.outbox.push(app.Effect.RestorePassword { win: id, account: move account, connect: false })
         }
     }
 }

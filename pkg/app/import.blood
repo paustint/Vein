@@ -128,11 +128,11 @@ priv fn parsed(p: app.ImportPlan) -> Result<sqltext.ImportTable, str> {
     if p.is_json() {
         let raw: Vec<str> = []
         for c in 0..p.mapping.len() { if p.json.contains(p.mapping[c]) { raw.push(p.columns[c].clone()) } }
-        let table = sqltext.parse_json_rows(p.text, if p.json_text { [] } else { [c.clone() for c in raw] }) catch { sqltext.JsonImportError { line, .. } => return .Err("Invalid JSON near line $line") }
+        let table = sqltext.parse_json_rows(p.text, if p.json_text { [] } else { [c.clone() for c in raw] }) catch { sqltext.JsonImportError { line, fault } => return .Err(if fault is .Sparse { "Too many different keys near line $line: the objects must share their keys" } else { "Invalid JSON near line $line" }) }
         if p.empty_is_null {
             for r in 0..table.rows.len() {
                 for c in 0..table.rows[r].len() {
-                    if table.rows[r][c] == .Some("") || (table.rows[r][c] == .Some("\"\"") && raw.contains(table.columns[c])) { table.rows[r][c] = .None }
+                    if table.rows[r][c] == .Some("") || (!p.json_text && table.rows[r][c] == .Some("\"\"") && raw.contains(table.columns[c])) { table.rows[r][c] = .None }
                 }
             }
         }

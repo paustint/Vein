@@ -300,7 +300,7 @@ pub fn follow_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64 = 0) {
                 .None => null = true
             }
         }
-        target = .Some(model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: "r" })
+        target = .Some(model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: fk.kind.clone() })
         break
     }
     let .Some(rel) = target else {

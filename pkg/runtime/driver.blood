@@ -722,7 +722,7 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
         rows
         sqlstate: match failure { .Some(e) => e.sqlstate.clone(), .None => "" }
         error: match failure {
-            .Some(e) => if runtime.sensitive(job.statement.sql) { "(hidden: the statement may hold a password)" } else if runtime.sensitive(e.report()) { e.message.clone() } else { e.report() }
+            .Some(e) => if runtime.sensitive(job.statement.sql) { "(hidden: the statement may hold a password)" } else if runtime.sensitive(e.message) { "(hidden: the error may hold a password)" } else if runtime.sensitive(e.report()) { e.message.clone() } else { e.report() }
             .None => ""
         }
     }

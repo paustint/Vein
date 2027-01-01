@@ -7,7 +7,9 @@ unset PGPASSWORD
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ROWS="${1:-1000000}"
 [[ "$ROWS" =~ ^[0-9]+$ ]] || { echo "rows must be a number" >&2; exit 1; }
-SERVER="postgres://postgres:testpw@127.0.0.1:54329"
+# The server pg-test.sh starts, on its port, and no other: libpq would follow these elsewhere.
+unset PGHOSTADDR PGHOST PGPORT PGSERVICE
+SERVER="postgres://postgres:testpw@127.0.0.1:${PGTEST_PORT:-54329}"
 OUT="$ROOT/.local/demo"
 "$ROOT/scripts/pg-test.sh" start >/dev/null
 mkdir -p "$OUT"

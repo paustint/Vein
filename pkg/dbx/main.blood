@@ -281,7 +281,9 @@ priv fn panel_answer(h: host.Host, mut panel: Option<Panel>) -> Option<app.Msg> 
     let buf: [u8; 16384] = [0u8; 16384]
     let n = native.Sys.panel_take(mut buf[..])
     if n == -1i64 { return .None }
-    let took = now_ms() - p.since
+    // The wall clock may be set back while the panel is open.
+    let now = now_ms()
+    let took = if now >= p.since { now - p.since } else { 0 }
     let answer: Option<app.Msg> = if n > 0i64 {
         h.log("file panel: chosen after $took ms")
         match try std.text.from_utf8(buf[0..n.to_u64()].to_vec()) {

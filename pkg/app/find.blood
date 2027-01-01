@@ -33,7 +33,8 @@ pub fn places_of(text: str, find: str, exact: bool, most: Option<u64>) -> Vec<u6
     let i: u64 = 0
     let enough = most ?? text.len()
     while i <= last && out.len() < enough {
-        if hay.byte(i) == first && hay[i..i + needle.len()] == needle {
+        // A match ends where a character does: the slice would trap elsewhere.
+        if hay.byte(i) == first && hay.is_char_boundary(i + needle.len()) && hay[i..i + needle.len()] == needle {
             out.push(i)
             i += needle.len()
         } else {

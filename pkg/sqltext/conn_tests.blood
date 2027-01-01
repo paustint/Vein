@@ -126,3 +126,14 @@ test "[CONN-02] conninfo refuses NUL and injected keys" {
     let refused2: Option<str> = try conninfo_string(bad)
     assert refused2 is .None
 }
+
+test "[CONN-02] T1 an IPv6 host that starts with colons keeps them, and host and ssl parameters are checked" {
+    assert format_postgres_url(ConnParams { host: "::1" }).contains("[::1]")
+    assert format_postgres_url(ConnParams { host: "fe80::1" }).contains("[fe80::1]")
+    assert url_fault("postgres:///db?host=a,b") == "hosts"
+    assert url_fault("postgres://h/db?sslmode=require&ssl=false") == "tls"
+    assert url_fault("postgres://h/db?ssl=true&ssl=false") == "tls"
+    assert url_fault("postgres://h/db?ssl=maybe") == "parameter"
+    let off = parse_postgres_url("postgres://h/db?ssl=false")?
+    assert params_text(off) == ""
+}

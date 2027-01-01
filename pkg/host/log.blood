@@ -67,7 +67,7 @@ priv fn log_messages(h: host.Host, out: Vec<app.Msg>, from: u64) needs { std.sys
                 .Lost { key, message } => h.log("connection lost: session ${named(key)}: $message")
                 .Finished { key, results, .. } => {
                     // The app's own errors about files. A server's may quote the row.
-                    if dbcore.first_error(results) is .Some(e) && (e.sqlstate == "58030" || e.sqlstate == runtime.EXISTS) { h.log("file error: session ${named(key)}: ${e.message}") }
+                    if dbcore.first_error(results) is .Some(e) && (e.sqlstate == "58030" || e.sqlstate == runtime.EXISTS) && !runtime.sensitive(e.message) { h.log("file error: session ${named(key)}: ${e.message}") }
                 }
                 _ => {}
             }

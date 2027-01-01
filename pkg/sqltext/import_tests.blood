@@ -45,6 +45,7 @@ fn json(input: str) -> str {
             let what: view str = match fault {
                 .Syntax => "syntax",
                 .NotArray => "not-array",
+                .Sparse => "sparse",
                 .NotObject { index } => "not-object",
                 .DuplicateKey { index } => "duplicate",
             }
@@ -145,3 +146,15 @@ test "[IO-04] JSON output parses back exactly" (seed: u64, mut t: std.Tape) {
 
 /// `gen_columns` prefixes make names unique already.
 fn unique_columns(columns: Vec<str>) -> Vec<str> { columns.clone() }
+
+test "[IO-04] T3 objects that share no keys are refused before a table of them is filled out" {
+    let text = "["
+    for n in 0..3000 {
+        if n > 0 { text.push(",") }
+        text.push("{\"k$n\":1}")
+    }
+    text.push("]")
+    let fault = try { parse_json_rows(text)?; "ok" } catch { JsonImportError { fault, .. } => if fault is .Sparse { "sparse" } else { "other" } }
+    assert fault == "sparse"
+    assert parse_json_rows("[{\"a\":1},{\"b\":2}]")?.columns.len() == 2
+}

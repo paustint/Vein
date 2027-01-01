@@ -107,7 +107,10 @@ static void *connect_thread(void *arg) {
     Conn *h = arg;
     if (h->delay_ms) usleep((useconds_t)h->delay_ms * 1000);
     h->c = PQconnectStart(h->info);
-    memset(h->info, 0, strlen(h->info));  // the conninfo may hold a password
+    // The conninfo may hold a password. Through a volatile pointer, so that the compiler
+    // keeps a write to memory that is freed next.
+    volatile char *wipe = h->info;
+    for (size_t n = strlen(h->info); n > 0; n--) wipe[n - 1] = 0;
     free(h->info);
     h->info = NULL;
     PQsetNoticeProcessor(h->c, on_notice, h);
@@ -180,7 +183,11 @@ int32_t dbx_send(uint64_t p, const uint8_t *q, size_t qn, const uint8_t *params,
             int32_t len;
             memcpy(&len, params + at, 4);
             at += 4;
-            if (len >= 0) { v[i] = dupz(params + at, len); at += len; }
+            if (len >= 0) {
+                if ((size_t)len > pn - at) break;  // a length past the end: the rest stay NULL
+                v[i] = dupz(params + at, len);
+                at += len;
+            }
         }
         ok = PQsendQueryParams(h->c, sql, nparams, NULL, (const char *const *)v, NULL, NULL, 0);
         for (int i = 0; i < nparams; i++) free(v[i]);
@@ -329,9 +336,19 @@ int32_t dbx_copy_put(uint64_t p, const uint8_t *b, size_t n) {
     if (h->broken) return -1;
     if (wait_fd(PQsocket(h->c), POLLIN, 0)) {
         if (!h->input_ms) { h->input_ms = now_ms(); h->asked = h->heard; }
-        if (!PQconsumeInput(h->c)) return -1;
+        if (!PQconsumeInput(h->c)) { h->broken = 1; return -1; }
     }
-    int r = PQputCopyData(h->c, (const char *)b, (int)n);
+    // On a socket that does not block PQputCopyData always takes the piece and lets libpq's
+    // buffer grow. So nothing more is handed over while the last is not written out: the
+    // file is read no faster than the server takes it.
+    int queued = flush(h);
+    if (queued < 0) return -1;
+    int r = 0;
+    if (queued) (void)PQisBusy(h->c);  // reads the notices that PQputCopyData would have
+    else r = PQputCopyData(h->c, (const char *)b, (int)n);
+    // A NOTIFY is input too, and no answer to the COPY.
+    PGnotify *note;
+    while ((note = PQnotifies(h->c))) { PQfreemem(note); h->input_ms = 0; }
     if (h->input_ms) {
         if (h->heard != h->asked) h->input_ms = 0;
         else if (r >= 0 && now_ms() - h->input_ms > COPY_ANSWER_MS) return 2;

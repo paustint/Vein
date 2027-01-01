@@ -32,7 +32,7 @@ pub struct Dump {
 
 pub fn Dump.program(d: app.Dump) -> str {
     if !d.restore { return "pg_dump" }
-    if d.path.ends_with(".sql") { "psql" } else { "pg_restore" }
+    if std.text.ascii_lower_str(d.path.trim().clone()).ends_with(".sql") { "psql" } else { "pg_restore" }
 }
 
 pub fn Dump.content_label(d: app.Dump) -> str {
@@ -325,7 +325,8 @@ pub fn tool_ending(d: app.Dump, ok: bool, output: str) -> app.ToolEnding {
 pub fn run_dump(mut x: app.Ctx, mut w: app.Win, password: str) {
     let profile = w.tool_profile()
     let no_tunnel = !profile.ssh.is_empty() && w.tunnel_port == 0
-    let read_only = w.profile.read_only
+    // A session made read-only counts: the tool opens a connection of its own.
+    let read_only = w.locked()
     let outbox: Vec<app.Effect> = []
     let id = w.id
     let run = x.new_job()

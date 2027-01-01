@@ -249,6 +249,13 @@ if ls "$frameworks"/libpq* >/dev/null 2>&1; then
     while [ "$k" -lt "${#origin[@]}" ]; do
         if [ "$k" -gt 0 ]; then
             real=${origin[$k]}
+            # The library itself may be a link into the keg that holds the licence.
+            hops=0
+            while [ -L "$real" ] && [ "$hops" -lt 16 ]; do
+                to=$(readlink "$real")
+                case "$to" in /*) real=$to ;; *) real="$(dirname "$real")/$to" ;; esac
+                hops=$((hops + 1))
+            done
             real=$(cd "$(dirname "$real")" && pwd -P)
             for f in "$real"/../LICENSE* "$real"/../COPYRIGHT* "$real"/../NOTICE*; do
                 [ -f "$f" ] || continue

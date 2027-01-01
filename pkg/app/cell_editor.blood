@@ -276,7 +276,7 @@ pub fn cell_dialog(c: app.CellText, l: app.Look, mut v: ui.View<app.Act>) {
         if !was.is_empty() && !c.changed() { v.text("null", was, l.note) }
     }
     let lines = c.editor.line_count()
-    let room = std.num.max(((v.vp().h - 300.0) / c.editor.line_h()).to_u64(), 4)
+    let room = std.num.max((std.f32.max(v.vp().h - 300.0, 0.0) / c.editor.line_h()).to_u64(), 4)
     cell_well(c, std.num.min(room, CELL_LINES), CELL_W - 40.0, l, mut v)
     if !c.error.is_empty() {
         app.error_line(mut v, "error", c.error, l, c.leaving)

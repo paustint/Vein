@@ -248,7 +248,8 @@ priv fn not_a_file(path: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
-    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    // `stat` does not follow a symbolic link.
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(follow(path))
     match found { .Some(st) => st.kind is .File, .None => false }
 }
 
@@ -256,7 +257,7 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
 pub fn Host.start_folder(h: host.Host, path: str) -> str needs { std.sys.Fs } {
     if path.is_empty() { return "" }
     let dir = expand(h, path)
-    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(dir)
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(follow(dir))
     if found is .Some(st) && st.kind is .Dir { dir } else { "" }
 }
 
@@ -433,10 +434,15 @@ priv fn save_scratch(mut h: host.Host, win: u64, tab: u64, file: str, base: str,
 }
 
 priv fn check_scratch(h: host.Host, win: u64, tab: u64, file: str, text: str, mut out: Vec<app.Msg>) needs { std.sys.Fs, std.sys.Env } {
-    let .Some(path) = path_of(h, file) else { return }
+    let .Some(path) = path_of(h, file) else {
+        out.push(app.Msg { win, act: .ScratchSame { tab } })
+        return
+    }
     if read(path) is .Some(disk) && differs(disk, text) {
         out.push(app.Msg { win, act: .ScratchReloaded { tab, text: disk.clone(), seen: text.clone() } })
+        return
     }
+    out.push(app.Msg { win, act: .ScratchSame { tab } })
 }
 
 priv fn rename_scratch(h: host.Host, win: u64, from: str, to: str, mut out: Vec<app.Msg>) needs { std.sys.Fs, std.sys.Env } {
@@ -806,7 +812,8 @@ priv fn missing_root(conninfo: str) -> Option<str> needs { std.sys.Fs } {
     }
     path.push(conninfo[start..i])
     // `system` is libpq's word for the platform's own store.
-    if path.is_empty() || path == "system" || exists(path) { .None } else { .Some(move path) }
+    // A link to nothing is no certificate either.
+    if path.is_empty() || path == "system" || exists(follow(path)) { .None } else { .Some(move path) }
 }
 
 /// `~/` is the shell's doing, and no shell reads these.

@@ -1,0 +1,67 @@
+/// Findings of the whole-codebase review of 2027-01-01 (tmp/reviews, summary in docs/LOG.md).
+namespace testkit
+
+test "[SQL-11] W1 Find does not cut a character in two" {
+    assert app.places_of("select 'café'", "fr", false, .None).is_empty()
+    assert app.places_of("select 'café', 'cafe'", "caf", false, .None) == [8, 17]
+    assert app.places_of("é é", "é", true, .None) == [0, 3]
+}
+
+test "[DATA-09] W2 a foreign key knows what kind of table it points at" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_w2_kind", "create table plain(id int primary key); create table parted(id int primary key) partition by range (id); create table child(id int primary key, a int references plain(id), b int references parted(id))")
+        let oid = model.cell(testkit.query("dbx_w2_kind", "select 'child'::regclass::oid::text").rows[0], 0)
+        let keys = model.parse_foreign_keys(testkit.query("dbx_w2_kind", model.FOREIGN_KEYS_SQL, [.Some(oid)]))
+        assert keys.len() == 2
+        for k in keys { assert k.kind == (if k.table == "parted" { "p" } else { "r" }) }
+        dl_drop("dbx_w2_kind")
+    }
+}
+
+test "[CONN-07] W3 a connection that ends while a statement runs still says that the transaction was rolled back" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_w3_lost", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_w3_lost", "item")
+        t.run_command("begin")
+        hh_run(mut t, "delete from item where id = 1")
+        assert hh_win(t).tx is .InTransaction
+        t.hold = true
+        hh_run(mut t, "select pg_sleep(30)")
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_w3_lost'")
+        t.hold = false
+        for _ in 0..300 {
+            if !(hh_win(t).conn is .Connected) { break }
+            t.wait(10)
+        }
+        assert hh_win(t).conn is .Disconnected && !hh_win(t).in_transaction()
+        assert t.shows("Connection lost") && t.shows("uncommitted work was rolled back")
+        dl_drop("dbx_w3_lost")
+    }
+}
+
+test "[SAFE-02] W4 connecting again to the same connection keeps manual commit" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_w4_manual", HH_ITEMS)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_w4_manual", "item")
+        assert !hh_win(t).manual
+        let w = t.window()
+        t.s.app.windows[w].manual = true
+        testkit.exec("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dbx_w4_manual'")
+        for _ in 0..200 {
+            if !(hh_win(t).conn is .Connected) { break }
+            t.wait(10)
+        }
+        assert hh_win(t).conn is .Disconnected
+        t.click(testkit.banner("reconnect"))
+        assert hh_win(t).conn is .Connected && hh_win(t).manual
+        dl_drop("dbx_w4_manual")
+    }
+}
