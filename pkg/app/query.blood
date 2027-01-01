@@ -399,7 +399,7 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
             t.query.message.push(" — Hint: $hint")
         }
         if e.position > 0 && t.query.editor.revision() == t.query.ran_rev {
-            let at = t.query.editor.byte_after_chars(t.query.ran_at, e.position - 1 - std.num.min(e.position - 1, added_before(t.query.ran_sql, t.query.editor.text(), t.query.ran_at)))
+            let at = t.query.editor.byte_after_chars(t.query.ran_at, e.position - 1 - std.num.min(e.position - 1, added_before(t.query.ran_sql, t.query.editor.text_lf(), t.query.ran_at)))
             let _ = editor.update(mut t.query.editor, editor.Msg { act: .ShowError { at } })
         }
         // Show the failing statement, not an earlier result.

@@ -226,6 +226,19 @@ priv fn key_needs_catalog(meta: model.TableMeta) -> bool {
     needed
 }
 
+/// Whether the key has both a column that names pg_catalog and one of an extension's type.
+priv fn key_mixes(meta: model.TableMeta) -> bool {
+    let needed = false
+    let own = false
+    for k in meta.key {
+        for c in meta.columns {
+            if c.name != k { continue }
+            if c.qualify { needed = true } else if !built_in(c.type_id) { own = true }
+        }
+    }
+    needed && own
+}
+
 /// Whether a `type_id` is of a type the server comes with.
 priv fn built_in(type_id: str) -> bool {
     let oid: Option<u64> = try std.num.parse_u64(std.text.split(type_id, "/")[0].clone())
@@ -286,7 +299,22 @@ pub fn page_sql(rel: model.Relation, meta: model.TableMeta, q: model.Query) -> m
         let left = std.text.join(cols, ", ")
         let right = std.text.join(places, ", ")
         let after = model.operator(">", key_needs_catalog(meta))
-        cond.push("($left) $after ($right)")
+        if key_mixes(meta) {
+            // One row comparison has one operator: each column is compared alone.
+            let turns: Vec<str> = []
+            for i in 0..cols.len() {
+                let all: Vec<str> = []
+                for j in 0..i + 1 {
+                    let qualify = meta.columns.any({ c => c.qualify && ident(c.name) == cols[j] })
+                    let op = model.operator(if j == i { ">" } else { "=" }, qualify)
+                    all.push("${cols[j]} $op ${places[j]}")
+                }
+                turns.push("(${std.text.join(all, " and ")})")
+            }
+            cond.push("(${std.text.join(turns, " or ")})")
+        } else {
+            cond.push("($left) $after ($right)")
+        }
     }
     let select = if model.editable(rel, meta) { "xmin::text as \"__xmin\", tableoid::text as \"__tableoid\", *" } else { "*" }
     let text = "select $select from ${model.relation_name(rel)}"

@@ -41,9 +41,21 @@ test "[SAFE-03] operators another user planted in public are never run" {
         t.cmd(']')
         t.edit_cell(0, 1, "changed")
         t.cmd('s')
-        t.key(.Enter, ui.Mods { cmd: true })
+        t.cmd('s')
+        assert r4_value("dbx_au_ops", "select count(*) from shop.tag where note = 'changed'") == "1"
         t.where_sql("code = 't0001'::text")
         t.run_command("truncate")
+        t.key(.Escape)
+        // An export is written from the same filters.
+        t.open_filter()
+        t.pick_filter_column("code")
+        t.fill(t.filter_value(), "t0001")
+        t.key(.Enter)
+        let out = "${dir.join(".")?}/out.csv"
+        t.export()
+        t.fill(app.path_field_id(), out)
+        t.key(.Enter)
+        assert t.shows("Exported 1 row")
         assert r4_value("dbx_au_ops", "select coalesce(string_agg(distinct what, ', '), '') from public.sprung") == ""
         r4_drop("dbx_au_ops")
     }
