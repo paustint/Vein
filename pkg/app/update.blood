@@ -1009,6 +1009,8 @@ priv fn finished(mut x: app.Ctx, mut w: app.Win, move purpose: app.Purpose, job:
         .Holder { tab } => app.holder_arrived(mut x, mut w, tab, job, results, message)
         .Blockers { of } => app.blockers_arrived(mut w, of, job, results, message)
         .Labels { tab, type_oid } => app.labels_read(mut w, tab, job, type_oid, results, message)
+        .RefRows => app.refs_read(mut w, job, results, failure)
+        .Peek => app.peek_read(mut w, job, results, failure)
         .Storage { tab } => {
             let .Some(i) = w.find_tab(tab) else { return }
             if w.tabs[i].table.storage_job != job { return }
@@ -1159,6 +1161,11 @@ priv fn row_do(mut s: app.App, i: u64, tab: u64, row: u64, col: Option<u64>, pag
         .Follow { nth } => {
             s.windows[i].tabs[t].grid.cursor = grid.CellRef { row, col: c }
             table_act(mut s.ctx, mut s.windows[i], .FollowNth { nth })
+            s.windows[i].tabs[t].grid.cursor = cursor
+        }
+        .Peek { nth } => {
+            s.windows[i].tabs[t].grid.cursor = grid.CellRef { row, col: c }
+            app.peek_key(mut s.ctx, mut s.windows[i], t, nth)
             s.windows[i].tabs[t].grid.cursor = cursor
         }
         .Back { nth } => {
@@ -1527,6 +1534,12 @@ priv fn preview_message(mut x: app.Ctx, mut w: app.Win, move msg: grid.Msg, mut 
 priv fn grid_message(mut x: app.Ctx, mut w: app.Win, tab: u64, move msg: grid.Msg, mut cmds: ui.Cmds<app.Msg>) {
     let .Some(i) = w.find_tab(tab) else { return }
     let is_table = w.tabs[i].kind is .Table
+    if msg is .EditStep { delta } {
+        app.step_ref(mut w, delta)
+        return
+    }
+    // Leaving the editor takes the row that is lit in the list under it.
+    if is_table && msg is .CommitEdit { .. } && app.lit_ref(w, tab) is .Some(key) { let _ = grid.update(mut w.tabs[i].grid, .Draft { text: key }, w.tabs[i].table.data) }
     let effects = if is_table {
         grid.update(mut w.tabs[i].grid, move msg, w.tabs[i].table.data)
     } else {
@@ -2204,6 +2217,7 @@ priv fn settle(mut s: app.App, mut cmds: ui.Cmds<app.Msg>) {
     app.settle_locks(mut s)
     app.settle_structures(mut s)
     app.settle_labels(mut s)
+    app.settle_refs(mut s)
     app.settle_text(mut s)
     settle_grids(mut s)
     app.settle_palettes(mut s)
@@ -2602,7 +2616,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 /// first. Everything does but what the editor itself does, what arrives by itself, and
 /// looking around: an act that is not known here must not cost what was typed.
 priv fn ends_draft(act: app.Act) -> bool {
-    let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. }
+    let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. } | .RefPick { .. }
     let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .Pick { .. } | .CopyStructure | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .RecordDrag { .. } | .RecordBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .EditorSide { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ListScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
     let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSeen { .. } | .ScratchSame { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
@@ -2781,6 +2795,30 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
             // A cell of several keys: which of them is asked.
             let several = active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table && !s.windows[i].tabs[t].grid.cleared && s.windows[i].tabs[t].grid.cursor.row < s.windows[i].tabs[t].table.data.rows.len() && app.keys_of(s.windows[i].tabs[t].table, s.windows[i].tabs[t].grid.cursor.col).len() > 1
             if several { show_context(mut s, i, .Keys, mut cmds) } else { table_act(mut s.ctx, mut s.windows[i], .FollowKey) }
+        }
+        .PeekKey => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            if !(s.windows[i].tabs[t].kind is .Table) { return }
+            let g = s.windows[i].tabs[t].grid
+            let several = !g.cleared && g.cursor.row < s.windows[i].tabs[t].table.data.rows.len() && app.keys_of(s.windows[i].tabs[t].table, g.cursor.col).len() > 1
+            if several { show_context(mut s, i, .Keys, mut cmds) } else { app.peek_key(mut s.ctx, mut s.windows[i], t, 0) }
+        }
+        .PeekNth { nth } => { if active_tab(s.windows[i]) is .Some(t) && s.windows[i].tabs[t].kind is .Table { app.peek_key(mut s.ctx, mut s.windows[i], t, nth) } }
+        .PeekOpen => {
+            app.peek_open(mut s.ctx, mut s.windows[i])
+            focus_active(s.windows[i], mut cmds)
+        }
+        .RefPick { index } => {
+            let .Some(r) = s.windows[i].refs else { return }
+            let tab = r.tab
+            app.light_ref(mut s.windows[i], index)
+            grid_message(mut s.ctx, mut s.windows[i], tab, .CommitEdit { advance: false }, mut cmds)
+        }
+        .CloseResults => {
+            let .Some(t) = active_tab(s.windows[i]) else { return }
+            if !(s.windows[i].tabs[t].kind is .Query) { return }
+            app.close_results(mut s.windows[i].tabs[t])
+            focus_active(s.windows[i], mut cmds)
         }
         .ContextPoint { level, row, x } => app.context_point(mut s, i, level, row, x)
         .ContextKey { key } => { if app.context_key(mut s, i, key) is .Some(at) { act_on(mut s, i, .ContextPick { level: at.0, row: at.1 }, mut cmds) } }
@@ -3234,6 +3272,17 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .TabDrag { tab, phase, x, row } => {
             app.drag_tab(mut s.windows[i], tab, phase, x, row)
             if phase is .Down && s.windows[i].find_tab(tab) is .Some(n) { select_tab(mut s, i, n, mut cmds) }
+        }
+        .FileDrag { name, folder, phase, x, y, over } => {
+            match app.drag_file(mut s, i, name, folder, phase, x, y, over) {
+                .Nothing => {}
+                .Press => act_on(mut s, i, if folder { .ToggleFolder { name: name.clone() } } else { .OpenScratch { file: name.clone() } }, mut cmds)
+                .Refused { why } => {
+                    s.windows[i].toast = move why
+                    s.windows[i].toast_no += 1
+                    cmds.after(std.time.millis(12000), app.Msg { win: s.windows[i].id, act: .ToastGone { no: s.windows[i].toast_no } })
+                }
+            }
         }
         .TabBy { back } => {
             let .Some(n) = active_tab(s.windows[i]) else { return }

@@ -110,6 +110,7 @@ pub fn update(mut s: grid.State, move msg: grid.Msg, d: grid.Data) -> Vec<grid.E
                 out.push(.Focus { id: s.grid_id() })
             }
         }
+        .EditStep { .. } => {}
         .CancelEdit => {
             if s.editing is .Some(_) {
                 s.editing = .None

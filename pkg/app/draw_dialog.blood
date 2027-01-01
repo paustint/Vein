@@ -76,6 +76,7 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
             }
         }
         .Cell { cell } => app.cell_dialog(cell, l, mut v)
+        .Peek { peek } => app.peek_dialog(peek, w.conn is .Connected && !w.meta_down, l, mut v)
         .Import { path, error, .. } => app.import_dialog(w, path, error, l, mut v)
         .Export { tab, path, replace, format } => {
             let title = "Export every matching row to a file"

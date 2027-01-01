@@ -1,0 +1,278 @@
+/// What a foreign key points at: the rows listed under one that is being edited (EDIT-14),
+/// and the row shown in a dialog (DATA-19). Both are read on the catalog's connection, so that
+/// neither waits for the session nor ends a transaction by failing.
+namespace app
+
+/// The list under the cell editor.
+pub struct RefList {
+    pub tab: u64
+    pub row: u64
+    pub col: u64
+    /// The read that is on its way, and what was typed when it was sent.
+    pub job: u64 = 0
+    pub sent: str = ""
+    /// What the rows were found for; nothing before the first answer.
+    pub found: Option<str> = .None
+    /// Each row's key as it is stored, and what it is called.
+    pub rows: Vec<(str, str)> = []
+    pub error: str = ""
+    /// The lit row, which leaving the editor takes.
+    pub at: Option<u64> = .None
+    pub table: str = ""
+}
+
+/// The row a foreign key points at, in a dialog.
+pub struct Peek {
+    pub rel: model.Relation
+    pub filters: Vec<model.Filter> = []
+    pub job: u64 = 0
+    pub done: bool = false
+    pub rows: Vec<(str, Option<str>)> = []
+    pub error: str = ""
+}
+
+priv const REFS_SHOWN: u64 = 8
+priv const REFS_W: f32 = 380.0
+
+/// The key an editor of column `col` picks from: one of that column alone, before one of several.
+priv fn key_for(t: app.TableTab, col: u64) -> Option<u64> {
+    let keys = app.keys_of(t, col)
+    for k in keys { if t.fks[k].columns.len() == 1 { return .Some(k) } }
+    if keys.is_empty() { .None } else { .Some(keys[0]) }
+}
+
+priv fn type_of(t: app.TableTab, col: u64) -> u32 {
+    let .Some(r) = t.columns_result else { return 0 }
+    if col < r.columns.len() { r.columns[col].type_oid } else { 0 }
+}
+
+priv fn is_text(oid: u32) -> bool { oid == 25 || oid == 1042 || oid == 1043 || oid == 19 }
+
+priv fn has_form(oid: u32) -> bool { oid == 20 || oid == 21 || oid == 23 || oid == 2950 }
+
+/// Whether the text is surely a value of the type: the server would refuse to compare with
+/// one that is not.
+priv fn surely_key(oid: u32, text: str) -> bool {
+    if is_text(oid) { return true }
+    if oid == 2950 {
+        if text.len() != 36 { return false }
+        for i in 0..36u64 {
+            let b = text.byte(i)
+            let dash = i == 8 || i == 13 || i == 18 || i == 23
+            let hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+            if dash != (b == '-') || (!dash && !hex) { return false }
+        }
+        return true
+    }
+    let most: u64 = if oid == 21 { 4 } else if oid == 23 { 9 } else if oid == 20 { 18 } else { 0 }
+    let from: u64 = if text.starts_with("-") { 1 } else { 0 }
+    if text.len() == from || text.len() - from > most { return false }
+    for i in from..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
+    true
+}
+
+/// What is typed in the editor to look for; nothing while it holds what the cell did.
+priv fn looked_for(t: app.Tab) -> str {
+    match t.grid.editing { .Some(e) => if e.dirty { e.draft.trim().clone() } else { "" }, .None => "" }
+}
+
+/// Opens, feeds and closes the list, after whatever has just happened.
+pub fn settle_refs(mut s: app.App) {
+    for i in 0..s.windows.len() {
+        let wanted: Option<(u64, u64, u64, u64)> = .None
+        let w = s.windows[i]
+        if w.active < w.tabs.len() && w.tabs[w.active].kind is .Table && w.conn is .Connected && !w.meta_down {
+            let t = w.tabs[w.active]
+            if t.grid.editing is .Some(e) && key_for(t.table, e.col) is .Some(k) { wanted = .Some((t.id, e.row, e.col, k)) }
+        }
+        let .Some(at) = wanted else {
+            if s.windows[i].refs.is_some() { s.windows[i].refs = .None }
+            continue
+        }
+        let n = s.windows[i].active
+        let same = s.windows[i].refs is .Some(r) && r.tab == at.0 && r.row == at.1 && r.col == at.2
+        if !same { s.windows[i].refs = .Some(app.RefList { tab: at.0, row: at.1, col: at.2, table: s.windows[i].tabs[n].table.fks[at.3].table.clone() }) }
+        let typed = looked_for(s.windows[i].tabs[n])
+        // One question at a time: what was typed meanwhile is asked when it is answered.
+        let ask = s.windows[i].refs is .Some(r) && r.job == 0 && !(r.found is .Some(f) && f == typed)
+        if !ask { continue }
+        let sql = listed_sql(s.windows[i].tabs[n], at.3, typed)
+        let job = app.send(mut s.ctx, s.windows[i], s.windows[i].meta_key(), .Catalog, dbcore.Statement { sql: move sql }, .RefRows)
+        if std.mem.replace(mut s.windows[i].refs, .None) is .Some(r) {
+            let r = move r
+            r.job = job
+            r.sent = typed
+            s.windows[i].refs = .Some(move r)
+        }
+    }
+}
+
+priv fn listed_sql(t: app.Tab, k: u64, typed: str) -> str {
+    let .Some(e) = t.grid.editing else { return "" }
+    let fk = t.table.fks[k]
+    let here = t.table.data.columns[e.col].clone()
+    let at: u64 = 0
+    // The columns of the key before this one say which rows are left.
+    let given: Vec<(str, str)> = []
+    for n in 0..fk.columns.len() {
+        if fk.columns[n] == here {
+            at = n
+            break
+        }
+        for c in 0..t.table.data.columns.len() {
+            if t.table.data.columns[c] == fk.columns[n] && app.column_value(t.table, e.row, fk.columns[n]) is .Some(v) && surely_key(type_of(t.table, c), v) { given.push((fk.targets[n].clone(), v)) }
+        }
+    }
+    let now: Option<str> = .None
+    if typed.is_empty() && e.original is .Some(v) && surely_key(type_of(t.table, e.col), v) { now = .Some(v.clone()) }
+    model.key_rows_sql(fk, at, given, now, typed)
+}
+
+pub fn refs_read(mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, failure: Option<dbcore.PgError>) {
+    if !(w.refs is .Some(r) && r.job == job) { return }
+    let .Some(taken) = std.mem.replace(mut w.refs, .None) else { return }
+    let r = move taken
+    let typed = std.mem.replace(mut r.sent, "")
+    r.job = 0
+    r.rows = []
+    r.at = .None
+    r.error = match failure { .Some(e) => if e.sqlstate == "57014" { "the search took more than ${model.KEY_ROWS_SECONDS} s. Enter the key" } else { app.unread(e) }, .None => "" }
+    if r.error.is_empty() {
+        for n in 1..results.len() {
+            for row in results[n].rows {
+                let key = model.cell(row, 0)
+                if !r.rows.any({ o => o.0 == key }) { r.rows.push((key, model.cell(row, 1))) }
+            }
+        }
+        if w.find_tab(r.tab) is .Some(i) && w.tabs[i].grid.editing is .Some(e) {
+            for n in 0..r.rows.len() { if r.rows[n].0 == e.draft.trim() { r.at = .Some(n) } }
+            // Words that are no key can only mean the row that was found by them.
+            let oid = type_of(w.tabs[i].table, e.col)
+            let words = is_text(oid) || (has_form(oid) && !surely_key(oid, typed))
+            if r.at is .None && !typed.is_empty() && words && !r.rows.is_empty() { r.at = .Some(0) }
+        }
+    }
+    r.found = .Some(move typed)
+    w.refs = .Some(move r)
+}
+
+/// Lights a row of the list.
+pub fn light_ref(mut w: app.Win, index: u64) {
+    let .Some(taken) = std.mem.replace(mut w.refs, .None) else { return }
+    let r = move taken
+    if index < r.rows.len() { r.at = .Some(index) }
+    w.refs = .Some(move r)
+}
+
+pub fn step_ref(mut w: app.Win, delta: i64) {
+    let .Some(r) = w.refs else { return }
+    let n = r.rows.len().to_i64()
+    if n == 0 { return }
+    let next = match r.at { .Some(a) => (a.to_i64() + delta + n) % n, .None => if delta > 0 { 0 } else { n - 1 } }
+    app.light_ref(mut w, next.to_u64())
+}
+
+/// The key that leaving the editor takes: the lit one, if the list is of what is typed now.
+pub fn lit_ref(w: app.Win, tab: u64) -> Option<str> {
+    let .Some(r) = w.refs else { return .None }
+    let .Some(i) = w.find_tab(tab) else { return .None }
+    let .Some(at) = r.at else { return .None }
+    if r.tab != tab || at >= r.rows.len() || !(r.found is .Some(f) && f == looked_for(w.tabs[i])) { return .None }
+    .Some(r.rows[at].0.clone())
+}
+
+/// A long key by its two ends.
+priv fn short_key(key: str) -> str {
+    let line = grid.display_text(key, 200)
+    if line.len() <= 24 || !std.text.is_char_boundary(line, 8) || !std.text.is_char_boundary(line, line.len() - 8) { return line }
+    "${line[0..8]}…${line[line.len() - 8..line.len()]}"
+}
+
+/// The list, hanging from the cell, or standing on it near the bottom of the window. It never
+/// takes the keyboard: the keys reach it through the cell's field.
+pub fn ref_list(w: app.Win, l: app.Look, mut v: ui.View<app.Act>) {
+    let .Some(r) = w.refs else { return }
+    let .Some(i) = w.find_tab(r.tab) else { return }
+    if i != w.active { return }
+    let g = w.tabs[i].grid
+    let (cx, cy) = g.under(w.tabs[i].table.data, r.row, r.col)
+    let shown = std.num.min(r.rows.len(), REFS_SHOWN)
+    let first = match r.at { .Some(a) => if a >= shown { a - shown + 1 } else { 0 }, .None => 0 }
+    let h = shown.to_f32() * app.LINE_H + 24.0 + 12.0
+    let below = g.at_y + cy + 2.0
+    let above = below - g.row_h() - h - 4.0
+    let top = if below + h > v.vp().h - 4.0 && above >= 0.0 { above } else { below }
+    let left = std.f32.max(std.f32.min(g.at_x + cx, v.vp().w - REFS_W - 8.0), 0.0)
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    v.stack("refs", ui.Box { w: .Hug, h: .Hug, style: clear, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("list", ui.Box { w: .Fixed(REFS_W), h: .Fixed(h), style: l.popup }) { mut v =>
+            for n in first..first + shown {
+                let (key, label) = r.rows[n]
+                let named = !label.is_empty()
+                app.list_row(mut v, "r$n", .Link2, if named { grid.display_text(label, 60) } else { grid.display_text(key, 60) }, if named { short_key(key) } else { "" }, r.at == .Some(n), l, .RefPick { index: n })
+            }
+            let note = if !r.error.is_empty() { "Not read: ${r.error}" } else if r.found is .None { "Reading ${r.table}…" } else if r.rows.is_empty() { "No row of ${r.table} matches" } else if r.rows.len() >= model.KEY_ROWS { "First ${model.KEY_ROWS} rows of ${r.table}. Type to search" } else { "↑↓ choose, ↩ accepts. Type to search ${r.table}" }
+            v.row("note", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("t", grid.display_text(note, 120), if r.error.is_empty() { l.note } else { l.caution }) }
+        }
+    }
+}
+
+/// Reads the row that the `nth` key under the cursor points at, and shows it.
+pub fn peek_key(mut x: app.Ctx, mut w: app.Win, i: u64, nth: u64) {
+    if !(w.conn is .Connected) || w.meta_down {
+        w.tabs[i].table.refuse("Not connected. Reconnect to read the referenced row")
+        return
+    }
+    let .Some(found) = app.referenced(mut w, i, nth) else { return }
+    let (rel, filters) = move found
+    let sql = model.referenced_sql(rel, filters)
+    let job = app.send(mut x, w, w.meta_key(), .Catalog, dbcore.Statement { sql: move sql }, .Peek)
+    w.dialog = .Peek { peek: app.Peek { rel: move rel, filters: move filters, job } }
+}
+
+pub fn peek_read(mut w: app.Win, job: u64, results: Vec<dbcore.ResultSet>, failure: Option<dbcore.PgError>) {
+    if !(w.dialog is .Peek { peek } && peek.job == job) { return }
+    let .Peek { peek } = std.mem.replace(mut w.dialog, .Closed) else { return }
+    let p = move peek
+    p.done = true
+    if failure is .Some(e) { p.error = app.unread(e) }
+    else if results.len() > 1 && !results[1].rows.is_empty() {
+        let r = results[1]
+        for c in 0..r.columns.len() { p.rows.push((r.columns[c].name.clone(), r.rows[0][c].clone())) }
+    }
+    w.dialog = .Peek { peek: move p }
+}
+
+/// The same row in a tab.
+pub fn peek_open(mut x: app.Ctx, mut w: app.Win) {
+    if !(w.dialog is .Peek { .. }) { return }
+    let .Peek { peek } = std.mem.replace(mut w.dialog, .Closed) else { return }
+    let p = move peek
+    app.open_rows(mut x, mut w, p.rel, move p.filters)
+}
+
+pub fn peek_dialog(p: app.Peek, reachable: bool, l: app.Look, mut v: ui.View<app.Act>) {
+    let where_ = std.text.join([f.words(grid.display_text(f.value, 60)) for f in p.filters], ", ")
+    app.dialog_head(mut v, "${p.rel.schema}.${p.rel.name}", where_, l)
+    v.col("fields", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+        if !p.error.is_empty() { app.text_line(mut v, "error", "Not read: ${p.error}", l.caution) }
+        else if !p.done { app.text_line(mut v, "wait", if reachable { "Reading…" } else { "Not read: the connection was lost" }, if reachable { l.note } else { l.caution }) }
+        else if p.rows.is_empty() { app.text_line(mut v, "none", "No committed row has this key", l.caution) }
+        for n in 0..p.rows.len() {
+            let (name, value) = p.rows[n]
+            v.row("f$n", ui.Box { h: .Hug, min_h: 24.0, gap: 12.0, align: .Center }) { mut v =>
+                v.row("name", ui.Box { w: .Fixed(180.0), h: .Hug }) { mut v => v.text("t", name, l.note) }
+                v.row("value", ui.Box { h: .Hug }) { mut v =>
+                    match value {
+                        .Some(t) => app.selectable_line(mut v, "t", "peek$n", grid.display_text(t, 300), l.text, theme.font(13.0), l)
+                        .None => v.text("t", "NULL", l.note)
+                    }
+                }
+            }
+        }
+    }
+    app.dialog_actions(mut v) { mut v =>
+        app.button(mut v, "close", "Close", l.outline, .CloseDialog)
+        app.button(mut v, "open", "Open in a tab  ↩", l.primary, .PeekOpen)
+    }
+}

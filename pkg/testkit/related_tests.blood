@@ -1,0 +1,350 @@
+/// Foreign keys picked and previewed (EDIT-14, DATA-19), queries dragged and renamed in the
+/// sidebar (SQL-15), results put away (SQL-16), and names that need quotes (SQL-09).
+namespace testkit
+
+priv const RL_SQL: str = """
+    create table person(id int primary key, secret_token text, name text, note text);
+    insert into person values (1, 'x', 'ann', null), (2, 'x', 'bea', 'two'), (3, 'x', 'bob 1', null), (10, 'x', 'Carl', null);
+    insert into person select g, 'x', 'extra ' || g, null from generate_series(100, 200) g;
+    create table seat(id int primary key, person int references person);
+    insert into seat values (1, 2), (2, null), (3, 1), (4, 1);
+    create table tag(code text primary key); insert into tag values ('red'), ('blue');
+    create table tagged(id int primary key, tag text references tag); insert into tagged values (1, 'red');
+    create table room(floor int, no int, title text, primary key (floor, no)); insert into room values (1, 1, 'low a'), (1, 2, 'low b'), (2, 1, 'high a');
+    create table stay(id int primary key, floor int, no int, foreign key (floor, no) references room); insert into stay values (1, 1, 1);
+"""
+
+priv fn rl_start(root: str) -> testkit.Harness needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } { testkit.start(root) }
+
+priv fn rl_enter(mut t: testkit.Harness, row: u64, col: u64) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = t.cell(row, col)
+    t.click_at(t.cell(row, 0).0, y)
+    t.click_at(x - 20.0, y)
+    t.key(.Enter)
+}
+
+priv fn rl_all(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } { t.key(.Char { ch: 'a' }, ui.Mods { cmd: true }) }
+
+priv fn rl_row(n: u64) -> ui.Id { ui.key("win").child("all").child("refs").child("list").child("r$n") }
+
+priv fn rl_asked(t: testkit.Harness) -> u64 {
+    let n: u64 = 0
+    for e in t.s.app.log { if e.sql.contains("statement_timeout") { n += 1 } }
+    n
+}
+
+test "[EDIT-14] editing a foreign key lists the rows it may point at by name, read only then" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rl_pick", RL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rl_start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_rl_pick", "seat")
+        assert rl_asked(t) == 0
+        rl_enter(mut t, 0, 1)
+        // The row it points at comes first and is lit; no column that looks like a secret is shown.
+        assert rl_asked(t) == 1 && t.shows("bea") && t.shows("ann") && t.shows("First 50 rows of person")
+        assert hh_win(t).refs is .Some(r) && r.rows[0].0 == "2" && r.rows[0].1 == "bea" && r.at == .Some(0) && r.rows.len() == 50 && r.rows[2].0 == "3"
+        // It hangs under its cell.
+        let (_, y) = t.cell(0, 1)
+        let first = gp_rect(t, rl_row(0))
+        assert first.y > y && first.y < y + 30.0
+        // Return on what is there changes nothing.
+        t.key(.Enter)
+        assert vl_table(t).staged.is_empty() && hh_win(t).refs.is_none()
+        // The arrows choose.
+        rl_enter(mut t, 0, 1)
+        t.key(.Down)
+        t.key(.Enter)
+        assert vl_table(t).data.value(0, 1) == .Some("1") && vl_table(t).staged.count() == 1 && ui.Scene.focused(t.w) == t.grid_id()
+        // Words find a row by its name, and Return takes it.
+        rl_enter(mut t, 1, 1)
+        rl_all(mut t)
+        t.type_text("car")
+        assert t.shows("Carl") && !t.shows("bea")
+        t.key(.Enter)
+        assert vl_table(t).data.value(1, 1) == .Some("10")
+        // A press takes one too.
+        rl_enter(mut t, 2, 1)
+        rl_all(mut t)
+        t.type_text("bo")
+        t.click(rl_row(0))
+        assert vl_table(t).data.value(2, 1) == .Some("3") && vl_table(t).staged.count() == 3
+        r4_apply(mut t)
+        assert vl_value("dbx_rl_pick", "select string_agg(id || ':' || person, ' ' order by id) from seat") == "1:1 2:10 3:3 4:1"
+        dl_drop("dbx_rl_pick")
+    }
+}
+
+test "[EDIT-14] a key can still be typed, and is never replaced by a row that only resembles it" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rl_type", RL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rl_start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_rl_type", "seat")
+        // 1 is a key, and the start of others, and a part of a name.
+        rl_enter(mut t, 0, 1)
+        rl_all(mut t)
+        t.type_text("1")
+        assert hh_win(t).refs is .Some(r) && r.rows[0].0 == "1" && r.at == .Some(0) && r.rows.any({ o => o.1 == "bob 1" })
+        t.key(.Enter)
+        assert vl_table(t).data.value(0, 1) == .Some("1")
+        // 15 is none yet, though 150 is: it stays as typed.
+        rl_enter(mut t, 1, 1)
+        rl_all(mut t)
+        t.type_text("15")
+        assert hh_win(t).refs is .Some(r) && !r.rows.is_empty() && r.at is .None
+        t.key(.Enter)
+        assert vl_table(t).data.value(1, 1) == .Some("15")
+        // Nothing found, quotes and wildcards are only text, and Escape leaves the cell alone.
+        rl_enter(mut t, 2, 1)
+        rl_all(mut t)
+        t.type_text("o'%\\_")
+        assert t.shows("No row of person matches")
+        t.key(.Escape)
+        assert vl_table(t).data.value(2, 1) == .Some("1") && hh_win(t).refs.is_none()
+        // A column that is no key has no list.
+        rl_enter(mut t, 2, 0)
+        assert hh_win(t).refs.is_none() && hh_tab(t).grid.editing.is_some()
+        t.key(.Escape)
+        // Why the rows could not be read.
+        testkit.exec("dbx_rl_type", "alter table person rename to gone")
+        rl_enter(mut t, 2, 1)
+        assert t.shows("Not read:")
+        t.key(.Escape)
+        dl_drop("dbx_rl_type")
+    }
+}
+
+test "[EDIT-14] text keys, and keys of several columns" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rl_kinds", RL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rl_start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_rl_kinds", "tagged")
+        rl_enter(mut t, 0, 1)
+        rl_all(mut t)
+        t.type_text("bl")
+        t.key(.Enter)
+        assert vl_table(t).data.value(0, 1) == .Some("blue")
+        t.click_table("stay")
+        // The last column is narrowed by the one before it.
+        rl_enter(mut t, 0, 2)
+        assert hh_win(t).refs is .Some(r) && r.rows.len() == 2 && r.rows[0].1 == "low a" && r.rows[1].1 == "low b"
+        t.key(.Escape)
+        rl_enter(mut t, 0, 1)
+        assert hh_win(t).refs is .Some(r) && r.rows.len() == 2 && r.rows[1].0 == "2"
+        t.key(.Down)
+        t.key(.Enter)
+        assert vl_table(t).data.value(0, 1) == .Some("2")
+        dl_drop("dbx_rl_kinds")
+    }
+}
+
+test "[DATA-19] cmd-U shows the row a foreign key points at, and opens it from there" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        dl_seed("dbx_rl_peek", RL_SQL)
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rl_start(dir.join(".")?)
+        defer t.close()
+        hh_open(mut t, "dbx_rl_peek", "seat")
+        t.click_at(t.cell(0, 1).0 - 10.0, t.cell(0, 1).1)
+        t.cmd('u')
+        assert t.shows("public.person") && t.shows("id = 2") && t.shows("bea") && t.shows("two") && hh_win(t).tabs.len() == 1
+        t.key(.Escape)
+        assert hh_win(t).dialog is .Closed
+        // From the row menu, and then into a tab.
+        let (x, y) = t.cell(2, 1)
+        t.press_with(x - 10.0, y, testkit.RIGHT_BUTTON)
+        t.click(testkit.context("peek"))
+        assert t.shows("id = 1") && t.shows("ann")
+        t.key(.Enter)
+        assert hh_tab(t).title == "public.person" && dl_column(t, 2) == "ann"
+        t.chord('[')
+        // NULL points at nothing.
+        t.click_at(t.cell(1, 1).0 - 10.0, t.cell(1, 1).1)
+        t.cmd('u')
+        assert hh_win(t).dialog is .Closed && t.shows("This reference is NULL")
+        // A staged key no row has.
+        t.edit_cell(3, 1, "77")
+        t.cmd('u')
+        assert t.shows("No committed row has this key")
+        dl_drop("dbx_rl_peek")
+    }
+}
+
+priv fn rl_mid(t: testkit.Harness, row: str) -> (f32, f32) {
+    let r = gp_rect(t, testkit.side(row))
+    (r.x + 60.0, r.y + r.h / 2.0)
+}
+
+priv fn rl_drag(mut t: testkit.Harness, row: str, to: (f32, f32)) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (x, y) = rl_mid(t, row)
+    t.send(.Down { x, y })
+    t.send(.Move { x: x + 1.0, y: y + 8.0 })
+    t.send(.Move { x: to.0, y: to.1 })
+    t.send(.Up { x: to.0, y: to.1 })
+}
+
+test "[SQL-15] queries and folders are dragged into, between and out of folders" {
+    provide { pq.Libpq, std.sys.Host, ui.WindowHost } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch/a")?
+        std.sys.Fs.make_dir_all("$root/scratch/b")?
+        std.sys.write_text("$root/scratch/one.sql", "select 1")?
+        std.sys.write_text("$root/scratch/two.sql", "select 2")?
+        std.sys.write_text("$root/scratch/b/two.sql", "select 22")?
+        dl_seed("dbx_rl_drag", "select 1")
+        let t = rl_start(root)
+        defer t.close()
+        t.connect("dbx_rl_drag")
+        t.show_queries()
+        // A press opens, also when the hand is not quite still.
+        let (x, y) = rl_mid(t, "frone.sql")
+        t.send(.Down { x, y })
+        t.send(.Move { x: x + 2.0, y })
+        t.send(.Up { x: x + 2.0, y })
+        assert hh_tab(t).query.file == "one.sql" && hh_win(t).file_grab.is_none()
+        // Into a closed folder, which opens; the tab follows its file.
+        t.click(testkit.side("dra"))
+        assert hh_win(t).sidebar.closed_folders.contains("a")
+        rl_drag(mut t, "frone.sql", rl_mid(t, "dra"))
+        assert r4_read("$root/scratch/a/one.sql") == "select 1" && hh_tab(t).query.file == "a/one.sql"
+        assert t.w.rect_of(testkit.side("fra/one.sql")).is_some() && hh_win(t).file_grab.is_none()
+        // Onto a query of another folder: into that folder.
+        rl_drag(mut t, "fra/one.sql", rl_mid(t, "frb/two.sql"))
+        assert r4_read("$root/scratch/b/one.sql") == "select 1"
+        // Past the end of the list: out of every folder. The place is shown before it is let go.
+        let (fx, fy) = rl_mid(t, "frb/one.sql")
+        t.send(.Down { x: fx, y: fy })
+        t.send(.Move { x: fx, y: 700.0 })
+        assert t.shows("Top level")
+        t.send(.Up { x: fx, y: 700.0 })
+        assert r4_read("$root/scratch/one.sql") == "select 1" && !t.shows("Top level")
+        // A name that is taken is refused, and both files stay.
+        rl_drag(mut t, "frtwo.sql", rl_mid(t, "drb"))
+        assert t.shows("Not moved: b/two.sql already exists") && r4_read("$root/scratch/two.sql") == "select 2" && r4_read("$root/scratch/b/two.sql") == "select 22"
+        // A folder goes with what is in it, and not into itself.
+        rl_drag(mut t, "drb", rl_mid(t, "frb/two.sql"))
+        assert r4_read("$root/scratch/b/two.sql") == "select 22"
+        rl_drag(mut t, "drb", rl_mid(t, "dra"))
+        assert r4_read("$root/scratch/a/b/two.sql") == "select 22"
+        // Let go outside the sidebar, nothing moves; the right button still opens the menu.
+        rl_drag(mut t, "frone.sql", (900.0, 400.0))
+        assert r4_read("$root/scratch/one.sql") == "select 1"
+        t.right_click(testkit.side("frone.sql"))
+        assert hh_win(t).context.is_some() && hh_win(t).file_grab.is_none()
+        dl_drop("dbx_rl_drag")
+    }
+}
+
+test "[SQL-15] a double click on a query renames it" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        std.sys.Fs.make_dir_all("$root/scratch")?
+        std.sys.write_text("$root/scratch/one.sql", "select 1")?
+        dl_seed("dbx_rl_name", "select 1")
+        let t = rl_start(root)
+        defer t.close()
+        t.connect("dbx_rl_name")
+        t.show_queries()
+        let (x, y) = rl_mid(t, "frone.sql")
+        t.click_at(x, y)
+        t.click_at(x, y)
+        assert hh_win(t).dialog is .FileName { from, .. } && from == "one.sql" && hh_win(t).file_grab.is_none()
+        t.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+        t.type_text("first")
+        t.key(.Enter)
+        assert r4_read("$root/scratch/first.sql") == "select 1" && hh_tab(t).query.file == "first.sql"
+        dl_drop("dbx_rl_name")
+    }
+}
+
+test "[SQL-16] the results of a query, a plan or an error can be closed" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rl_close", "select 1")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rl_start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rl_close")
+        t.cmd('t')
+        let close = testkit.in_body("head").child("close_results")
+        assert t.w.rect_of(close).is_none()
+        let tall = gp_rect(t, testkit.in_body("editor_area")).h
+        for sql in ["select 41 + 1 as answer", "explain select 1", "select nothing_here", "select 1; select 2"] {
+            dl_run(mut t, sql)
+            assert app.has_results(hh_tab(t).query)
+            t.click(close)
+            assert t.shows("Results appear here") && !t.shows("nothing_here does") && t.w.rect_of(close).is_none()
+            assert gp_rect(t, testkit.in_body("editor_area")).h == tall && dl_text(t) == sql
+            assert ui.Scene.focused(t.w) == app.editor_focus_id(t.active_tab())
+        }
+        // From the keyboard, and the next run shows its own.
+        dl_run(mut t, "select 41 + 1 as answer")
+        t.run_command("close results")
+        assert t.shows("Results appear here")
+        dl_run(mut t, "select 41 + 1 as answer")
+        assert t.shows("1 row in")
+        dl_drop("dbx_rl_close")
+    }
+}
+
+test "[SQL-09] names that need quotes are found without them, and while the quote is open" {
+    provide { pq.Libpq, std.sys.Host } {
+        dl_seed("dbx_rl_case", "create table \"AuthIdentity\"(id int primary key, \"userId\" int, \"userName\" text)")
+        let dir = std.r#test.TempDir.with_prefix("dbx")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = rl_start(dir.join(".")?)
+        defer t.close()
+        t.connect("dbx_rl_case")
+        t.cmd('t')
+        t.click(app.editor_focus_id(t.active_tab()))
+        t.type_text("select * from auth")
+        t.key(.Tab)
+        assert dl_text(t) == "select * from public.\"AuthIdentity\""
+        t.type_text(" where us")
+        assert t.shows("\"userId\"") && t.shows("\"userName\"")
+        t.key(.Tab)
+        assert dl_text(t) == "select * from public.\"AuthIdentity\" where \"userId\""
+        // With the quote typed, which is not left double.
+        rl_all(mut t)
+        t.type_text("select * from \"Auth")
+        t.key(.Tab)
+        assert dl_text(t) == "select * from public.\"AuthIdentity\""
+        // Before another quoted name, and with no keyword offered as a name.
+        rl_all(mut t)
+        t.type_text("select \"user from public.\"AuthIdentity\"")
+        for _ in 0..27 { t.key(.Left) }
+        t.type_text("N")
+        assert hh_win(t).suggest is .Some(c) && c.all.len() == 1
+        t.key(.Tab)
+        assert dl_text(t) == "select \"userName\" from public.\"AuthIdentity\""
+        // A quoted name that is closed is left alone.
+        rl_all(mut t)
+        t.type_text("select \"user\"")
+        assert hh_win(t).suggest.is_none()
+        dl_drop("dbx_rl_case")
+    }
+}
+
+priv fn rl_con(name: str, text: str) -> model.StructurePart { model.StructurePart { kind: "constraint", name: name.clone(), definition: text.clone() } }
+
+test "[CAT-07] DDL says NOT NULL once and puts the primary key first" {
+    let rel = model.Relation { oid: "1", schema: "s", name: "t", kind: "r" }
+    let meta = model.TableMeta { columns: [model.ColumnInfo { name: "id", type_name: "integer", not_null: true }, model.ColumnInfo { name: "userId", type_name: "text", not_null: true }, model.ColumnInfo { name: "late", type_name: "text", not_null: true }] }
+    let text = model.ddl(rel, meta, [rl_con("a_check", "CHECK (id > 0)"), rl_con("t_late", "NOT NULL late NOT VALID"), rl_con("t_pkey", "PRIMARY KEY (id)"), rl_con("t_user", "NOT NULL \"userId\" NO INHERIT")])
+    assert text == "create table \"s\".\"t\" (\n    \"id\" integer not null,\n    \"userId\" text,\n    \"late\" text not null,\n    constraint \"t_pkey\" PRIMARY KEY (id),\n    constraint \"a_check\" CHECK (id > 0),\n    constraint \"t_user\" NOT NULL \"userId\" NO INHERIT\n);\n"
+    // What the server is asked for leaves the rest of them out.
+    assert model.STRUCTURE_SQL.contains("contype <> 'n'")
+}

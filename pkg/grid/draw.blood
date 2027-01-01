@@ -246,7 +246,7 @@ pub fn draw(s: grid.State, d: grid.Data, c: theme.Colors, mut v: ui.View<grid.Ms
                                     let wide = std.num.max(w, grid.EDIT_MIN_W)
                                     v.col_ix(col, ui.Box { w: .Fixed(wide), h: .Fixed(row_h) }) { mut v =>
                                         let required = d.is_required(col)
-                                        editor(s, e.draft, e.original is .None && !e.dirty, required, wide, faint, c, mut v)
+                                        editor(s, e.draft, e.original is .None && !e.dirty, e.col < d.links.len() && d.links[e.col], required, wide, faint, c, mut v)
                                     }
                                 } else {
                                     let is_null = true
@@ -305,7 +305,7 @@ priv fn null_hint(x: f32, y: f32, required: bool, c: theme.Colors, mut v: ui.Vie
 }
 
 /// The inline field and its NULL button.
-priv fn editor(s: grid.State, draft: str, was_null: bool, required: bool, w: f32, faint: ui.Color, c: theme.Colors, mut v: ui.View<grid.Msg>) {
+priv fn editor(s: grid.State, draft: str, was_null: bool, listed: bool, required: bool, w: f32, faint: ui.Color, c: theme.Colors, mut v: ui.View<grid.Msg>) {
     let field_w = w - grid.NULL_W
     let spec = ui.FieldSpec { w: .Fixed(field_w), h: .Fixed(s.row_h()), font: .Some(theme.mono(s.pt)), style: v.style(ui.Style {
         pad: ui.Insets.xy(CELL_PAD - 1.0, 0.0), border_w: 1.5, border: .Some(theme.rgb(c.accent)), pressed_border: .Some(theme.rgb(c.accent)), hover_border: .Some(theme.rgb(c.accent))
@@ -317,6 +317,10 @@ priv fn editor(s: grid.State, draft: str, was_null: bool, required: bool, w: f32
             v.on_key(.Enter, ui.Mods {}, grid.Msg.CommitEdit { advance: false })
             v.on_key(.Tab, ui.Mods {}, grid.Msg.CommitEdit { advance: true })
             v.on_key(.Escape, ui.Mods {}, grid.Msg.CancelEdit)
+            if listed {
+                v.on_key(.Up, ui.Mods {}, grid.Msg.EditStep { delta: -1 })
+                v.on_key(.Down, ui.Mods {}, grid.Msg.EditStep { delta: 1 })
+            }
         }
         let look = v.style(ui.Style {
             bg: .Some(theme.rgb(if required { c.chrome } else { c.hover }))

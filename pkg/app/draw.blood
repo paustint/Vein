@@ -48,6 +48,7 @@ priv fn shortcuts(w: app.Win, mut v: ui.View<app.Act>) {
     } else if w.active < w.tabs.len() && w.tabs[w.active].kind is .Query && w.tabs[w.active].query.find.is_some() {
         v.key(.Escape, ui.Mods {}, .FindClose)
     }
+    if w.dialog is .Peek { .. } { v.key(.Enter, ui.Mods {}, .PeekOpen) }
     if w.dialog is .History { .. } {
         v.key(.Up, ui.Mods {}, .HistoryMove { delta: -1 })
         v.key(.Down, ui.Mods {}, .HistoryMove { delta: 1 })
@@ -89,6 +90,7 @@ priv fn page_shortcuts(mut v: ui.View<app.Act>) {
     v.key(.Char { ch: 'k' }, cmd_shift, .FilterByCell { exclude: true })
     v.key(.Char { ch: 'K' }, cmd_shift, .FilterByCell { exclude: true })
     v.key(.Char { ch: 'b' }, cmd, .FollowKey)
+    v.key(.Char { ch: 'u' }, cmd, .PeekKey)
     v.key(.Char { ch: 'b' }, cmd_shift, .ShowContext { of: .Back })
     v.key(.Char { ch: 'B' }, cmd_shift, .ShowContext { of: .Back })
     v.key(.Char { ch: 'i' }, cmd, .ToggleRecord)
@@ -163,6 +165,8 @@ priv fn window(s: app.App, i: u64, mut v: ui.View<app.Act>) {
         if in_workspace(w) && w.active < w.tabs.len() && w.tabs[w.active].kind is .Query && app.shown_suggestion(w, w.tabs[w.active]) {
             app.suggestion_list(w, app.side_width(w) + if w.side_hidden { 0.0 } else { 1.0 }, editor_top(w), l, mut v)
         }
+        if in_workspace(w) && !sheeted { app.ref_list(w, l, mut v) }
+        if in_workspace(w) && !w.side_hidden { app.dragged_file(w, l, mut v) }
         if sheeted { sheet(s, i, l, mut v) }
         if w.palette.is_some() || w.completion.is_some() { floating(s, i, l, mut v) }
         if w.menu != .Closed { bar_menu(s, i, l, mut v) }
@@ -595,6 +599,7 @@ priv fn bar_menu(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                             entry(mut v, "null", .Ban, "Set cell to NULL", "", l, .SetNull)
                             entry(mut v, "delete", .Trash2, "Delete rows", "⌘⌫", l, .DeleteRows)
                             entry(mut v, "follow", .Link2, "Follow foreign key", "⌘B", l, .FollowKey)
+                            entry(mut v, "peek", .Eye, "Preview the referenced row", "⌘U", l, .PeekKey)
                             entry(mut v, "back", .Link2, "Referenced by…", "⇧⌘B", l, .ShowContext { of: .Back })
                             divider(mut v, "d1", l)
                         }

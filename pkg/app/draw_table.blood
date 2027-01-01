@@ -464,6 +464,7 @@ pub fn query_tab(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
         }
         if app.is_plan(t.query) { app.labelled(mut v, "copy_plan", .Copy, "Copy plan", l.c.secondary, l.ghost, .CopyPlan) }
         if !t.query.data.columns.is_empty() { app.labelled(mut v, "export", .Download, "Export", l.c.secondary, l.ghost, .ExportDialog) }
+        if app.has_results(t.query) { app.icon_button(mut v, "close_results", .X, "Close results", l.c.muted, l.ghost, .CloseResults, 24.0, 14.0) }
     }
     if !t.query.notices.is_empty() {
         let said = t.query.notices.trim().clone()

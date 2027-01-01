@@ -252,6 +252,8 @@ pub enum Msg {
     EditCell
     Draft { text: str }
     CommitEdit { advance: bool }
+    /// Up or down in the editor of a `links` column: for the caller's list under it.
+    EditStep { delta: i64 }
     CancelEdit
     SetNull
     /// The NULL button of a column that does not allow it.

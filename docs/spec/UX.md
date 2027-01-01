@@ -25,7 +25,7 @@ scratch files, every command), cmd-Enter run (cmd-shift-Enter all), cmd-. cancel
 cmd-S apply/save, cmd-Z undo, cmd-R refresh, cmd-O open a .sql file,
 cmd-L filter schemas, cmd-shift-L log, cmd-shift-F search tables,
 cmd-F columns (find in the editor, filter in a result), cmd-E WHERE, cmd-K filter by cell (cmd-shift-K exclude),
-cmd-B follow foreign key, cmd-shift-B referenced by, cmd-shift-Z redo, cmd-, settings, cmd-plus / cmd-minus / cmd-0 text size, cmd-I record sidebar, cmd-shift-C copy special,
+cmd-B follow foreign key, cmd-U preview its row, cmd-shift-B referenced by, cmd-shift-Z redo, cmd-, settings, cmd-plus / cmd-minus / cmd-0 text size, cmd-I record sidebar, cmd-shift-C copy special,
 cmd-shift-[ and ] previous/next tab, cmd-1 to cmd-9 a tab by number (9 is the last),
 cmd-/ comment lines, cmd-V one value into a cell.
 
@@ -37,7 +37,8 @@ either back.
 
 The inline list of names takes up, down, Tab and Escape only while it is on screen, and Return only after up or down; its foot says so.
 A foreign key's cell ends in an arrow in the accent's colour, and a NULL has none. With several keys the choice opens as a
-menu at the arrow. cmd-[ and cmd-] go back and forward through the tabs that were in front, each with its filters and cursor. A selection count appears in the status bar from two rows on.
+menu at the arrow. Its editor has a list of rows hanging from the cell, name at the left and key at the right, which never takes the keyboard.
+A dragged query or folder follows the pointer by name; the folder it would go to is lit, or a **Top level** row at the end of the list. cmd-[ and cmd-] go back and forward through the tabs that were in front, each with its filters and cursor. A selection count appears in the status bar from two rows on.
 
 Filter chips: a press on a chip edits it, its ✕ removes it. Between two chips stands `and` or `or`; a press turns it over. Chips
 joined with `or` stand in brackets, as they do in the SQL.

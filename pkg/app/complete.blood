@@ -202,11 +202,27 @@ pub fn lookup_key(l: app.Lookup) -> str {
     }
 }
 
+/// Where the quoted name starts that is still being typed at `caret`, when there is one.
+priv fn open_quote(text: str, caret: u64) -> Option<u64> {
+    if caret == 0 || caret > text.len() || (caret < text.len() && (word_byte(text.byte(caret)) || text.byte(caret) == '"')) { return .None }
+    let from = word_start(text, caret)
+    if from == 0 || text.byte(from - 1) != '"' { return .None }
+    for t in sqltext.tokenize(text) {
+        if t.start == from - 1 { return if text.byte(t.start) == '"' { .Some(t.start) } else { .None } }
+        if t.start >= from { break }
+    }
+    .None
+}
+
+/// The text without that quote, so that what follows is not taken for a part of the name.
+priv fn without_quote(text: str, at: u64) -> str { "${text[0..at]}${text[at + 1..text.len()]}" }
+
 /// What has not been read that could stand at `caret`, where `typed` is being typed: the
 /// tables of a schema named in front, tables that start so where a table goes (or
 /// `anywhere`), or else the columns of the tables the statement names.
 pub fn lookups(side: app.Sidebar, text: str, caret: u64, typed: str, anywhere: bool) -> Vec<app.Lookup> {
     let out: Vec<app.Lookup> = []
+    if open_quote(text, caret) is .Some(q) { return app.lookups(side, without_quote(text, q), caret - 1, typed, anywhere) }
     if caret > text.len() || in_quotes(text, caret) { return out }
     let from = word_start(text, caret)
     let (tables, table) = tables_around(text, caret, from)
@@ -256,6 +272,12 @@ priv fn in_quotes(text: str, caret: u64) -> bool {
 /// What could stand at byte `caret` of `text`, and where the word there starts. With
 /// `begun` only what may start with the word, not all there is to search.
 pub fn completions(side: app.Sidebar, text: str, caret: u64, begun: bool = false) -> (u64, str, Vec<app.Candidate>) {
+    if open_quote(text, caret) is .Some(q) {
+        let (_, typed, all) = app.completions(side, without_quote(text, q), caret - 1, begun)
+        let names: Vec<app.Candidate> = []
+        for c in all { if c.kind != "keyword" { names.push(app.Candidate { text: c.text.clone(), kind: c.kind.clone() }) } }
+        return (q, move typed, move names)
+    }
     let from = word_start(text, caret)
     let typed = text[from..caret].clone()
     let qualifier = ""
@@ -282,13 +304,16 @@ pub fn completions(side: app.Sidebar, text: str, caret: u64, begun: bool = false
     (from, move typed, out)
 }
 
+/// A name as it is looked for: what is typed has no quotes, whether the name needs them or not.
+priv fn sought(text: str) -> str { std.text.ascii_lower_str(text.replace("\"", "")) }
+
 /// The candidates matching what has been typed: names that start with it first.
 pub fn found_completions(c: app.Completion) -> Vec<u64> {
     let term = std.text.ascii_lower_str(c.find.clone())
     let first: Vec<u64> = []
     let rest: Vec<u64> = []
     for i in 0..c.all.len() {
-        let name = std.text.ascii_lower_str(c.all[i].text.clone())
+        let name = sought(c.all[i].text)
         // A table is found by its own name as much as by `schema.name`.
         if name.starts_with(term) || name.contains(".$term") { first.push(i) }
         else if name.contains(term) { rest.push(i) }
@@ -305,6 +330,17 @@ priv const SUGGESTIONS_KEPT: u64 = 60
 /// a comment or a quoted name, after a single letter, or when no longer one starts so.
 pub fn suggestions(side: app.Sidebar, text: str, caret: u64) -> Option<app.Completion> {
     if caret == 0 || caret > text.len() { return .None }
+    if open_quote(text, caret) is .Some(q) {
+        let .Some(c) = app.suggestions(side, without_quote(text, q), caret - 1) else { return .None }
+        let c = move c
+        let names: Vec<app.Candidate> = []
+        for n in c.all { if n.kind != "keyword" { names.push(app.Candidate { text: n.text.clone(), kind: n.kind.clone() }) } }
+        if names.is_empty() { return .None }
+        c.all = move names
+        c.from = q
+        c.caret = caret
+        return .Some(move c)
+    }
     if in_quotes(text, caret) { return .None }
     let from = word_start(text, caret)
     // The caret inside a word is an edit of it, not the typing of one.
@@ -317,9 +353,10 @@ pub fn suggestions(side: app.Sidebar, text: str, caret: u64) -> Option<app.Compl
     let out: Vec<app.Candidate> = []
     let seen: Set<str> = Set.new()
     for c in found.2 {
-        let name = std.text.ascii_lower_str(c.text.clone())
+        let written = std.text.ascii_lower_str(c.text.clone())
         // Typed in full already; longer ones that start so may still be meant.
-        if name == term || name.ends_with(".$term") { continue }
+        if written == term || written.ends_with(".$term") { continue }
+        let name = sought(c.text)
         let starts = name.starts_with(term) || name.contains(".$term")
         if starts && out.len() < SUGGESTIONS_KEPT && seen.insert(c.text.clone()) { out.push(app.Candidate { text: c.text.clone(), kind: c.kind.clone() }) }
     }

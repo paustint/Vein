@@ -120,9 +120,54 @@ pub fn accept_folder(mut x: app.Ctx, mut w: app.Win) {
     else { x.outbox.push(app.Effect.RenameFolder { win: w.id, from: from.clone(), to: move name }) }
 }
 
+/// What a drag in the list of queries comes to.
+pub enum Dropped { Nothing, Press, Refused { why: str } }
+
+/// How far a row is pulled before it is more than a press.
+priv const FILE_PULL: f32 = 5.0
+
+/// Whether `name` can go to folder `to`, which has its `/`.
+priv fn may_move(name: str, folder: bool, to: str) -> bool { app.folder_of(name) != to && !(folder && to.starts_with("$name/")) }
+
+/// A query or folder in the pointer's hand: let go, it goes to the folder under the pointer.
+pub fn drag_file(mut s: app.App, i: u64, name: str, folder: bool, phase: grid.Phase, x: f32, y: f32, over: Option<i64>) -> app.Dropped {
+    if phase is .Down {
+        s.windows[i].file_grab = .Some(app.FileGrab { name: name.clone(), folder, from: (x, y), at: (x, y) })
+        return .Nothing
+    }
+    let .Some(old) = std.mem.replace(mut s.windows[i].file_grab, .None) else { return .Nothing }
+    let g = move old
+    if g.name != name || g.folder != folder || phase is .Cancel { return .Nothing }
+    if phase is .Move {
+        g.moved = g.moved || std.f32.abs(x - g.from.0) >= FILE_PULL || std.f32.abs(y - g.from.1) >= FILE_PULL
+        g.at = (x, y)
+        g.to = .None
+        if g.moved && over is .Some(n) {
+            let to = app.folder_at(s, i, n)
+            if may_move(name, folder, to) { g.to = .Some(to) }
+        }
+        s.windows[i].file_grab = .Some(move g)
+        return .Nothing
+    }
+    if !g.moved { return .Press }
+    let .Some(to) = g.to else { return .Nothing }
+    let next = "$to${app.file_title(name)}"
+    if s.ctx.scratch_files.contains(next) || s.ctx.scratch_folders.contains(next) { return .Refused { why: "Not moved: $next already exists" } }
+    // What was moved is seen where it went.
+    if !to.is_empty() {
+        let into: str = to[0..to.len() - 1].clone()
+        s.windows[i].sidebar.closed_folders = [f.clone() for f in s.windows[i].sidebar.closed_folders if f != into]
+    }
+    let win = s.windows[i].id
+    if folder { s.ctx.outbox.push(app.Effect.RenameFolder { win, from: name.clone(), to: move next }) }
+    else { s.ctx.outbox.push(app.Effect.RenameScratch { win, from: name.clone(), to: move next }) }
+    .Nothing
+}
+
 pub fn folder_renamed(mut s: app.App, from: str, to: str) {
     let prefix = "$from/"
     for k in 0..s.windows.len() {
+        s.windows[k].sidebar.closed_folders = [if f == from { to.clone() } else if f.starts_with(prefix) { "$to/${f[prefix.len()..f.len()]}" } else { f.clone() } for f in s.windows[k].sidebar.closed_folders]
         let asked = if s.windows[k].dialog is .DeleteFile { file, .. } { file.clone() } else { "" }
         if asked.starts_with(prefix) { app.withdraw_delete(mut s, asked, "is now in folder $to") }
         for t in 0..s.windows[k].tabs.len() {

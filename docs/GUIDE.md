@@ -65,7 +65,7 @@ Click a table or view in the sidebar, or open it from the command palette.
 - **Filter by cell:** `⌘K` shows only the cell's value, `⇧⌘K` excludes it. With several rows selected in one column, all their values are used. Excluding keeps `NULL` rows, as do `does not contain` and `does not match regex`. `!=` and `not in` drop them.
 - **Sorting:** Click a column header for ascending, descending, and off. `Shift`-click sorts by several columns.
 - **Columns:** Drag a header edge to resize, double-click it to fit, and drag a header to reorder. **Columns** (`⌘F`) finds, shows, and hides columns. Widths and order are saved per table.
-- **Foreign keys:** Click the arrow in a foreign-key cell, or press `⌘B`, to open the referenced row. **Referenced by** in the row menu (`⇧⌘B`) lists the tables that reference the row.
+- **Foreign keys:** Click the arrow in a foreign-key cell, or press `⌘B`, to open the referenced row. `⌘U` previews it in a dialog. **Referenced by** in the row menu (`⇧⌘B`) lists the tables that reference the row.
 - **Opening files:** open a `.sql` file from Finder with Vein, or drop it on a window. Drop a `.csv`, `.tsv` or `.json` file on an open table to import it.
 - **Back and forward:** `⌘[` returns to the previous tab, with its filters and cursor. `⌘]` goes forward again.
 - **Record sidebar (`⌘I`):** Shows the current row as a form. `‹` and `›` step through rows. `⌘Enter` or **Stage** stages a multi-line value, `Escape` discards it. **NULL** stages `NULL`, and **EMPTY** stages empty text. Query results are shown read-only.
@@ -90,6 +90,7 @@ Changes are staged in the grid and written when you apply them. Tables with a pr
 - **Editing a cell:** Double-click or press `Enter`. `Enter` stages the value, `Tab` stages it and moves right, `Escape` cancels. Long values, values with line breaks, and JSON open in the cell editor.
 - **Cell editor:** **Stage** (`⌘S` or `⌘Enter`) stages the text, **Set NULL** stages `NULL`, and **Format JSON** reformats without changing values. **Set to empty text** stages `''`. `Escape` closes the editor, and must be pressed twice if the text was changed.
 - **Booleans, enums, dates:** `Enter` or a double-click opens a list of values, with **Type a value…** for others. **Set to** in the context menu applies one to every selected cell. `now` is evaluated by the server when you apply.
+- **Foreign keys:** Editing a foreign-key cell lists rows of the referenced table with a name column. Type a key or part of a name to search, choose with `Up` and `Down`, and press `Enter`, or click a row. The list shows committed rows, at most 50.
 - **NULL:** Use the **NULL** button in the cell editor, or **Set cell to NULL** in the **…** menu.
 - **New rows:** **+ Row** stages an empty row and **Duplicate row** a copy. Columns you leave alone get their database defaults.
 - **Copying:** `⌘C` copies the selection as TSV, or the bare value of a single cell. `⇧⌘C` opens **Copy special**: TSV, CSV, JSON, `INSERT`, `UPDATE`, `IN (...)`, `WHERE`, and Markdown.
@@ -115,7 +116,7 @@ The status bar shows `Idle`, `IN TRANSACTION` or `TRANSACTION FAILED` with the t
 
 **+ Query** (`⌘T`) opens a query tab. Its text is saved as you type to a `.sql` file in `~/Documents/Vein` (`~/vein` on Linux). **Settings** can set another folder.
 
-- **Files:** The **Queries** sidebar lists folders and `.sql` files. Hover over one to rename or delete it, or to add a query to a folder. `⌘O` opens any `.sql` file.
+- **Files:** The **Queries** sidebar lists folders and `.sql` files. Hover over one to rename or delete it, or to add a query to a folder. Double-click a query to rename it. Drag a query or a folder onto a folder to move it, or below the list to move it to the top level. `⌘O` opens any `.sql` file.
 - **External changes:** A file changed on disk is reloaded when you switch to its tab or press `⌘R`. If your text changed too, it is saved beside the file as `<file>.conflict`, and the bar above the editor offers **Reload from disk** and **Overwrite the file**.
 - **Running:** **Run** (`⌘Enter`) runs the selection or the statement at the cursor, which is highlighted. **Run all** (`⇧⌘Enter`) runs every statement. Results are limited to 1,000 rows. Several statements give one result button each.
 - **Stopping:** **Stop** (`⌘.`) cancels the statement. If it continues, a bar offers **Stop again** and **Disconnect**. All tabs in a window share one session; a tab waiting for another shows **Queued**.
@@ -123,10 +124,10 @@ The status bar shows `Idle`, `IN TRANSACTION` or `TRANSACTION FAILED` with the t
 - **Errors:** The line and position are highlighted. **Details** shows the server's full message.
 - **Explain:** **Explain** shows the plan. **Explain analyze** is in the command palette. **Copy plan** copies it as text.
 - **Sorting and filtering results:** Click a result header to sort, or type in **Filter these rows** (`⌘F`). Both apply to the rows held, at most 1,000. **Export** writes the full result in the server's order.
-- **Autocomplete:** Suggests schemas, tables, columns, and keywords as you type. `Tab` accepts. After `Up` or `Down`, `Return` accepts as well. `Escape` closes the list, and `⌘J` opens it.
+- **Autocomplete:** Suggests schemas, tables, columns, and keywords as you type. `Tab` accepts. After `Up` or `Down`, `Return` accepts as well. `Escape` closes the list, and `⌘J` opens it. Names that need quotes are found without them.
 - **Find and replace (`⌘F`):** `Enter` or `⌘G` goes to the next match, `⇧⌘G` to the previous one. **Aa** matches case. **All** replaces every match and is undone with one `⌘Z`. The first 10,000 matches are highlighted.
 - **Comments:** `⌘/` comments or uncomments the selected lines.
-- **Layout:** Drag the edge between editor and results. Double-click it to reset.
+- **Layout:** Drag the edge between editor and results. Double-click it to reset. **✕** in the results bar closes the results.
 - **Query history (`⌘Y`):** Searches the statements you ran and opens one in a new tab. Statements with a redacted password open commented out.
 - **Statement log (`⇧⌘L`):** Lists the last 500 statements Vein sent, filtered by origin. Click one to read it in full.
 
@@ -193,6 +194,7 @@ The file is `~/Library/Application Support/Vein/app.log`. At 1 MB it is renamed 
 | `⌘E` | Open filter row in SQL (`WHERE`) mode and focus it |
 | `⌘K` / `⇧⌘K` | Filter table by / exclude current cell's value |
 | `⌘B` | Follow foreign key under cursor |
+| `⌘U` | Preview the row the foreign key references |
 | `⌘[` / `⌘]` | Back / forward |
 | `⇧⌘B` | Tables that reference the current row |
 | `⌘I` | Toggle Record sidebar |
