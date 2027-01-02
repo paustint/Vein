@@ -41,6 +41,7 @@ jobs:
           name: logs-linux
           path: |
             .local/*.log
+            .local/check/
             .local/ssh/sshd.log
           include-hidden-files: true
           if-no-files-found: ignore
@@ -81,6 +82,7 @@ jobs:
           name: logs-macos-${{ matrix.shard }}
           path: |
             .local/*.log
+            .local/check/
             .local/ssh/sshd.log
           include-hidden-files: true
           if-no-files-found: ignore

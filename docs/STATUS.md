@@ -37,6 +37,8 @@ and CSV files of any size straight into a table with COPY (`pkg/app/copy_in.bloo
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 
+`scripts/check.sh` runs the test files in groups at once and passes on macOS, in about two minutes; `--quick` runs the tests of what changed in seconds (TESTING.md).
+
 ## Not proven
 - Why Browse… hung on the Mac. The panel no longer blocks the main thread, and a stall is logged with a stack sample; see `MAC.md`.
 - The system chords (WIN-11), the new file panels, the Help menu's log entries and the Keychain refusals: written on Linux, their Objective-C only checked against stub headers.
@@ -54,6 +56,7 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
   About half is the software renderer. Measure on the Mac.
 
 ## Known limits
+- The tests use fixed ports (54329 to 54331), so only one checkout can run `check.sh` at a time.
 - On the Mac: a restore test in `review9_tests` fails now and then, and four dump/restore tests fail when `pg_dump` is version 19.
 - Deferred by the review of 2027-01-01, each its own change: rows of an inheritance child that share a key, key text that depends on DateStyle, a column's type modifier at Apply, the Keychain account string, secrets in `options` and startup SQL, exports that race for one file, and a query past its row cap that is read to the end.
 - Query export streams the full result only for a single read-only statement; otherwise the rows kept.

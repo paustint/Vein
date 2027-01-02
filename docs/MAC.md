@@ -30,7 +30,6 @@ themselves; a folder moves only while the new one does not exist. `DBX_*` variab
 
 To run the tests, with the throwaway servers they need (`brew install postgresql@16` once):
 
-    export PG_BIN=/opt/homebrew/opt/postgresql@16/bin PATH="/opt/homebrew/opt/postgresql@16/bin:$PATH"
     scripts/check.sh
 
 ## The app bundle

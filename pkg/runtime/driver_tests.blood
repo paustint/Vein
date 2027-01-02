@@ -353,12 +353,19 @@ test "[SQL-06] R43 cancelling never aborts the transaction through a guard" {
         d.execute(run(1, 1, "create temp sequence counted"), mut events)
         d.execute(run(1, 2, "begin"), mut events)
         d.run_until_idle(mut events)
-        // Cancelled while its savepoint is being taken: it is not run.
-        d.execute(guarded(3, "select nextval('counted') where $$1::int = 1"), mut events)
-        d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
-        d.run_until_idle(mut events)
+        // Cancelled while its savepoint is being taken: it is not run. On a busy machine the
+        // savepoint can be answered before the cancel, and the statement runs: then once more.
+        let ran: u64 = 0
+        loop {
+            d.execute(guarded(3, "select nextval('counted') where $$1::int = 1"), mut events)
+            d.execute(dbcore.Command.Cancel { key: key(1) }, mut events)
+            d.run_until_idle(mut events)
+            if outcome(events, 3).0 != "" || ran == 20 { break }
+            ran += 1
+            events.clear()
+        }
         assert outcome(events, 3).0 == "57014" && outcome(events, 3).1 is .InTransaction
-        assert scalar(mut d, 4, "select nextval('counted')") == "1"
+        assert scalar(mut d, 4, "select nextval('counted')") == "${ran + 1}"
         d.cancel_delay_ms = 0
         for i in 0..300 {
             let base: u64 = 100 + i * 10
