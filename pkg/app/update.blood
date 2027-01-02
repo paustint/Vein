@@ -195,7 +195,7 @@ priv fn request_close_tab(mut w: app.Win, i: u64) {
     close_tab(mut w, i)
 }
 
-priv fn load_schema(mut x: app.Ctx, mut w: app.Win, i: u64) {
+pub fn load_schema(mut x: app.Ctx, mut w: app.Win, i: u64) {
     let oid = w.sidebar.open[i].oid.clone()
     let name = ""
     for s in w.sidebar.schemas { if s.oid == oid { name = s.name.clone() } }
@@ -3133,6 +3133,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .PinCursor => app.pin_cursor(mut s, i)
         .HideCursor => app.hide_cursor(mut s, i)
         .RevealSchema { name } => app.reveal(mut s, i, name)
+        .RevealRelation { rel } => app.reveal_relation(mut s, i, rel)
         .PinSchema { name } => app.pin(mut s, i, name)
         .HideSchema { name } => app.hide(mut s, i, name)
         .PinMatching => app.mark_matching(mut s, i, false)

@@ -438,6 +438,12 @@ priv fn blank_entries(w: app.Win, tab: u64) -> Vec<app.Entry> {
     move out
 }
 
+/// Whether the sidebar has the schema a table is in: one made since connecting is not there.
+pub fn has_schema(w: app.Win, name: str) -> bool { w.sidebar.schemas.any({ s => s.name == name }) }
+
+/// Whether the sidebar has a row for a tab's table: a partition has none.
+pub fn revealable(t: app.TableTab) -> bool { !(t.meta is .Some(m) && m.partition) }
+
 priv fn tab_entries(w: app.Win, tab: u64) -> Vec<app.Entry> {
     let out: Vec<app.Entry> = []
     let .Some(i) = w.find_tab(tab) else { return out }
@@ -447,6 +453,10 @@ priv fn tab_entries(w: app.Win, tab: u64) -> Vec<app.Entry> {
     line(mut out)
     if t.kind is .Table {
         let rel = t.table.rel
+        if app.revealable(t.table) {
+            out.push(app.Entry { off: !app.has_schema(w, rel.schema), ..entry_of("reveal", .Eye, "Reveal in sidebar", .RevealRelation { rel: app.copy_relation(rel) }) })
+            line(mut out)
+        }
         copy_names(mut out, rel.name, app.full_name(rel.schema, rel.name))
     } else if !t.query.file.is_empty() && !app.is_path(t.query.file) {
         out.push(entry_of("rename", .Pencil, "Rename…", .RenameScratch { file: t.query.file.clone() }))

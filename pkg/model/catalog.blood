@@ -50,6 +50,8 @@ pub struct TableMeta {
     pub key: Vec<str> = []
     /// Other tables inherit from this one, so their rows may repeat its keys.
     pub inherited: bool = false
+    /// A partition of another table: the sidebar lists the parent only.
+    pub partition: bool = false
 }
 
 pub const SCHEMAS_SQL: str = "select oid::text, nspname from pg_catalog.pg_namespace where nspname operator(pg_catalog.!~) '^pg_(toast|temp)' order by nspname"
@@ -67,7 +69,7 @@ pub const SEARCH_SQL: str = "select c.oid::text, n.nspname, c.relname, c.relkind
 
 pub fn columns_query() -> str { COLUMNS_SQL.replace("qualify_here", model.catalog_compares("a.atttypid")) }
 
-priv const COLUMNS_SQL: str = "select a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef or a.attidentity <> '', a.attgenerated::text, a.attnum::text, pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, t.typtype = 'e' or (t.typtype = 'd' and exists (select 1 from pg_catalog.pg_type b where b.oid = t.typbasetype and b.typtype = 'e')), a.atttypid::text || '/' || a.atttypmod::text, qualify_here from pg_catalog.pg_attribute a join pg_catalog.pg_type t on t.oid = a.atttypid left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped order by a.attnum"
+priv const COLUMNS_SQL: str = "select a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef or a.attidentity <> '', a.attgenerated::text, a.attnum::text, pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, t.typtype = 'e' or (t.typtype = 'd' and exists (select 1 from pg_catalog.pg_type b where b.oid = t.typbasetype and b.typtype = 'e')), a.atttypid::text || '/' || a.atttypmod::text, qualify_here, (select c.relispartition from pg_catalog.pg_class c where c.oid = a.attrelid) from pg_catalog.pg_attribute a join pg_catalog.pg_type t on t.oid = a.atttypid left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped order by a.attnum"
 
 /// Who holds, or is about to hold, the table in a way that keeps everyone else out: pid, user,
 /// application and state. A prepared transaction has no pid. Asked without waiting for it.
@@ -185,6 +187,7 @@ pub fn parse_meta(columns: dbcore.ResultSet, keys: dbcore.ResultSet) -> model.Ta
         type_id: cell(row, 9)
         qualify: cell(row, 10) == "t"
     } for row in columns.rows]
+    let partition = !columns.rows.is_empty() && cell(columns.rows[0], 11) == "t"
     // The first index whose columns are all NOT NULL wins.
     let i: u64 = 0
     while i < keys.rows.len() {
@@ -196,9 +199,9 @@ pub fn parse_meta(columns: dbcore.ResultSet, keys: dbcore.ResultSet) -> model.Ta
             if cell(keys.rows[i], 2) != "t" { usable = false }
             i += 1
         }
-        if usable { return model.TableMeta { columns: cols, key: names, inherited: cell(keys.rows[i - 1], 3) == "t" } }
+        if usable { return model.TableMeta { columns: cols, key: names, inherited: cell(keys.rows[i - 1], 3) == "t", partition } }
     }
-    model.TableMeta { columns: cols }
+    model.TableMeta { columns: cols, partition }
 }
 
 /// One foreign key of a table (DATA-09). Column lists are in key order.
