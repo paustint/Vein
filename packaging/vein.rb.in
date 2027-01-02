@@ -1,0 +1,24 @@
+cask "vein" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/paustint/Vein/releases/download/v#{version}/Vein-#{version}-arm64.dmg"
+  name "Vein"
+  desc "PostgreSQL client"
+  homepage "https://github.com/paustint/Vein"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on arch: :arm64
+  depends_on macos: ">= :sequoia"
+  # pg_dump and pg_restore.
+  depends_on formula: "libpq"
+
+  app "Vein.app"
+
+  # ~/Documents/Vein holds the user's own SQL files and is left alone.
+  zap trash: "~/Library/Application Support/Vein"
+end

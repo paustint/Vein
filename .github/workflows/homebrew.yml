@@ -1,0 +1,42 @@
+name: Homebrew
+
+# Publishing a release points the cask in paustint/homebrew-tap at its dmg.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  cask:
+    name: Update the cask
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          [ -n "$TAP_KEY" ] || { echo "HOMEBREW_TAP_KEY is not set (docs/RELEASING.md)"; exit 1; }
+          version=${TAG#v}
+          case "$version" in *[!0-9.]* | "") echo "not a version: $TAG"; exit 1 ;; esac
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "Vein-$version-arm64.dmg"
+          sum=$(sha256sum "Vein-$version-arm64.dmg" | cut -d' ' -f1)
+          (umask 077; printf '%s\n' "$TAP_KEY" > "$RUNNER_TEMP/tap_key")
+          # GitHub's published host key, so that nothing else can take the push.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone --depth 1 git@github.com:paustint/homebrew-tap.git tap
+          mkdir -p tap/Casks
+          sed "s/@VERSION@/$version/; s/@SHA256@/$sum/" packaging/vein.rb.in > tap/Casks/vein.rb
+          cd tap
+          git add Casks/vein.rb
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "vein $version"
+          git push

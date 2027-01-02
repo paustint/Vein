@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds dist/Vein.app on a Mac: release build, Info.plist, icon, bundled libpq and its
-# libraries, ad-hoc signature. The app runs on this Mac's architecture and macOS version or
-# newer; it is not notarised.
+# libraries and a signature. The app runs on this Mac's architecture and macOS version or newer.
+# The signature is ad hoc unless VEIN_SIGN_IDENTITY names a Developer ID; scripts/mac-dmg.sh notarises.
 #
 #   scripts/mac-app.sh             build the app
 #   scripts/mac-app.sh --install   ... and copy it to /Applications
@@ -10,7 +10,6 @@
 # an executable you built yourself. VEIN_APPLICATIONS overrides where --install copies. Written for the bash 3.2 that macOS ships.
 set -euo pipefail
 
-VERSION="0.1.0"
 BUNDLE_ID="${VEIN_BUNDLE_ID:-app.getvein.Vein}"
 
 die() { echo "mac-app: $*" >&2; exit 1; }
@@ -24,6 +23,7 @@ esac
 
 [ "$(uname -s)" = "Darwin" ] || die "this only runs on macOS"
 root=$(cd "$(dirname "$0")/.." && pwd)
+VERSION=$("$root/scripts/version.sh")
 for tool in otool install_name_tool codesign iconutil plutil; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool not found (xcode-select --install)"
 done
@@ -322,11 +322,17 @@ plutil -lint "$contents/Info.plist" >/dev/null || die "Info.plist is invalid"
 
 # --- Signature -------------------------------------------------------------------------
 # Rewriting load commands breaks signatures, and Apple silicon refuses unsigned code.
+identity="${VEIN_SIGN_IDENTITY:--}"
+# Notarisation wants the hardened runtime and a timestamp from Apple.
+sign() {
+    if [ "$identity" = - ]; then codesign --force --sign - "$1"
+    else codesign --force --options runtime --timestamp --sign "$identity" "$1"; fi
+}
 for f in "$frameworks"/*; do
     [ -f "$f" ] || continue
-    codesign --force --sign - "$f"
+    sign "$f"
 done
-codesign --force --sign - "$app"
+sign "$app"
 codesign --verify --deep --strict "$app" || die "signature does not verify"
 
 # Puts the bundle $1 at $2. The old one is moved aside, not removed, until the new one

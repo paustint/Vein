@@ -38,7 +38,7 @@ To run the tests, with the throwaway servers they need (`brew install postgresql
     scripts/mac-app.sh --install   # ... and copies it to /Applications
 
 It bundles libpq and its libraries and signs ad hoc, so it is for this Mac only (not
-notarised). Because the signature changes with every build, macOS may ask again before
+notarised; `docs/RELEASING.md` has the release build). Because the signature changes with every build, macOS may ask again before
 letting the new build read a saved password, or a file in Documents, Desktop or Downloads. The icon PNGs are committed; after changing the
 art run `python3 scripts/art.py && scripts/icon.sh`. The menu bar and About panel come from
 a patch over the toolkit, see `vendor/README.md`.
