@@ -274,8 +274,11 @@ test "[CONN-09] statements that may hold a transaction are asked about, and agre
         t.hold = true
         t.key(.Enter, ui.Mods { cmd: true, shift: true })
         assert t.s.app.ctx.may_hold_tx(t.s.app.windows[0])
+        // Other tests make and drop databases: the list must not move under the pointer.
+        t.unheard = true
         t.click(dl_connection())
         t.click(dl_database(t, "dbx_0b_two").child("here").child("go"))
+        t.unheard = false
         assert t.shows("Disconnect while these statements run?")
         // Keeping them forgets the other database: leaving later is only leaving.
         t.key(.Escape)

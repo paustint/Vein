@@ -22,9 +22,11 @@ TLS_DATA="$LOCAL/pgdata-tls"; TLS="$LOCAL/tls"; TLS_PORT="${PGTEST_TLS_PORT:-543
 certs() {
   [ -f "$TLS/done" ] && return 0
   rm -rf "$TLS"; mkdir -p "$TLS"
+  # A config of our own: with the system's, OpenSSL 1.1 and -addext name an extension twice.
+  printf '%s\n' '[req]' 'distinguished_name=dn' 'x509_extensions=ca' '[dn]' '[ca]' 'basicConstraints=critical,CA:TRUE' \
+    'keyUsage=critical,keyCertSign,cRLSign' 'subjectKeyIdentifier=hash' > "$TLS/ca.cnf"
   for ca in ca other-ca; do
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=dbx test $ca" \
-      -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    openssl req -x509 -config "$TLS/ca.cnf" -newkey rsa:2048 -nodes -days 3650 -subj "/CN=dbx test $ca" \
       -keyout "$TLS/$ca.key" -out "$TLS/$ca.crt" 2>/dev/null
   done
   openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout "$TLS/server.key" -out "$TLS/server.csr" 2>/dev/null
@@ -40,7 +42,7 @@ case "${1:-start}" in
   start)
     if [ ! -f "$DATA/PG_VERSION" ]; then
       echo testpw > "$LOCAL/pwfile"
-      "$PG_BIN/initdb" -D "$DATA" -U postgres --pwfile="$LOCAL/pwfile" --auth=scram-sha-256 >/dev/null
+      "$PG_BIN/initdb" -D "$DATA" -U postgres --pwfile="$LOCAL/pwfile" --auth=scram-sha-256 --encoding=UTF8 >/dev/null
     fi
     "$PG_BIN/pg_ctl" -D "$DATA" status >/dev/null 2>&1 || \
       "$PG_BIN/pg_ctl" -D "$DATA" -l "$LOCAL/pg.log" -w \
@@ -50,7 +52,7 @@ case "${1:-start}" in
     certs
     if [ ! -f "$TLS_DATA/PG_VERSION" ]; then
       echo testpw > "$LOCAL/pwfile"
-      "$PG_BIN/initdb" -D "$TLS_DATA" -U postgres --pwfile="$LOCAL/pwfile" --auth=scram-sha-256 >/dev/null
+      "$PG_BIN/initdb" -D "$TLS_DATA" -U postgres --pwfile="$LOCAL/pwfile" --auth=scram-sha-256 --encoding=UTF8 >/dev/null
     fi
     printf 'hostssl all all 127.0.0.1/32 scram-sha-256\nhostssl all all ::1/128 scram-sha-256\n' > "$TLS_DATA/pg_hba.conf"
     "$PG_BIN/pg_ctl" -D "$TLS_DATA" status >/dev/null 2>&1 || \
