@@ -171,3 +171,5 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - A debug build copies a constant array each time it is named: `TABLE[i]` in a loop copies all of it per index.
   Bind it with `let` first. `theme.icon` alone was most of the processor time of the UI tests.
 - testkit: with `hold` off, every event waits up to 20 s for a running statement. Press Stop while `hold` is still set.
+- `cli` ships with the toolchain: use it without a `Dep` (`blood pkg add cli` is refused).
+- A layer's `let` step takes one direct call without type arguments: put `Shared.new_mutex<T>(…)` in a helper function.

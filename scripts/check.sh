@@ -114,6 +114,7 @@ done <<<"$plan"
   if [ "$(uname -s)" = Linux ]; then step "shim.c" scripts/shim-test.sh; fi
   step "vein_keys.h" scripts/vein-keys-test.sh
   step "mac-app.sh" scripts/mac-app-test.sh
+  step "next-version.sh" scripts/version-test.sh
   step "trace" scripts/trace.sh
   for p in uipoc edpoc slice pqpoc; do step "poc $p" bash -euo pipefail -c "poc $p"; done
 ) &

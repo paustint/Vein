@@ -273,3 +273,8 @@ Two tests failed under load and are fixed: `CAT-07` (answers taken in while send
 Three more came up on the small macOS runner: F2 (the cancel went out after the statement had ended), `CONN-09` (the list of databases moved between press and release)
 and the TLS tests (OpenSSL 1.1 made an invalid CA). The PERF budgets are tagged `perf` and run alone, in a release build:
 in debug the runner needed 92 ms for a frame that takes 1 ms in release.
+
+## 2027-01-02 releases from GitHub Actions
+One run of `release.yml` takes a release from the version to the cask, with one approval before it is published (RELEASING.md). `scripts/release.sh` starts and follows it.
+`homebrew.yml` became its last job, as a release published with the workflow token starts no other workflow. A first version in Blood that did the steps from the desk was dropped.
+The environments, secrets, rulesets and `paustint/homebrew-tap` are set up. Not run yet: signing in CI, notarisation, publishing and the cask.

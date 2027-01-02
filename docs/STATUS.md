@@ -1,7 +1,7 @@
 # Status  (rewrite this at the end of every session; keep it short)
 
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
-**Last updated:** 2027-01-01
+**Last updated:** 2027-01-02
 
 ## Works (740 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
@@ -37,9 +37,11 @@ and CSV files of any size straight into a table with COPY (`pkg/app/copy_in.bloo
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 
+`scripts/release.sh` starts a release on GitHub Actions and follows it (RELEASING.md). Next: merge PR #13 and release v0.1.0.
 `scripts/check.sh` runs the test files in groups at once and passes on macOS, in about two minutes; `--quick` runs the tests of what changed in seconds (TESTING.md).
 
 ## Not proven
+- Releasing: signing in CI, notarisation, publishing, the cask, and `scripts/release.sh` past its first question.
 - Why Browse… hung on the Mac. The panel no longer blocks the main thread, and a stall is logged with a stack sample; see `MAC.md`.
 - The system chords (WIN-11), the new file panels, the Help menu's log entries and the Keychain refusals: written on Linux, their Objective-C only checked against stub headers.
 - On macOS (window buttons, sidebar scrolling, repaint on resize, Browse… and saved passwords are confirmed): the renamed Find… menu item, IME, clipboard, native quit/close,

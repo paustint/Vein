@@ -22,8 +22,9 @@ Blood does not build for Intel Macs, so there is no universal binary.
        gh repo deploy-key add tap_key.pub --repo paustint/homebrew-tap --allow-write --title vein-release
 
 ### GitHub
-5. In `paustint/Vein`, **Settings**, **Environments**, create `release`. Under **Deployment branches and tags** choose **Selected**, and add the tag rule `v*`.
-6. Set its secrets, then delete `tap_key`, `tap_key.pub` and the exported files:
+5. In `paustint/Vein`, **Settings**, **Environments**, create two, each with the one deployment branch `main`:
+   `release`, which holds the secrets, and `publish`, with yourself as required reviewer.
+6. Set the secrets, then delete `tap_key`, `tap_key.pub` and the exported files:
 
        base64 -i certificate.p12 | gh secret set MACOS_CERTIFICATE_P12 --env release
        gh secret set MACOS_CERTIFICATE_PASSWORD --env release
@@ -32,7 +33,8 @@ Blood does not build for Intel Macs, so there is no universal binary.
        gh secret set NOTARY_ISSUER_ID --env release
        gh secret set HOMEBREW_TAP_KEY --env release < tap_key
 
-7. **Settings**, **Rules**, add a tag ruleset for `v*` so that only you create those tags.
+7. **Settings**, **Rules**: a tag ruleset for `v*` that forbids updates and deletions. The workflow makes the tags, so creation stays allowed.
+8. **Settings**, **General**, **Releases**: turn on immutable releases.
 
 ## Try it on a Mac
 
@@ -43,10 +45,22 @@ If codesign answers `ambiguous`, give the SHA-1 from `security find-identity -v 
 
 ## Each release
 
-1. Set `VERSION` in `pkg/app/state.blood`, merge to `main`, and wait for CI.
-2. `git tag v0.1.0 && git push origin v0.1.0`
-3. The **Release** workflow drafts a release. Install the dmg from it and connect once.
-4. Publish the draft. The **Homebrew** workflow updates the cask.
+    scripts/release.sh            # asks for patch, minor or major
+    scripts/release.sh minor
+
+Or on GitHub: **Actions**, **Release**, **Run workflow**, then **Review deployments** when it waits. Both run `.github/workflows/release.yml`:
+
+1. The next version follows the highest `vX.Y.Z` tag. CI must have passed on that commit of `main`; the run waits for it.
+2. The packages are built; the Mac one is signed, notarised and opened once. A draft release gets them, with generated notes.
+3. The run waits for approval. `release.sh` downloads the dmg to `dist/vX.Y.Z` to try first.
+4. Approved, it publishes the release, which makes the tag, and updates the cask.
+
+The script only follows: stop it at any time and run it again to go on. `gh run rerun ID --failed` repeats what failed, and
+`gh run cancel ID` drops a release that is not approved.
+
+`VERSION` in the repository stays `0.0.0`. `scripts/set-version.sh` writes the real one in the build, so no release commits to `main` and no bot is needed.
+
+To check where a download was built: `gh attestation verify FILE --repo paustint/Vein`.
 
 Users then run `brew install --cask paustint/tap/vein`, and `brew upgrade` for new versions.
 

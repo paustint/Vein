@@ -1,7 +1,7 @@
 namespace app
 
 /// The release version (scripts/version.sh reads it). vendor/ui/mac/vein_menu.inc has a fallback.
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.0.0"
 
 /// Rows kept from each result of a user query (SQL-07). The SQL itself is never rewritten.
 pub const QUERY_ROW_CAP: u64 = 1000
