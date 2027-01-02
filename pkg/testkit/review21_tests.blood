@@ -1,4 +1,4 @@
-/// Findings of the whole-codebase review of 2027-01-01 (tmp/reviews, summary in docs/LOG.md).
+/// Findings of the whole-codebase review of 2027-01-01 (tmp/reviews, summary in docs/archive/LOG.md).
 namespace testkit
 
 test "[SQL-11] W1 Find does not cut a character in two" {

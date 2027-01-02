@@ -1,5 +1,7 @@
 # Blood: what we learned (verified on 0.0.26 unless noted)
 
+A new note is a file of its own in `blood-notes/` (see its README), so that two branches never add to the same line.
+
 Read first: `~/.blood/default/share/skill/SKILL.md`, `blood guide <topic>`.
 Package sources with examples: `.local/blood-src/` (shallow clone of tag v0.0.26).
 

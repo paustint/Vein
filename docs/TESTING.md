@@ -27,7 +27,7 @@ Not part of `scripts/check.sh`.
   `test "[EDIT-04] a concurrent update is reported as a conflict" { ... }`.
   `scripts/trace.sh` fails if ROADMAP.md ticks an ID that no test names.
 - `scripts/vein-keys-test.sh` compiles the table of system chords, `scripts/native-test.sh` the stall watcher; both are part of `check.sh`.
-- `scripts/check.sh` is the one command; it must pass before work is called done. It runs everything, then
+- `scripts/check.sh` is the one command; it must pass, in CI, before work is merged. It runs everything, then
   lists what failed; the full output of each part is in `.local/check/`.
 - `check.sh` splits the test files into groups that run at once (`CHECK_JOBS=N`, by default half the cores and at most 6),
   balanced by the times of the last run (`scripts/test-shards.sh`). So no two test files may use one database
