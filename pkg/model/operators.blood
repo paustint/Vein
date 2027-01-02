@@ -1,0 +1,18 @@
+/// Which operator a statement the app writes compares with (SAFE).
+///
+/// A type without operators of its own in pg_catalog, such as varchar or an enum, is compared
+/// by those of another type. PostgreSQL takes an operator of exactly that type from any schema
+/// of the search path first, and it runs with the rights of whoever sent the statement. Such a
+/// comparison names pg_catalog. A type with its own operators is left as written: pg_catalog
+/// comes first for a built-in one, and an extension's are the ones that are meant.
+namespace model
+
+/// `op` as it is written for a column; `qualify` is the column's (see `catalog_compares`).
+pub fn operator(op: str, qualify: bool) -> str { if qualify { "operator(pg_catalog.$op)" } else { op.clone() } }
+
+/// An expression for a query of the catalog: whether the type `type_oid` is compared by
+/// operators of pg_catalog that are made for another type. A domain stands for its base type, and
+/// is always compared so: PostgreSQL looks for an operator of the domain itself first.
+pub fn catalog_compares(type_oid: str) -> str {
+    "exists (with recursive b as (select y.oid, y.typtype, y.typbasetype, y.typcategory from pg_catalog.pg_type y where y.oid = $type_oid union all select y.oid, y.typtype, y.typbasetype, y.typcategory from pg_catalog.pg_type y join b on y.oid = b.typbasetype where b.typtype = 'd') select from b where b.typtype <> 'd' and (b.oid < 16384::pg_catalog.oid or b.typtype in ('e', 'r', 'm', 'c') or b.typcategory = 'A') and (exists (select from b d where d.typtype = 'd') or not exists (select from pg_catalog.pg_operator o where o.oprname = '=' and o.oprnamespace = 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid and o.oprleft = b.oid and o.oprright = b.oid)))"
+}

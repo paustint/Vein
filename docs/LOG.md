@@ -251,6 +251,9 @@ A review by codex found the README promising a question before every write on pr
 The record sidebar has a switch over a table, Selected row or Referenced row (DATA-20), also in the … menu and the palette. The referenced row follows the
 selected cell, one read at a time on the catalog's connection, and is only read. The choice comes back after a restart.
 
+## 2027-01-01 security audit
+A deepsec audit gave 28 findings; all are fixed. Operators another database user plants in a schema of the search path are no longer run (checked by running the suite with such operators in every database), a restart takes TLS and read-only settings from the saved connection, the tools check the root certificate, psql's key left its arguments, and row values left the log.
+
 ## 2027-01-01 a faster check.sh
 `blood test` ran the 729 tests one at a time: 142 s on a busy Mac with warm caches, before the other checks. The whole of `check.sh` now takes 126 to 140 s there (one early run of 1,277 s was the machine, not the script). Now the files run in groups at once
 (`scripts/test-shards.sh`), beside the smaller checks, and every part runs even when one fails. `dbx_wait` slept its whole time while the host was looked up, 100 ms for

@@ -2,7 +2,9 @@ namespace sqltext
 
 /// How a column's text value is written in JSON, Markdown and SQL.
 @derive(Copy, Eq)
-pub enum ColumnKind { Text, Number, Bool, Json }
+/// `Real` is a number that a comparison must write in quotes: a bare literal is numeric,
+/// which a `real` is compared with as `double precision`, and few fractions survive that.
+pub enum ColumnKind { Text, Number, Real, Bool, Json }
 
 pub enum CopyError {
     NoColumns
@@ -90,7 +92,8 @@ priv fn push_field(mut out: std.bytes.Bytes, v: str, delimiter: u8) {
 
 /// How a value of the type with this oid is written when copied.
 pub fn kind_of_oid(type_oid: u32) -> ColumnKind {
-    if type_oid == 20 || type_oid == 21 || type_oid == 23 || type_oid == 26 || type_oid == 700 || type_oid == 701 || type_oid == 1700 { return .Number }
+    if type_oid == 20 || type_oid == 21 || type_oid == 23 || type_oid == 26 || type_oid == 701 || type_oid == 1700 { return .Number }
+    if type_oid == 700 { return .Real }
     if type_oid == 16 { return .Bool }
     if type_oid == 114 || type_oid == 3802 { return .Json }
     .Text
@@ -149,7 +152,7 @@ priv fn push_json_value(mut out: std.bytes.Bytes, value: Option<str>, kind: Colu
     match value {
         .None => out.push_str("null"),
         .Some(v) => {
-            if kind is .Number && is_json_number(v) {
+            if kind is .Number | .Real && is_json_number(v) {
                 out.push_str(v)
             } else if kind is .Bool && bool_word(v) is .Some(b) {
                 out.push_str(if b { "true" } else { "false" })
@@ -230,7 +233,7 @@ priv fn sql_value(value: Option<str>, kind: ColumnKind) -> str fails { NulByte }
     match value {
         .None => "NULL",
         .Some(v) => {
-            if kind is .Number && is_json_number(v) { return v.clone() }
+            if kind is .Number | .Real && is_json_number(v) { return v.clone() }
             if kind is .Bool && bool_word(v) is .Some(b) { return if b { "TRUE" } else { "FALSE" } }
             quote_literal(v)?
         },
@@ -310,9 +313,12 @@ pub fn copy_update(table: TableRef, columns: Vec<str>, kinds: Vec<ColumnKind>, r
     std.text.join(lines, "\n")
 }
 
+/// The kind a value is written as where it is compared.
+priv fn compared(kind: ColumnKind) -> ColumnKind { if kind is .Real { .Text } else { kind } }
+
 priv fn predicate(name: str, value: Option<str>, kind: ColumnKind) -> str fails { NulByte } {
     if value is .None { return "$name IS NULL" }
-    let v = sql_value(value, kind)?
+    let v = sql_value(value, compared(kind))?
     "$name = $v"
 }
 
@@ -323,7 +329,7 @@ pub fn copy_in_list(kinds: Vec<ColumnKind>, rows: Vec<Vec<Option<str>>>, column:
     for r in 0..rows.len() {
         if column >= rows[r].len() { fail CopyError.NoSuchColumn { index: column } }
         if rows[r][column] is .Some(_) {
-            values.push(sql_value(rows[r][column], kind_of(kinds, column))?)
+            values.push(sql_value(rows[r][column], compared(kind_of(kinds, column)))?)
         }
     }
     if values.is_empty() { return "(NULL)" }
@@ -362,7 +368,7 @@ pub fn copy_markdown(columns: Vec<str>, kinds: Vec<ColumnKind>, rows: Vec<Vec<Op
     for c in columns { push_markdown_cell(mut out, c) }
     out.push_str("\n|")
     for i in 0..columns.len() {
-        out.push_str(if kind_of(kinds, i) is .Number { " ---: |" } else { " --- |" })
+        out.push_str(if kind_of(kinds, i) is .Number | .Real { " ---: |" } else { " --- |" })
     }
     for r in 0..rows.len() {
         out.push_str("\n|")

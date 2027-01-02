@@ -451,12 +451,17 @@ priv fn rename_scratch(h: host.Host, win: u64, from: str, to: str, mut out: Vec<
     let done = false
     let folder = app.folder_of(to)
     if !folder.is_empty() { make_dirs("${h.scratch_dir}/${folder[0..folder.len() - 1]}") }
-    if !exists(target) {
+    if !exists(target) || only_case("${h.scratch_dir}/$from", target) {
         let r = try std.sys.Fs.rename("${h.scratch_dir}/$from", target)
         done = r is .Ok(_)
     }
     if done { out.push(app.Msg { win, act: .ScratchRenamed { from: from.clone(), to: to.clone() } }) }
     else { out.push(app.Msg { win, act: .Status { text: "Could not rename $from to $to" } }) }
+}
+
+/// Whether the two names are one file to a volume that does not tell cases apart.
+priv fn only_case(from: str, to: str) -> bool needs { std.sys.Fs } {
+    std.text.ascii_lower_str(from.clone()) == std.text.ascii_lower_str(to.clone()) && stamp_of(from) == stamp_of(to)
 }
 
 /// Tells one file, as it was last written, from every other that ever had its name.
@@ -490,7 +495,7 @@ priv fn rename_folder(h: host.Host, win: u64, from: str, to: str, mut out: Vec<a
     if !app.safe_parts(from) || !app.safe_parts(to) || to.starts_with("$from/") { return }
     let target = "${h.scratch_dir}/$to"
     let done = false
-    if !exists(target) {
+    if !exists(target) || only_case("${h.scratch_dir}/$from", target) {
         let parent = app.folder_of(to)
         if !parent.is_empty() { make_dirs("${h.scratch_dir}/${parent[0..parent.len() - 1]}") }
         let r = try std.sys.Fs.rename("${h.scratch_dir}/$from", target)
@@ -641,6 +646,10 @@ priv fn carry_out(mut h: host.Host, move effect: app.Effect, mut out: Vec<app.Ms
             }
             if !creates.is_empty() && !replace && exists(expand(h, creates)) {
                 out.push(app.Msg { win, act: .DumpExists { run } })
+                return
+            }
+            if missing_tool_root(h, env) is .Some(path) {
+                out.push(app.Msg { win, act: .ToolDone { run, ok: false, output: "the SSL root certificate file $path does not exist" } })
                 return
             }
             let target = if creates.is_empty() { "" } else { follow(expand(h, creates)) }
@@ -811,9 +820,21 @@ priv fn missing_root(conninfo: str) -> Option<str> needs { std.sys.Fs } {
         i += 1
     }
     path.push(conninfo[start..i])
-    // `system` is libpq's word for the platform's own store.
-    // A link to nothing is no certificate either.
-    if path.is_empty() || path == "system" || exists(follow(path)) { .None } else { .Some(move path) }
+    if root_is_missing(path) { .Some(move path) } else { .None }
+}
+
+/// `system` is libpq's word for the platform's own store. A link to nothing is no
+/// certificate either.
+priv fn root_is_missing(path: str) -> bool needs { std.sys.Fs } { !path.is_empty() && path != "system" && !exists(follow(path)) }
+
+/// The same for what a tool is given in its environment.
+priv fn missing_tool_root(h: host.Host, env: Vec<str>) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    for e in env {
+        if !e.starts_with("PGSSLROOTCERT=") { continue }
+        let path = expand(h, e[14..e.len()].clone())
+        if root_is_missing(path) { return .Some(move path) }
+    }
+    .None
 }
 
 /// `~/` is the shell's doing, and no shell reads these.
@@ -929,7 +950,8 @@ feed() {
   if [ -e "$0.cut" ]; then rm -f "$0.cut"; return 1; fi
   tail -c "$c" "$f" | tail -c +$((d + 1))
 }
-{ if feed; then printf '\n%s\n%s;\n' "$semi" "$e"; else printf '\n\\.\nselect 1/0;\n'; fi; } | run "$@" "--command=\\restrict $k" --file=- --command=commit
+# The key goes down the pipe: other users of the machine can read a program's arguments.
+{ printf '\\restrict %s\n' "$k"; if feed; then printf '\n%s\n%s;\n' "$semi" "$e"; else printf '\n\\.\nselect 1/0;\n'; fi; } | run "$@" --file=- --command=commit
 s=$?
 # With autocommit off, nothing else can have been saved.
 if [ $s != 0 ] && grep -qx COMMIT "$0.out"; then echo "the file committed a transaction of its own"; fi
@@ -1093,10 +1115,62 @@ priv fn watch_tunnels(mut h: host.Host, mut out: Vec<app.Msg>) needs { std.sys.F
     }
 }
 
+/// Of longer output, this much of its start and of its end is kept.
+priv const KEPT_END: u64 = 8_388_608
+
+/// What a program said. It says what happened to the data, so it is never dropped: bytes
+/// that are no text are shown as `?`, and of very long output the middle is left out.
+priv fn read_output(path: str) -> str needs { std.sys.Fs } {
+    let len = size_of(path).0
+    if len <= MAX_FILE {
+        let data = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
+        return match data { .Ok(b) => lossy(b.view_of()), .Err(_) => "" }
+    }
+    let first = read_part(path, 0, KEPT_END)
+    let last = read_part(path, len - KEPT_END, KEPT_END)
+    "${lossy(first.view_of())}\n… output left out …\n${lossy(last.view_of())}"
+}
+
+priv fn read_part(path: str, from: u64, count: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.new()
+    let _ = try part_into(path, from, count, mut bytes)
+    bytes
+}
+
+priv fn part_into(path: str, from: u64, count: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    while into.len() < count {
+        if std.sys.Fs.read_at(fd, from + into.len(), count - into.len(), mut into)? == 0 { break }
+    }
+}
+
+/// Text, line by line: a line that is not UTF-8 keeps what of it is ASCII.
+priv fn lossy(bytes: [u8]) -> str {
+    let out = ""
+    let start: u64 = 0
+    while start < bytes.len() {
+        let end = start
+        while end < bytes.len() && bytes[end] != '\n' { end += 1 }
+        if end < bytes.len() { end += 1 }
+        match try std.text.from_utf8(bytes[start..end].to_vec()) {
+            .Ok(line) => out.push(line)
+            .Err(_) => {
+                let plain = std.bytes.Bytes.with_capacity(end - start)
+                for i in start..end { plain.push_byte(if bytes[i] < 128 { bytes[i] } else { '?' }) }
+                let line = plain.to_str() ?? ""
+                out.push(line)
+            }
+        }
+        start = end
+    }
+    out
+}
+
 /// The exit status and output of a finished script, removing its files.
 priv fn collect(prefix: str) -> Option<(bool, str)> needs { std.sys.Fs } {
     let .Some(status) = read("$prefix.status") else { return .None }
-    let output = read("$prefix.out") ?? ""
+    let output = read_output("$prefix.out")
     let _ = try std.sys.Fs.remove("$prefix.status")
     let _ = try std.sys.Fs.remove("$prefix.out")
     let _ = try std.sys.Fs.remove("$prefix.stop")

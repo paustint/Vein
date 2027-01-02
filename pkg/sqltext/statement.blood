@@ -310,7 +310,10 @@ pub fn only_plans(sql: str) -> bool {
 priv fn alter_drops(words: Vec<Word>) -> bool {
     for i in 0..words.len() {
         if words[i].text == "drop" && words[i].depth == 0 {
-            let harmless = word_is(words, i + 1, "default") || word_is(words, i + 1, "not") || word_is(words, i + 1, "identity") || word_is(words, i + 1, "expression")
+            // IDENTITY and EXPRESSION may name a column, and COLUMN may be left out: they
+            // are a property only after `ALTER [COLUMN] name`.
+            let of_column = i >= 2 && (word_is(words, i - 2, "alter") || (i >= 3 && word_is(words, i - 2, "column") && word_is(words, i - 3, "alter")))
+            let harmless = word_is(words, i + 1, "default") || word_is(words, i + 1, "not") || (of_column && (word_is(words, i + 1, "identity") || word_is(words, i + 1, "expression")))
             if !harmless { return true }
         }
     }

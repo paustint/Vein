@@ -57,7 +57,7 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 ## Known limits
 - The tests use fixed ports (54329 to 54331), so only one checkout can run `check.sh` at a time.
 - On the Mac: a restore test in `review9_tests` fails now and then, and four dump/restore tests fail when `pg_dump` is version 19.
-- Deferred by the review of 2027-01-01, each its own change: rows of an inheritance child that share a key, key text that depends on DateStyle, a column's type modifier at Apply, the Keychain account string, RLS and view options in Copy DDL, secrets in `options` and startup SQL, exports that race for one file, and a query past its row cap that is read to the end.
+- Deferred by the review of 2027-01-01, each its own change: rows of an inheritance child that share a key, key text that depends on DateStyle, a column's type modifier at Apply, the Keychain account string, secrets in `options` and startup SQL, exports that race for one file, and a query past its row cap that is read to the end.
 - Query export streams the full result only for a single read-only statement; otherwise the rows kept.
 - A table export without a sort has no `ORDER BY`.
 - In manual commit, `commit; delete ...` run as one batch autocommits the delete (production asks first).
@@ -102,6 +102,9 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - Which SSL mode a session really negotiated is not shown, and connections saved before keep the mode they had.
 - pg_dump and friends older than 16 do not know `sslrootcert=system`; no test covers what they are told where no certificate is named.
 - Large cells and wide sparse JSON files have no memory limit. See the Outcome of the bug hunt for the hardening left open.
+
+## Security audit of 2027-01-01
+All 28 deepsec findings are fixed (tests in `testkit/review22_tests.blood` and beside the code). Copy DDL now keeps view options, row-level security and policies. Foreign-key previews of extension types keep the search path's operators.
 
 ## Next
 1. One table in two tabs, the last of the gaps list (ROADMAP M8).

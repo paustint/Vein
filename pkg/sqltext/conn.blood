@@ -85,6 +85,8 @@ pub fn parse_postgres_url(url: str) -> ConnParams fails { UrlError } {
         }
     }
 
+    if p.host.contains(",") { fail UrlError { fault: .MultipleHosts } }
+
     if authority_end < query_at {
         p.dbname = percent_decode(rest[authority_end + 1..query_at])?
     }

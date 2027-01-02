@@ -33,8 +33,17 @@ done
 cp "$src/LICENSE" "$new/LICENSE"
 cp -R "$root/vendor/patches" "$new/patches"
 cp "$root/vendor/README.md" "$new/README.md"
-rm -rf "$root/vendor"
-mv "$new" "$root/vendor"
+# The old tree is moved aside, and put back if the new one does not arrive.
+old="$root/.vendor-old.$$"
+mv "$root/vendor" "$old"
+if ! mv "$new" "$root/vendor"; then
+  rm -rf "$root/vendor"
+  mv "$old" "$root/vendor"
+  trap - EXIT
+  echo "vendor/ is unchanged. The rebuilt tree is in $new" >&2
+  exit 1
+fi
 trap - EXIT
+rm -rf "$old"
 chmod 755 "$root/vendor"
 echo "vendor/ rebuilt. Now: rm package.lock && blood pkg lock && blood check"

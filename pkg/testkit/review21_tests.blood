@@ -11,7 +11,7 @@ test "[DATA-09] W2 a foreign key knows what kind of table it points at" {
     provide { pq.Libpq, std.sys.Host } {
         dl_seed("dbx_w2_kind", "create table plain(id int primary key); create table parted(id int primary key) partition by range (id); create table child(id int primary key, a int references plain(id), b int references parted(id))")
         let oid = model.cell(testkit.query("dbx_w2_kind", "select 'child'::regclass::oid::text").rows[0], 0)
-        let keys = model.parse_foreign_keys(testkit.query("dbx_w2_kind", model.FOREIGN_KEYS_SQL, [.Some(oid)]))
+        let keys = model.parse_foreign_keys(testkit.query("dbx_w2_kind", model.foreign_keys_query(), [.Some(oid)]))
         assert keys.len() == 2
         for k in keys { assert k.kind == (if k.table == "parted" { "p" } else { "r" }) }
         dl_drop("dbx_w2_kind")
