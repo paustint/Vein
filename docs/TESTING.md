@@ -27,7 +27,15 @@ Not part of `scripts/check.sh`.
   `test "[EDIT-04] a concurrent update is reported as a conflict" { ... }`.
   `scripts/trace.sh` fails if ROADMAP.md ticks an ID that no test names.
 - `scripts/vein-keys-test.sh` compiles the table of system chords, `scripts/native-test.sh` the stall watcher; both are part of `check.sh`.
-- `scripts/check.sh` is the one command; it must pass before work is called done.
+- `scripts/check.sh` is the one command; it must pass before work is called done. It runs everything, then
+  lists what failed; the full output of each part is in `.local/check/`.
+- `check.sh` splits the test files into groups that run at once (`CHECK_JOBS=N`, by default half the cores and at most 6),
+  balanced by the times of the last run (`scripts/test-shards.sh`). So no two test files may use one database
+  or role (the script refuses a shared `dbx_` name), and a test may not count on a statement being quick: hold it
+  with a lock or a long `pg_sleep` that is stopped. `pkg/perf` and `native-test.sh` measure time and run last, alone.
+- While working: `scripts/check.sh --quick`, 4 to 8 s. It runs the tests of what is not committed yet: changed test files, the tests
+  beside changed code, and `e2e_tests.blood`. It cannot tell which other UI tests a change in `pkg/app` concerns, so name those:
+  `scripts/check.sh --quick pkg/testkit/related_tests.blood`, or `--quick -k '[DATA-20]'`. `--slowest 10` says where the time goes.
 - UI assertions go through events and visible text, not just direct state pokes.
 - After changing state outside an input event, call `w.invalidate()` before repainting.
 - Keep `app` (Runner glue) thin: `Runner` cannot open windows on a Linux box without

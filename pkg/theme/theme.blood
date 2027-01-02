@@ -200,11 +200,13 @@ pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, which: theme.Icon, ink: u32, siz
     // Lucide's stroke is 2 of 24; a little lighter reads better at 16 points.
     let st = ui.canvas.StrokeStyle { width: std.f32.max(size / 24.0 * 1.9, 1.15), ink: theme.rgb(ink), caps: ui.CAP_ROUND }
     v.canvas_static(key, ui.Size.new(size, size)) { mut c =>
+        // Bound once: a debug build copies the whole table each time the constant is named.
+        let points = OUTLINES
         while n < end {
-            let a = ui.canvas.Pt.new(OUTLINES[n].to_f32() * k, OUTLINES[n + 1].to_f32() * k)
-            let m = ui.canvas.Pt.new(OUTLINES[n + 2].to_f32() * k, OUTLINES[n + 3].to_f32() * k)
-            let b = ui.canvas.Pt.new(OUTLINES[n + 4].to_f32() * k, OUTLINES[n + 5].to_f32() * k)
-            if OUTLINES[n] + OUTLINES[n + 4] == OUTLINES[n + 2] * 2 && OUTLINES[n + 1] + OUTLINES[n + 5] == OUTLINES[n + 3] * 2 { c.line(a, b, st) }
+            let a = ui.canvas.Pt.new(points[n].to_f32() * k, points[n + 1].to_f32() * k)
+            let m = ui.canvas.Pt.new(points[n + 2].to_f32() * k, points[n + 3].to_f32() * k)
+            let b = ui.canvas.Pt.new(points[n + 4].to_f32() * k, points[n + 5].to_f32() * k)
+            if points[n] + points[n + 4] == points[n + 2] * 2 && points[n + 1] + points[n + 5] == points[n + 3] * 2 { c.line(a, b, st) }
             else { c.quad_bezier(a, m, b, st) }
             n += 6
         }

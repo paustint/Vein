@@ -9,8 +9,9 @@ for id in $(grep -oE "^\| $ids " "$ROOT/docs/spec/PRODUCT.md" | grep -oE "$ids")
   grep -qE "\[.\] $id\b" "$ROOT/docs/ROADMAP.md" || { echo "trace: $id is in the spec but not the roadmap"; fail=1; }
 done
 done_ids=$(grep -oE "\[x\] $ids" "$ROOT/docs/ROADMAP.md" | grep -oE "$ids" || true)
+named=$(grep -rhoE "test \"\[$ids\]" --include='*.blood' --exclude-dir=.local --exclude-dir=poc "$ROOT" | grep -oE "$ids" | sort -u)
 for id in $done_ids; do
-  grep -rqE "test \"\[$id\]" --include='*.blood' --exclude-dir=.local --exclude-dir=poc "$ROOT" \
+  grep -qx "$id" <<<"$named" \
     || { echo "trace: $id is ticked but no test names it"; fail=1; }
 done
 [ $fail = 0 ] && echo "trace ok ($(echo $done_ids | wc -w) done)"

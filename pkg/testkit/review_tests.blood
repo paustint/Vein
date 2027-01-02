@@ -244,8 +244,10 @@ test "[EDIT-04] an apply of many changes says how far it is, and can be stopped 
         rv_until(mut t, "dbx_rv_progress", rv_blocked("dbx_rv_progress"))
         t.pump()
         assert t.shows("Applying 4 of 5…") && t.w.rect_of(testkit.pending("review")).is_none()
-        t.hold = false
+        // Still held: the press would otherwise wait for the blocked statement, for 20 s.
         t.click(testkit.pending("stop"))
+        t.hold = false
+        t.pump()
         assert !t.shows("Applying") && rv_staged(t) == 5 && t.shows("5 changes")
         let _ = other.run("rollback")
         assert rv_value("dbx_rv_progress", "select count(*) from shop.item where name like 'new%'") == "0"

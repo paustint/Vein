@@ -148,3 +148,4 @@
 | 144 | 2027-01-01 | A restored window takes what guards a session from the saved connection of its name, and does not reconnect when that one leads elsewhere | The copy in session.json may be older | |
 | 145 | 2027-01-01 | psql's `\restrict` key is its first line of input, not an argument | Other users of the machine can read arguments | psql error line numbers count that line |
 | 146 | 2027-01-01 | DETAIL and CONTEXT of data and constraint errors, and of statements sent with values, are not logged | They quote row values | The result shown still has them |
+| 147 | 2027-01-01 | `check.sh` splits the test files into groups, each a `blood test` in a slot of its own, and runs what measures time last, alone | `blood test` runs tests that reach C code one at a time, and they mostly wait | Blood runs them in parallel itself |

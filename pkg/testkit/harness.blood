@@ -27,6 +27,8 @@ pub struct Harness {
     pub hold: bool = false
     /// Hear nothing from the database, however long it has had to answer.
     pub unheard: bool = false
+    /// What the database said while nothing was heard: sending a statement can read an answer too.
+    priv kept: Vec<app.Msg> = []
     /// The time of the last press made with `press_with`.
     pub presses: u64 = 1_000_000_000
 }
@@ -82,7 +84,7 @@ priv fn Harness.deliver(mut t: testkit.Harness, move msg: app.Msg) {
 pub fn Harness.pump(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     for _ in 0..60 {
         let effects = t.s.app.take_effects()
-        let msgs: Vec<app.Msg> = []
+        let msgs: Vec<app.Msg> = if t.unheard { [] } else { std.mem.replace(mut t.kept, []) }
         let platform: Vec<app.Effect> = []
         for e in move effects { t.host.perform(move e, mut msgs, mut platform) }
         for p in move platform {
@@ -130,7 +132,9 @@ pub fn Harness.pump(mut t: testkit.Harness) needs { pq.Libpq, std.sys.Fs, std.sy
             }
         }
         if msgs.is_empty() && t.s.app.ctx.outbox.is_empty() { break }
-        for m in move msgs { t.deliver(move m) }
+        for m in move msgs {
+            if t.unheard && m.act is .Db { .. } { t.kept.push(move m) } else { t.deliver(move m) }
+        }
     }
     t.paint()
 }
