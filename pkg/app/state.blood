@@ -599,6 +599,9 @@ pub struct Win {
     /// Origin shown in the log panel; empty for all (LOG-02).
     pub log_origin: str = ""
     pub status: str = ""
+    /// The message the clock was last started for, and which start that was.
+    pub status_seen: str = ""
+    pub status_no: u64 = 0
     pub picked: Option<app.Picked> = .None
     pub palette: Option<app.Palette> = .None
     pub show_record: bool = false
@@ -878,6 +881,7 @@ pub enum Act {
     HintOff
     ToastOff
     ToastGone { no: u64 }
+    StatusGone { no: u64 }
     /// Reads one table again, its columns and keys too.
     RefreshTable { rel: model.Relation }
     /// `account` says whose password it is: the form may have moved on.

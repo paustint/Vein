@@ -274,6 +274,10 @@ Three more came up on the small macOS runner: F2 (the cancel went out after the 
 and the TLS tests (OpenSSL 1.1 made an invalid CA). The PERF budgets are tagged `perf` and run alone, in a release build:
 in debug the runner needed 92 ms for a frame that takes 1 ms in release.
 
+## 2027-01-01 status messages time out
+A confirmation or a passing refusal leaves the status bar after 5 s (WIN-19). Errors, unknown outcomes, progress and connection states stay. Tests ran against the
+Postgres and sshd of another worktree, so the TLS and SSH tests could not pass; `check.sh` was not run.
+
 ## 2027-01-02 releases from GitHub Actions
 One run of `release.yml` takes a release from the version to the cask, with one approval before it is published (RELEASING.md). `scripts/release.sh` starts and follows it.
 `homebrew.yml` became its last job, as a release published with the workflow token starts no other workflow. A first version in Blood that did the steps from the desk was dropped.

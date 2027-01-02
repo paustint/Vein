@@ -23,6 +23,7 @@ A new window shows saved connections on the left and the connection form on the 
 - **Test connection:** Connects with the settings in the form and reports the server version or the error. **Stop testing** aborts it. **Cancel** aborts a connection attempt.
 - **Lost connections:** A bar above the page shows the server's error and whether an open transaction was rolled back. Idle connections are checked as well. Press **Reconnect** to continue. Staged edits and query text are kept.
 - **Copying text:** Drag over an error message, the SQL shown in a dialog, a query plan or the dump command to select it, then press `⌘C`. `⌘A` selects all of it and a double click selects a word. Every error also has a copy button.
+- **Status bar messages:** Confirmations clear after 5 seconds. Errors stay until another message replaces them.
 
 ### Windows and databases
 

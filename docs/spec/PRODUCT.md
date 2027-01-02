@@ -50,6 +50,7 @@ A requirement is done only when a test named with its ID passes (see ../TESTING.
 | WIN-16 | P1 | Back and forward through the tabs that were in front, by cmd-[ and cmd-] |
 | WIN-17 | P1 | A .sql file opens from Finder or the Dock; .sql, .csv, .tsv and .json files can be dropped on a window |
 | WIN-18 | P1 | Error messages, the SQL shown in dialogs, query plans and the dump command are selected with the pointer and copied with cmd-C; cmd-A selects all of one, a double click a word |
+| WIN-19 | P1 | A confirmation or a passing refusal leaves the status bar after five seconds; errors, unknown outcomes and connection states stay |
 
 ## Catalog browsing (CAT)
 | ID | P | Requirement |

@@ -1,0 +1,36 @@
+namespace testkit
+
+/// As the timer that was started for the message now in the status bar would.
+priv fn sb_expire(mut t: testkit.Harness, no: u64) {
+    let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+    app.update(mut t.s.app, app.Msg { win: t.s.win, act: .StatusGone { no } }, mut cmds)
+    t.paint()
+}
+
+test "[WIN-19] a confirmation leaves the status bar, and an error stays" {
+    provide { pq.Libpq, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vein")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let t = testkit.start(dir.join(".")?)
+        defer t.close()
+        fb_save(mut t, "local", testkit.PASSWORD)
+        let url = app.saved_id(0).child("tools").child("url")
+        t.click(url)
+        assert t.shows("Copied the URL, without the password")
+        let first = t.s.app.windows[0].status_no
+        sb_expire(mut t, first)
+        assert !t.shows("Copied the URL, without the password")
+        // Copied again, it is there for its whole time: the earlier clock does not end it.
+        t.click(url)
+        let second = t.s.app.windows[0].status_no
+        t.click(url)
+        sb_expire(mut t, second)
+        assert t.shows("Copied the URL, without the password")
+        sb_expire(mut t, t.s.app.windows[0].status_no)
+        assert !t.shows("Copied the URL, without the password")
+        let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+        app.update(mut t.s.app, app.Msg { win: t.s.win, act: .Status { text: "Could not save preferences" } }, mut cmds)
+        sb_expire(mut t, t.s.app.windows[0].status_no)
+        assert t.shows("Could not save preferences")
+    }
+}
