@@ -57,7 +57,7 @@ pub struct Sidebar {
     pub search_job: u64 = 0
     /// The match the arrows went to; none until they are used, and then Enter opens the first.
     pub match_at: Option<u64> = .None
-    /// The table under the keyboard cursor, by oid, when it is on one of an open schema's.
+    /// The table under the keyboard cursor, by name, when it is on one of an open schema's.
     pub cursor_rel: str = ""
     pub show_system: bool = false
     /// The Queries library is shown instead of the database.
@@ -971,6 +971,7 @@ pub enum Act {
     SearchOpen
     FocusSearch
     ToggleSchema { oid: str }
+    RevealRelation { rel: model.Relation }
     OpenRelation { rel: model.Relation }
     ToggleSystem
     /// The wheel over the sidebar's list, `dy` points down, the list `view_h` tall.

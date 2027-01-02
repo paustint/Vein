@@ -165,3 +165,4 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - A simple-protocol message with no statement in it (a comment, a lone `;`) answers `PGRES_EMPTY_QUERY` (0), which has no error fields.
 - Postgres: `order by "id"` means an output column of that name before the table's: with `select "id"::text` the rows sort as text. Qualify it (`r."id"`).
 - `blood test` in two copies of the tree at once: the second waits for the first.
+- Postgres: an unqualified operator is resolved by exact argument types across the whole search path first: `name !~ 'x'`, `oid = 0`, `oid = to_regclass(..)`, `varchar = $1`. Cast to a pair pg_catalog has, or write `operator(pg_catalog.=)`.

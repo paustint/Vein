@@ -71,6 +71,7 @@ typedef struct {
     int delay_ms;
     char notices[8192];
     size_t n_notices;
+    int notices_full;  // one did not fit: none is added until they are taken
     unsigned heard, asked;  // notices so far, and when input came during a COPY
     int64_t input_ms;
     int broken;  // a write failed: the connection is no use any more
@@ -94,7 +95,13 @@ static char *dupz(const uint8_t *p, size_t n) {
 static void on_notice(void *arg, const char *msg) {
     Conn *h = arg;
     size_t n = strlen(msg), room = sizeof h->notices - h->n_notices;
-    if (n > room) n = room;
+    if (h->notices_full) room = 0;
+    if (n > room) {
+        n = room;
+        // Not through a character: half of one would make all of the text unreadable.
+        while (n > 0 && ((unsigned char)msg[n] & 0xC0) == 0x80) n--;
+        h->notices_full = 1;
+    }
     memcpy(h->notices + h->n_notices, msg, n);
     h->n_notices += n;
     h->heard++;
@@ -165,7 +172,7 @@ uint64_t dbx_error(uint64_t p, uint8_t *b, size_t cap) { CONN; return resolving(
 uint64_t dbx_take_notices(uint64_t p, uint8_t *b, size_t cap) {
     CONN;
     uint64_t n = out(h->notices, h->n_notices, b, cap);
-    if (n <= cap) h->n_notices = 0;
+    if (n <= cap) { h->n_notices = 0; h->notices_full = 0; }
     return n;
 }
 // params: repeated [i32 little-endian length, -1 for NULL][bytes]

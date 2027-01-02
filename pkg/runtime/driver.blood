@@ -98,6 +98,15 @@ pub fn redact(sql: str) -> str {
     let done: u64 = 0
     let after_keyword = false
     for t in sqltext.tokenize(sql) {
+        // With standard_conforming_strings off a backslash may take the closing quote
+        // along: where the literal ends is not known, so nothing after it is written.
+        let first = sql.byte(t.start)
+        if t.kind is .Str && (first == '\'' || first == 'n' || first == 'N') && sql[t.start..t.end].contains("\\") {
+            let before = sql[done..t.start].clone()
+            out.push(before)
+            out.push("***")
+            return move out
+        }
         let gap = sql[done..t.start].clone()
         out.push(gap)
         done = t.end
@@ -118,6 +127,19 @@ pub fn redact(sql: str) -> str {
     let rest = sql[done..sql.len()].clone()
     out.push(rest)
     out
+}
+
+/// What of a server's error is written to the log. A data or constraint error (class 22
+/// and 23) quotes the values of the row, as can any error of a statement that was sent
+/// with `values` apart from its text: none of those are logged.
+pub fn loggable(e: dbcore.PgError, values: bool) -> str {
+    let data = e.sqlstate.starts_with("22")
+    if !values && !data && !e.sqlstate.starts_with("23") { return e.report() }
+    if !data { return e.message.trim().clone() }
+    // `invalid input syntax for type integer: "…"`
+    let quoted: Option<u64> = try e.message.find(": \"")
+    if quoted is .Some(at) { return "${e.message[0..at]}: ***" }
+    e.message.trim().clone()
 }
 
 /// Whether the statement may hold a password; its server messages may then quote it.
@@ -722,7 +744,7 @@ priv fn finish(mut d: runtime.Driver, i: u64, move results: Vec<dbcore.ResultSet
         rows
         sqlstate: match failure { .Some(e) => e.sqlstate.clone(), .None => "" }
         error: match failure {
-            .Some(e) => if runtime.sensitive(job.statement.sql) { "(hidden: the statement may hold a password)" } else if runtime.sensitive(e.message) { "(hidden: the error may hold a password)" } else if runtime.sensitive(e.report()) { e.message.clone() } else { e.report() }
+            .Some(e) => if runtime.sensitive(job.statement.sql) { "(hidden: the statement may hold a password)" } else if runtime.sensitive(e.message) { "(hidden: the error may hold a password)" } else if runtime.sensitive(e.report()) { e.message.clone() } else { runtime.loggable(e, job.statement.params.is_some() || job.statement.import.is_some()) }
             .None => ""
         }
     }

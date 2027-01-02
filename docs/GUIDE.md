@@ -10,6 +10,7 @@ A new window shows saved connections on the left and the connection form on the 
 
 - **Saved connections:** Click a saved connection to load it into the form with its password from the system keychain. Double-click it to connect. **Save** updates the loaded entry, also after a rename. Hover over an entry for **Duplicate**, **Copy URL** (without the password), and **Delete**. Click **+ New** for a blank form. The search field matches name, folder, host, database, and environment.
 - **Unsaved form edits:** Selecting another connection keeps the edits you made to the first one until the window closes. Select it again to continue, or press **Discard edits**. If an entry or its password was changed in another window, **Save** reports it and overwrites only when pressed again.
+- **Fill from URL keeps** the name, environment, read-only setting, folder, colour, startup SQL and SSH tunnel of the form.
 - **Fill from URL:** Paste a `postgres://` or `postgresql://` URL into **Connection URL** and press `Enter` or **Fill in**. Other supported libpq parameters (`options`, `connect_timeout`, `sslcert`, `sslkey`, `channel_binding`, and so on) are kept and listed below the field, with **Drop those settings** to remove them. Unsupported parameters are reported. Without `sslmode` in the URL, a stronger mode already in the form is kept; a URL that lowers it is reported. `ssl=true` means `require` unless the URL names a stronger mode. A URL with contradicting SSL settings is refused.
 - **Fields:** `Enter` in any field connects. **Colour** tags the connection. **Read-only** connects with `default_transaction_read_only=on` and disables editing.
 - **Password:** The eye icon shows or hides the password. While it is hidden, an edit that cannot be matched to the text clears the field; the form reports it, and the keychain keeps the saved password.
@@ -27,7 +28,7 @@ A new window shows saved connections on the left and the connection form on the 
 
 - **Connection menu:** Click the connection name in the title bar to refresh (`⌘R`), copy the connection URL, open **Query history** (`⌘Y`) or the **Statement log** (`⇧⌘L`), fold the sidebar (`⌘\`), open a new window (`⌘N`), or disconnect. It also lists the server's databases and your saved connections.
 - **Switching databases:** Click a database to open it in this window, or its **+** to open it in a new one. Staged edits, unsaved text, and open transactions are guarded as on disconnect. A saved connection opens in a new window. In the command palette: **Switch to database**, **Open database**, **Open connection**.
-- **Restore:** After a restart Vein restores windows, tabs, filters, sort order, and `WHERE` clauses. Restored `WHERE` clauses run read-only.
+- **Restore:** After a restart Vein restores windows, tabs, filters, sort order, and `WHERE` clauses. Restored `WHERE` clauses run read-only. A restored window takes SSL mode, read-only, environment and startup SQL from the saved connection.
 - **Sidebar width:** Drag its edge. Double-click the edge to reset it.
 
 ---
@@ -42,7 +43,7 @@ The **Database | Queries** switch at the top of the sidebar selects the catalog 
 - **Pin and hide:** Hover over a schema for its **Pin** and **Hide** icons. The **…** button beside **SCHEMAS** has **Show hidden**, **Pinned only**, **System schemas**, **Unhide all**, and **Refresh schemas**. With a filter typed it also has **Pin all that match** and **Hide all that match**.
 - **Refresh:** Hover over a schema or table and click its refresh icon to reload it. **Refresh schemas** reloads the list and every open schema.
 - **Command palette (`⌘P`):** Finds tables, schemas, saved `.sql` files, and commands. System tables are excluded. On a schema, `⌘Enter` pins it and `⌘Backspace` hides it.
-- **Context menus:** Right-click a schema, table, view, function, tab, query file, row, or column header. From the keyboard, use **Row menu…**, **Table menu…**, or **Schema menu…** in the command palette. Read-only connections show no commands that write.
+- **Context menus:** Right-click a schema, table, view, function, tab, query file, row, or column header. A table tab's menu and the command palette have **Reveal in sidebar**; a partition has no row there. From the keyboard, use **Row menu…**, **Table menu…**, or **Schema menu…** in the command palette. Read-only connections show no commands that write.
 - **New:** Opens a query tab with a template for a table, view, materialized view, function, or procedure. **Schema…** asks for a name.
 - **Definitions:** **Open definition** opens the `CREATE OR REPLACE` statement of a function, procedure, or view in a query tab, with schema-qualified names. **Open DDL** builds the `CREATE TABLE` statement of a table from the catalog.
 - **Rename, drop, truncate:** The dialog shows the exact statement. It runs in a block that locks the object and rolls back if the object was replaced since you opened the menu. `CASCADE` is added only when ticked. **Truncate** lists inheriting tables and partitions and includes them only when ticked. If `CASCADE` would remove a table or column that is not listed, the statement is refused. Production connections ask twice. In a `REPEATABLE READ` or `SERIALIZABLE` transaction these commands are refused.
@@ -108,7 +109,7 @@ The status bar shows `Idle`, `IN TRANSACTION` or `TRANSACTION FAILED` with the t
 
 - **Auto commit and manual commit:** Click the mode in the status bar to change it. In manual commit, Vein sends `BEGIN` before each statement that does not manage transactions itself, including `SELECT`. The transaction stays open until you press **Commit** or **Roll back**.
 - **Manual control:** **Begin**, **Commit**, and **Roll back** are in the status bar and the command palette. After an error, roll back before running further statements.
-- **Confirmation:** Closing a tab or window with staged edits, unsaved text, or an open transaction asks first, as does quitting. Disconnecting is refused while a transaction is open. `UPDATE` and `DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER … DROP`, and every statement that writes on **Production** ask before running. A write made inside a function is not detected.
+- **Confirmation:** Closing a tab or window with staged edits, unsaved text, or an open transaction asks first, as does quitting. Disconnecting is refused while a transaction is open. `UPDATE` and `DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER … DROP`, and every statement that writes on **Production** ask before running. A write made inside a function is not detected. Closing a window or quitting during a dump or restore asks first and stops it.
 
 ---
 

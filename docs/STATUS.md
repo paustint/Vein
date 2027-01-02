@@ -3,7 +3,7 @@
 **Phase:** feature-complete for most of the spec, redesigned; built and opened on a Mac by its owner, developed headless on Linux.
 **Last updated:** 2027-01-01
 
-## Works (729 tests, trace ok)
+## Works (740 tests, trace ok)
 The app (`pkg/dbx`) over real Postgres: connect, lazy catalog on 300 schemas, paging grid with
 filters and sort, staged edits with preview and conflict detection, transactions, scratch SQL
 files, find/replace, completion, EXPLAIN, a multi-line cell editor, conflicts settled per row, copy special, import/export, pg_dump, table DDL, multiple windows,
@@ -26,7 +26,8 @@ The seven of the review of the COPY import and the lock waits are fixed too, wit
 The five of the review of those are fixed as well (`reviews/2026-12-30-codex-import-fixes-review.md`, tests F1 to F5, most in `testkit/review18_tests.blood`).
 The six of the review of editing in Structure are fixed as well, with five more found in the other dialogs (`reviews/2026-12-30-codex-structure-review.md`, tests S1 to S9, most in `testkit/review19_tests.blood`).
 The five of the review of those fixes are fixed too (`reviews/2026-12-30-codex-ddl-fixes-review.md`, tests in `testkit/review20_tests.blood`).
-Newest: the record sidebar can show the row that the selected cell references (DATA-20, `related_panel` in `pkg/app/refs.blood`, tests in `testkit/related_tests.blood`). Before that: rows to pick a foreign key from and a preview of the referenced row (`pkg/app/refs.blood`, `pkg/model/refs.blood`), queries dragged between folders and renamed by double click, results that can be closed, completion of names that need quotes, and DDL without the NOT NULL constraints of Postgres 18 (tests in `testkit/related_tests.blood`). Looked at in headless renders, dragging only in tests. Open: related columns inside the grid; the picker in the record sidebar. Before that: a review of the whole codebase by three reviewers (`tmp/reviews/20270101-140139-code-review-summary.md`, tests W1 to W4 in `testkit/review21_tests.blood` and T1 to T3 in `sqltext`): 36 of 60 findings fixed, the rest decided against or deferred there. Not looked at in the real app. Before that: selected SQL in a dialog has a visible highlight and keeps its syntax colours (`viewer.blood`), not yet looked at in the real app. Before that: read text can be selected and copied (WIN-18, `select.blood`). Open: the status message stays across tabs. Before that: .sql files open from Finder, and .sql, .csv, .tsv and .json files can be dropped on a window (`vendor/patches/0003`, `host/open.blood`). Drag and drop is not checked by hand. Before that: cmd-[ and cmd-] go back and forward through the tabs that were in front (`Win.back`, `visited` in `update.blood`). Before that: what came back from the second evening on the Mac (tests in `testkit/feedback_tests.blood`): totals in the pager, centred dialogs, show and save password, drafts of the
+Newest: Reveal in sidebar on a table tab's menu and in the palette (WIN-06, tests in `testkit/context_tests.blood`).
+Before it: the record sidebar can show the row that the selected cell references (DATA-20, `related_panel` in `pkg/app/refs.blood`, tests in `testkit/related_tests.blood`). Before that: rows to pick a foreign key from and a preview of the referenced row (`pkg/app/refs.blood`, `pkg/model/refs.blood`), queries dragged between folders and renamed by double click, results that can be closed, completion of names that need quotes, and DDL without the NOT NULL constraints of Postgres 18 (tests in `testkit/related_tests.blood`). Looked at in headless renders, dragging only in tests. Open: related columns inside the grid; the picker in the record sidebar. Before that: a review of the whole codebase by three reviewers (`tmp/reviews/20270101-140139-code-review-summary.md`, tests W1 to W4 in `testkit/review21_tests.blood` and T1 to T3 in `sqltext`): 36 of 60 findings fixed, the rest decided against or deferred there. Not looked at in the real app. Before that: selected SQL in a dialog has a visible highlight and keeps its syntax colours (`viewer.blood`), not yet looked at in the real app. Before that: read text can be selected and copied (WIN-18, `select.blood`). Open on macOS: the status message stays across tabs. Before that: .sql files open from Finder, and .sql, .csv, .tsv and .json files can be dropped on a window (`vendor/patches/0003`, `host/open.blood`). Drag and drop is not checked by hand. Before that: cmd-[ and cmd-] go back and forward through the tabs that were in front (`Win.back`, `visited` in `update.blood`). Before that: what came back from the second evening on the Mac (tests in `testkit/feedback_tests.blood`): totals in the pager, centred dialogs, show and save password, drafts of the
 connection form, refresh icons, copyable errors, rows for tables without a key, real causes of file errors, a log of the app, file panels that do not block, system chords,
 and every text rewritten to the rules in CLAUDE.md.
 Before that: a new connection to another machine starts at `verify-full` (one on this machine at `prefer`), checked against the system's
@@ -54,7 +55,7 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 
 ## Known limits
 - On the Mac: a restore test in `review9_tests` fails now and then, and four dump/restore tests fail when `pg_dump` is version 19.
-- Deferred by the review of 2027-01-01, each its own change: rows of an inheritance child that share a key, key text that depends on DateStyle, a column's type modifier at Apply, the Keychain account string, RLS and view options in Copy DDL, secrets in `options` and startup SQL, exports that race for one file, and a query past its row cap that is read to the end.
+- Deferred by the review of 2027-01-01, each its own change: rows of an inheritance child that share a key, key text that depends on DateStyle, a column's type modifier at Apply, the Keychain account string, secrets in `options` and startup SQL, exports that race for one file, and a query past its row cap that is read to the end.
 - Query export streams the full result only for a single read-only statement; otherwise the rows kept.
 - A table export without a sort has no `ORDER BY`.
 - In manual commit, `commit; delete ...` run as one batch autocommits the delete (production asks first).
@@ -99,6 +100,9 @@ The tests no longer fail now and then: one of the causes was a real race, a Stop
 - Which SSL mode a session really negotiated is not shown, and connections saved before keep the mode they had.
 - pg_dump and friends older than 16 do not know `sslrootcert=system`; no test covers what they are told where no certificate is named.
 - Large cells and wide sparse JSON files have no memory limit. See the Outcome of the bug hunt for the hardening left open.
+
+## Security audit of 2027-01-01
+All 28 deepsec findings are fixed (tests in `testkit/review22_tests.blood` and beside the code). Copy DDL now keeps view options, row-level security and policies. Foreign-key previews of extension types keep the search path's operators.
 
 ## Next
 1. One table in two tabs, the last of the gaps list (ROADMAP M8).

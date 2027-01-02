@@ -995,7 +995,7 @@ pub fn export_sql(t: app.TableTab) -> model.Sql {
     q.after = []
     // No key columns means no xmin column in the output.
     let columns: Vec<model.ColumnInfo> = []
-    if t.meta is .Some(m) { for c in m.columns { columns.push(model.ColumnInfo { name: c.name.clone(), type_name: "" }) } }
+    if t.meta is .Some(m) { for c in m.columns { columns.push(model.ColumnInfo { name: c.name.clone(), type_name: "", qualify: c.qualify }) } }
     model.page_sql(t.rel, model.TableMeta { columns }, q)
 }
 

@@ -141,6 +141,9 @@ pub fn dialog(s: app.App, i: u64, l: app.Look, mut v: ui.View<app.Act>) {
                     let age = s.windows[k].tx_age()
                     app.text_line(mut v, "tx$k", "${other}A transaction is open $age and will be rolled back", l.soft)
                 }
+                if s.windows[k].running_tool() is .Some(running) {
+                    app.text_line(mut v, "tool$k", "$other${running.1} is running and will be stopped", l.soft)
+                }
                 if s.ctx.may_hold_tx(s.windows[k]) {
                     app.text_line(mut v, "batch$k", "${other}Statements that open a transaction are still running", l.soft)
                 }
