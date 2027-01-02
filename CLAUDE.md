@@ -2,16 +2,23 @@
 
 ## Start of every session
 1. Read `docs/STATUS.md`, then the current milestone in `docs/ROADMAP.md`.
-2. Read `docs/BLOOD-NOTES.md` and `~/.blood/default/share/skill/SKILL.md` before writing Blood.
-3. Run `scripts/check.sh` to see the real state.
+2. Before writing Blood, read `docs/BLOOD-NOTES.md`, `docs/blood-notes/*.md` and `~/.blood/default/share/skill/SKILL.md`.
+3. Work on a branch of an up-to-date `main`. CI has checked `main`: do not run the full check to see where it stands.
 
-## End of every session
-Rewrite `docs/STATUS.md`, append to `docs/LOG.md`, tick ROADMAP items only if traced
-tests pass, add any new decision to `docs/DECISIONS.md` and any Blood gotcha to BLOOD-NOTES.
+## While working
+- `scripts/check.sh --quick` after each change: the tests of what is not committed, in seconds. It does not know which UI tests
+  a change concerns, so run those too: `--quick pkg/testkit/related_tests.blood` or `--quick -k '[DATA-20]'`.
+- The full `scripts/check.sh` takes minutes. CI runs it on every pull request, on Linux and macOS. Run it here only to chase a CI failure.
+
+## Before a pull request
+One goal for each pull request. Its description is the record of what changed and why: there is no log to write. Change docs only where the work makes them untrue:
+- `docs/STATUS.md`: a line that is no longer true, or a new limit beside those it belongs with. No history, dates or test counts.
+- `docs/ROADMAP.md`: tick an item only if traced tests pass.
+- A new decision is a new file in `docs/decisions/`, a new Blood gotcha a new file in `docs/blood-notes/`. Never append to a file that other branches append to.
 
 ## Docs
 spec/PRODUCT.md (requirements with IDs), spec/UX.md, ARCHITECTURE.md, TESTING.md,
-RESEARCH.md, DECISIONS.md. All under `docs/`.
+RESEARCH.md, DECISIONS.md (1 to 148) and decisions/, archive/ (not kept up). All under `docs/`.
 
 ## Rules
 - Every feature ships with tests named `[ID] ...`; verify through UI events, not only state.
@@ -19,6 +26,7 @@ RESEARCH.md, DECISIONS.md. All under `docs/`.
 - Lazy by default: no query whose size grows with the number of schemas on connect.
 - Passwords never in files or logs. Tests only ever touch the local test Postgres.
 - `export PATH="$HOME/.blood/bin:$PATH"`; debug builds for the loop, `--release` for PERF.
+- Scripts are bash and awk. No new Python; `scripts/art.py` and `scripts/icons.py` stay.
 - `.local/` is disposable (test Postgres, Blood sources); `poc/` is reference, not product code.
 
 ## UI text

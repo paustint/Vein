@@ -1,4 +1,6 @@
-# Decision log (append only; supersede, do not rewrite)
+# Decisions 1 to 148
+
+Closed: a new decision is a file of its own in [decisions/](decisions/README.md). The numbers stay, since code and docs cite them.
 
 | # | Date | Decision | Why | Revisit if |
 |---|---|---|---|---|

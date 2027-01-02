@@ -1,5 +1,7 @@
 # Session log (append, newest last; a few lines each)
 
+Closed on 2027-01-01. What changed and why is in the pull requests and `git log`.
+
 ## 2026-12-29 planning
 Installed Blood 0.0.26. Researched competitors. Built 4 POCs. Wrote spec, architecture,
 testing strategy and roadmap. Found: `pkg/pg` unsuitable (see DECISIONS #2); ui lacks grid,
