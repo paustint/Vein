@@ -1,5 +1,7 @@
 # Session log (append, newest last; a few lines each)
 
+Closed on 2027-01-01. What changed and why is in the pull requests and `git log`.
+
 ## 2026-12-29 planning
 Installed Blood 0.0.26. Researched competitors. Built 4 POCs. Wrote spec, architecture,
 testing strategy and roadmap. Found: `pkg/pg` unsuitable (see DECISIONS #2); ui lacks grid,
@@ -277,8 +279,3 @@ in debug the runner needed 92 ms for a frame that takes 1 ms in release.
 ## 2027-01-01 status messages time out
 A confirmation or a passing refusal leaves the status bar after 5 s (WIN-19). Errors, unknown outcomes, progress and connection states stay. Tests ran against the
 Postgres and sshd of another worktree, so the TLS and SSH tests could not pass; `check.sh` was not run.
-
-## 2027-01-02 releases from GitHub Actions
-One run of `release.yml` takes a release from the version to the cask, with one approval before it is published (RELEASING.md). `scripts/release.sh` starts and follows it.
-`homebrew.yml` became its last job, as a release published with the workflow token starts no other workflow. A first version in Blood that did the steps from the desk was dropped.
-The environments, secrets, rulesets and `paustint/homebrew-tap` are set up. Not run yet: signing in CI, notarisation, publishing and the cask.

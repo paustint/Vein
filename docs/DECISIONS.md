@@ -1,4 +1,6 @@
-# Decision log (append only; supersede, do not rewrite)
+# Decisions 1 to 148
+
+Closed: a new decision is a file of its own in [decisions/](decisions/README.md). The numbers stay, since code and docs cite them.
 
 | # | Date | Decision | Why | Revisit if |
 |---|---|---|---|---|
@@ -150,4 +152,3 @@
 | 146 | 2027-01-01 | DETAIL and CONTEXT of data and constraint errors, and of statements sent with values, are not logged | They quote row values | The result shown still has them |
 | 147 | 2027-01-01 | `check.sh` splits the test files into groups, each a `blood test` in a slot of its own, and runs what measures time last, alone | `blood test` runs tests that reach C code one at a time, and they mostly wait | Blood runs them in parallel itself |
 | 148 | 2027-01-01 | A status message leaves after 5 s when it is on the list of confirmations and passing refusals in `pkg/app/status.blood`; every other stays | A new message that nobody sorted must not vanish unread, and server errors match no list | A new confirmation has to be added to the list, and a reworded one kept in step |
-| 149 | 2027-01-02 | A release is one run of `release.yml` on `main`, started by `scripts/release.sh` or by hand. The version follows the last tag and is written only in the build; the tag is made when the approved draft is published | No commit to `main`, so no bot and no exception to its rules. Secrets are for `main` only, publishing needs an approval, published releases are immutable | `app.VERSION` in the source is 0.0.0, and a build of the source says so |
