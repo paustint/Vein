@@ -149,3 +149,4 @@
 | 145 | 2027-01-01 | psql's `\restrict` key is its first line of input, not an argument | Other users of the machine can read arguments | psql error line numbers count that line |
 | 146 | 2027-01-01 | DETAIL and CONTEXT of data and constraint errors, and of statements sent with values, are not logged | They quote row values | The result shown still has them |
 | 147 | 2027-01-01 | `check.sh` splits the test files into groups, each a `blood test` in a slot of its own, and runs what measures time last, alone | `blood test` runs tests that reach C code one at a time, and they mostly wait | Blood runs them in parallel itself |
+| 148 | 2027-01-01 | A status message leaves after 5 s when it is on the list of confirmations and passing refusals in `pkg/app/status.blood`; every other stays | A new message that nobody sorted must not vanish unread, and server errors match no list | A new confirmation has to be added to the list, and a reworded one kept in step |

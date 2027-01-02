@@ -2171,6 +2171,7 @@ pub fn update(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
     // Going back or forward moves along the trail and adds nothing to it.
     let travelling = msg.act is .GoBack || msg.act is .GoForward
     handle(mut s, move msg, mut cmds)
+    for i in 0..s.windows.len() { app.time_status(mut s.windows[i], mut cmds) }
     if !travelling && from != 0 && s.find_window(win) is .Some(i) { visited(mut s.windows[i], from) }
 }
 
@@ -2280,8 +2281,14 @@ priv fn handle(mut s: app.App, move msg: app.Msg, mut cmds: ui.Cmds<app.Msg>) {
                 s.windows[i].context = .None
             }
             let before = viewing(s.windows[i])
+            // Said again by what is done now, a message gets its whole time again.
+            let asked = closes_menus(act)
+            let said = if asked { std.mem.replace(mut s.windows[i].status, "") } else { "" }
             act_on(mut s, i, move act, mut cmds)
             if s.find_window(win) is .Some(w) {
+                if asked {
+                    if s.windows[w].status.is_empty() { s.windows[w].status = said.clone() } else { s.windows[w].status_seen = "" }
+                }
                 focus_viewer(s.windows[w], before, mut cmds)
                 open_arrived(mut s.ctx, mut s.windows[w], mut cmds)
             }
@@ -2420,7 +2427,7 @@ priv fn put_dialog_away(mut w: app.Win) -> bool {
 
 /// Anything the user does puts an open menu away; what arrives by itself does not.
 priv fn closes_menus(act: app.Act) -> bool {
-    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .ImportGrid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ScratchSeen { .. } | .ScratchReady { .. } | .ToolFound { .. } | .ToolDone { .. } | .PasswordRestored { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .DumpExists { .. } | .ExportExists { .. } | .ScratchLoaded { .. } | .ScratchRestored { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSame { .. } | .FolderRenamed { .. } | .FolderDeleted { .. })
+    !(act is .Menu { .. } | .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .Grid { .. } | .ImportGrid { .. } | .FormMenu { .. } | .Pointer { .. } | .Clock { .. } | .Tick | .WindowResized { .. } | .PasswordLoaded { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .StatusGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ScratchReloaded { .. } | .ScratchSaved { .. } | .ScratchSeen { .. } | .ScratchReady { .. } | .ToolFound { .. } | .ToolDone { .. } | .PasswordRestored { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .DumpExists { .. } | .ExportExists { .. } | .ScratchLoaded { .. } | .ScratchRestored { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSame { .. } | .FolderRenamed { .. } | .FolderDeleted { .. })
 }
 
 /// The active tab, when there is one.
@@ -2645,7 +2652,7 @@ priv fn palette_mark(mut s: app.App, i: u64, hide: bool) {
 priv fn ends_draft(act: app.Act) -> bool {
     let own = act is .Grid { .. } | .Editor { .. } | .Pasted { .. } | .RefPick { .. }
     let looking = act is .OpenContext { .. } | .ShowContext { .. } | .ContextPoint { .. } | .ContextKey { .. } | .ContextPick { .. } | .ContextClose | .CopyText { .. } | .Pick { .. } | .CopyStructure | .Pointer { .. } | .WindowResized { .. } | .Menu { .. } | .ScrollSidebar { .. } | .SidebarBar { .. } | .SplitDrag { .. } | .SplitBy { .. } | .SideDrag { .. } | .SideBy { .. } | .RecordDrag { .. } | .RecordBy { .. } | .LogDrag { .. } | .LogBy { .. } | .EditorBar { .. } | .EditorSide { .. } | .LogScroll { .. } | .PaletteScroll { .. } | .ListScroll { .. } | .ScrollDialog { .. } | .OpenPalette | .PaletteText { .. } | .PaletteMove { .. } | .PaletteAccept | .PalettePick { .. } | .ClosePalette
-    let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
+    let arrives = act is .Db { .. } | .Tick | .Clock { .. } | .Status { .. } | .PasswordLoaded { .. } | .PasswordRestored { .. } | .PasswordRefused { .. } | .PasswordDenied { .. } | .ToastGone { .. } | .StatusGone { .. } | .CatalogLoaded { .. } | .TunnelReady { .. } | .TunnelFailed { .. } | .TunnelLost { .. } | .ImportLoaded { .. } | .ImportFailed { .. } | .QueryLogLoaded { .. } | .ToolFound { .. } | .ToolDone { .. } | .DumpExists { .. } | .ExportExists { .. }
     let files = act is .ScratchListed { .. } | .ScratchFolders { .. } | .ScratchLoaded { .. } | .ScratchReloaded { .. } | .ScratchRestored { .. } | .ScratchSaved { .. } | .ScratchConflict { .. } | .ScratchNamed { .. } | .ScratchRenamed { .. } | .ScratchDeleted { .. } | .ScratchSeen { .. } | .ScratchSame { .. } | .FolderRenamed { .. } | .FolderDeleted { .. }
     !(own || looking || arrives || files)
 }
@@ -2933,6 +2940,7 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         .RefreshTable { rel } => refresh_table(mut s.ctx, mut s.windows[i], rel)
         .ToastOff => s.windows[i].end_toast()
         .ToastGone { no } => { if s.windows[i].toast_no == no { s.windows[i].end_toast() } }
+        .StatusGone { no } => app.status_gone(mut s.windows[i], no)
         .PasswordRefused { account } => {
             // Saving once more is another try.
             if s.windows[i].form.kept_for == account { s.windows[i].form.kept_for = "" }

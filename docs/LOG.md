@@ -265,3 +265,7 @@ From review: an open list without the table or its oid is read again, even durin
 each connection a test opens; it now returns to the socket as soon as the lookup ends, in the app too. `theme.icon` copied the table of outlines at each index in debug builds.
 Three tests that lost races under load (A9, R43, CAT-07) no longer depend on timing, and one waited 20 s for nothing. `native-test.sh` and two `poc` builds work on macOS.
 `check.sh --quick` runs the tests of what is not committed yet, or the ones named, in 4 to 8 s. The script finds the PostgreSQL 16 of Homebrew by itself.
+
+## 2027-01-01 status messages time out
+A confirmation or a passing refusal leaves the status bar after 5 s (WIN-19). Errors, unknown outcomes, progress and connection states stay. Tests ran against the
+Postgres and sshd of another worktree, so the TLS and SSH tests could not pass; `check.sh` was not run.

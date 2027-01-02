@@ -1,0 +1,28 @@
+/// How long the status bar keeps a message.
+namespace app
+
+/// A confirmation or a passing refusal. Anything else stays until another message replaces
+/// it: errors, unknown outcomes, progress and the state of a connection.
+fn passing(status: str) -> bool {
+    let starts: Vec<str> = ["Copied ", "Exported ", "Refreshed ", "Saved.", "Nothing to ", "Nothing was run: cancelled", "Cancelled", "Wait for ", "Commit or roll back", "Apply or discard", "Changes are being committed", "An import is running", "This new connection has unsaved", "This column has no values", "This was loaded on an earlier", "The selection changed", "No menu here", "Not connected", "Not exported: wait ", "Not exported: there is no", "Not exported: this result is an error", "Not exported: this statement"]
+    for start in starts { if status.starts_with(start) { return true } }
+    // A notice of the server's, or a count that came out wrong, has to be read.
+    if status.starts_with("Done: ") { return !status.contains("skipping") }
+    if status.contains(" imported into ") { return !status.contains(". The file has ") && !status.contains("was not moved") }
+    status == "Saved" || status == "Dump tool: Finished" || status.ends_with(" finished") || status.ends_with(" is saved as you type") || status.contains(" still running. Open ") || status.contains(" open: it is ") || status.contains(" open: they are ")
+}
+
+const STATUS_MS: i64 = 5000
+
+/// Starts the clock on a message that has just appeared.
+pub fn time_status(mut w: app.Win, mut cmds: ui.Cmds<app.Msg>) {
+    if w.status == w.status_seen { return }
+    w.status_seen = w.status.clone()
+    w.status_no += 1
+    if passing(w.status) { cmds.after(std.time.millis(STATUS_MS), app.Msg { win: w.id, act: .StatusGone { no: w.status_no } }) }
+}
+
+/// A message's time is up.
+pub fn status_gone(mut w: app.Win, no: u64) {
+    if w.status_no == no && passing(w.status) { w.status = "" }
+}
