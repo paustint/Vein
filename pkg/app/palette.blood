@@ -99,7 +99,7 @@ pub fn commands(s: app.App, i: u64) -> Vec<app.PaletteItem> {
         item(mut out, "Count rows", "", .CountRows)
         item(mut out, "Show structure or data", "", .ToggleStructure)
         item(mut out, "Copy table DDL", "", .CopyDdl)
-        if app.revealable(w.tabs[w.active].table) { item(mut out, "Reveal in sidebar", "", .RevealRelation { rel: app.copy_relation(w.tabs[w.active].table.rel) }) }
+        if app.revealable(w.tabs[w.active].table) && app.has_schema(w, w.tabs[w.active].table.rel.schema) { item(mut out, "Reveal in sidebar", "", .RevealRelation { rel: app.copy_relation(w.tabs[w.active].table.rel) }) }
         let t = w.tabs[w.active].table
         if t.show_structure && t.meta.is_some() {
             item(mut out, "Copy the whole structure", "", .CopyStructure)

@@ -184,15 +184,20 @@ pub fn reveal(mut s: app.App, i: u64, name: str) {
 }
 
 /// Reveals the table's schema and puts the cursor on the table, which the list follows
-/// once the schema's tables are there. A list from before the table is read again.
+/// once the schema's tables are there. A list that was already open may be from before the
+/// table, even one still on its way, so without the table in it the schema is read again.
 pub fn reveal_relation(mut s: app.App, i: u64, rel: model.Relation) {
+    let was_open = s.windows[i].sidebar.open.any({ n => n.name == rel.schema })
     app.reveal(mut s, i, rel.schema)
     s.windows[i].sidebar.cursor_rel = rel.name.clone()
-    if !(s.windows[i].conn is .Connected) { return }
+    // One that has just been opened is being read now.
+    if !was_open || !(s.windows[i].conn is .Connected) { return }
     for n in 0..s.windows[i].sidebar.open.len() {
         let node = s.windows[i].sidebar.open[n]
-        if node.name != rel.schema || node.loading { continue }
-        if !node.relations.any({ r => r.name == rel.name }) { app.load_schema(mut s.ctx, mut s.windows[i], n) }
+        if node.name != rel.schema { continue }
+        // A table made again under the same name has another oid.
+        let there = node.relations.any({ r => r.name == rel.name && (rel.oid.is_empty() || r.oid == rel.oid) })
+        if !there { app.load_schema(mut s.ctx, mut s.windows[i], n) }
         return
     }
 }

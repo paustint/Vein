@@ -55,6 +55,16 @@ priv fn cx_group(t: testkit.Harness, schema: str, kind: str) -> ui.Id {
 
 priv fn cx_has(t: testkit.Harness, name: str) -> bool { t.w.rect_of(testkit.context(name)).is_some() }
 
+/// An act whose statements are then dropped, so that they stay unanswered.
+priv fn cx_act(mut t: testkit.Harness, move act: app.Act) {
+    let cmds: ui.Cmds<app.Msg> = ui.Cmds.new()
+    app.update(mut t.s.app, app.Msg { win: t.s.win, act: move act }, mut cmds)
+}
+
+priv fn cx_drop_effects(mut t: testkit.Harness) {
+    let _ = t.s.app.take_effects()
+}
+
 priv fn cx_open(t: testkit.Harness) -> bool { t.s.app.windows[0].context.is_some() }
 
 priv fn cx_text(t: testkit.Harness) -> str {
@@ -706,6 +716,36 @@ test "[WIN-06] a table tab's menu reveals its table in the sidebar" {
         t.right_click(testkit.root().child("cols").child("main").child("tabs").child("tab${cx_win(t).tabs[cx_win(t).active].id}"))
         t.click(testkit.context("reveal"))
         assert app.cursor_relation(t.s.app, 0) is .Some(l) && l.name == "late"
+        // Made again under the same name, it is the new one the cursor lands on.
+        let old = cx_win(t).tabs[0].table.rel.oid.clone()
+        testkit.exec("dbx_cx_reveal", "drop table stock.t_80; create table stock.t_80(id int)")
+        t.fill(app.search_field_id(), "t_80")
+        t.click_table("t_80")
+        assert cx_win(t).tabs[cx_win(t).active].title == "stock.t_80"
+        let again = cx_win(t).tabs[cx_win(t).active].id
+        let made = cx_win(t).tabs[cx_win(t).active].table.rel.oid.clone()
+        t.right_click(testkit.root().child("cols").child("main").child("tabs").child("tab${again}"))
+        t.click(testkit.context("reveal"))
+        assert app.cursor_relation(t.s.app, 0) is .Some(n) && n.oid == made && n.oid != old
+        // A read already on its way when the table was made does not have it.
+        let stock = ""
+        for s in cx_win(t).sidebar.schemas { if s.name == "stock" { stock = s.oid.clone() } }
+        cx_act(mut t, .RefreshSchema { oid: stock })
+        cx_drop_effects(mut t)
+        testkit.exec("dbx_cx_reveal", "create table stock.during(id int)")
+        t.run_command("stock.during")
+        t.right_click(testkit.root().child("cols").child("main").child("tabs").child("tab${cx_win(t).tabs[cx_win(t).active].id}"))
+        t.click(testkit.context("reveal"))
+        assert app.cursor_relation(t.s.app, 0) is .Some(d) && d.name == "during"
+        // A schema made since connecting is not in the sidebar, so nothing is revealed.
+        testkit.exec("dbx_cx_reveal", "create schema newer; create table newer.t_01(id int)")
+        t.run_command("newer.t_01")
+        assert cx_win(t).tabs[cx_win(t).active].title == "newer.t_01"
+        let tabbed = cx_win(t).tabs[cx_win(t).active].id
+        assert app.commands(t.s.app, 0).any({ p => p.label == "Copy table DDL" }) && !app.commands(t.s.app, 0).any({ p => p.label == "Reveal in sidebar" })
+        t.right_click(testkit.root().child("cols").child("main").child("tabs").child("tab${tabbed}"))
+        t.click(testkit.context("reveal"))
+        assert app.cursor_relation(t.s.app, 0) is .Some(k) && k.name == "during"
         cx_drop("dbx_cx_reveal")
     }
 }
