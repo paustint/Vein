@@ -273,3 +273,7 @@ Two tests failed under load and are fixed: `CAT-07` (answers taken in while send
 Three more came up on the small macOS runner: F2 (the cancel went out after the statement had ended), `CONN-09` (the list of databases moved between press and release)
 and the TLS tests (OpenSSL 1.1 made an invalid CA). The PERF budgets are tagged `perf` and run alone, in a release build:
 in debug the runner needed 92 ms for a frame that takes 1 ms in release.
+
+## 2027-01-01 status messages time out
+A confirmation or a passing refusal leaves the status bar after 5 s (WIN-19). Errors, unknown outcomes, progress and connection states stay. Tests ran against the
+Postgres and sshd of another worktree, so the TLS and SSH tests could not pass; `check.sh` was not run.
