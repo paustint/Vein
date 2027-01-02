@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Vein
+GenericName=PostgreSQL client
+Exec=vein
+Icon=vein
+Terminal=false
+Categories=Development;Database;

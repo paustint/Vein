@@ -1,0 +1,276 @@
+name: Release
+
+# Run from scripts/release.sh, or by hand with Run workflow (docs/RELEASING.md). It builds the
+# packages from main, signs and notarises the Mac one and drafts a release. After an approval
+# it publishes the release, which makes the tag, and updates the Homebrew cask.
+# On a pull request that touches packaging, the same builds run unsigned and publish nothing.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Release {0}', inputs.version) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: patch, minor, major or a version such as 1.2.3
+        required: true
+        default: patch
+        type: string
+      sha:
+        description: Refuse to run unless main is at this commit (optional)
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+      - scripts/version.sh
+      - scripts/next-version.sh
+      - scripts/set-version.sh
+      - scripts/mac-app.sh
+      - scripts/mac-dmg.sh
+      - scripts/linux-deps.sh
+      - scripts/linux-package.sh
+
+permissions:
+  contents: read
+
+# One release at a time. A newer push to a pull request replaces the run before it.
+concurrency:
+  group: release-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Choose the version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          WANTED: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then echo "version=0.0.1" >> "$GITHUB_OUTPUT"; exit; fi
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::releases are built from main, not $GITHUB_REF"; exit 1; }
+          [ -z "$SHA" ] || [ "$SHA" = "$GITHUB_SHA" ] || { echo "::error::main has moved to $GITHUB_SHA: start again"; exit 1; }
+          case "$WANTED" in -*) echo "::error::not a version: $WANTED"; exit 1 ;; esac
+          version=$(scripts/next-version.sh "$WANTED")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Release **v$version** from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: CI passed on this commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 100); do
+            state=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event push --commit "$GITHUB_SHA" --limit 1 --json status,conclusion --jq '.[] | "\(.status) \(.conclusion)"')
+            case "$state" in
+              "completed success") exit 0 ;;
+              completed*) echo "::error::CI on $GITHUB_SHA: $state"; exit 1 ;;
+            esac
+            echo "CI: ${state:-no run yet}"; sleep 30
+          done
+          echo "::error::CI on $GITHUB_SHA has not finished"; exit 1
+
+  mac:
+    name: macOS dmg
+    needs: plan
+    runs-on: macos-15
+    timeout-minutes: 60
+    # The signing secrets live in this environment, which only main may use.
+    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/set-version.sh "$VERSION"
+      - name: Install libpq
+        run: |
+          brew install libpq
+          brew link --force libpq
+      - name: Install Blood
+        run: scripts/install-blood.sh
+      - name: Import the signing certificate and notary key
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          [ -n "$CERTIFICATE" ] && [ -n "$NOTARY_KEY" ] || { echo "the signing secrets are not set (docs/RELEASING.md)"; exit 1; }
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$CERTIFICATE" | base64 -D > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')
+          [ -n "$identity" ] || { echo "no Developer ID Application certificate in MACOS_CERTIFICATE_P12"; exit 1; }
+          (umask 077; printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8")
+          {
+            echo "VEIN_SIGN_IDENTITY=$identity"
+            echo "VEIN_NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+            echo "VEIN_NOTARY_KEY_ID=$NOTARY_KEY_ID"
+            echo "VEIN_NOTARY_ISSUER=$NOTARY_ISSUER"
+          } >> "$GITHUB_ENV"
+      - name: scripts/mac-dmg.sh
+        run: scripts/mac-dmg.sh
+      - name: The app in the dmg draws a frame
+        timeout-minutes: 5
+        run: |
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image" dist/Vein-*.dmg
+          VEIN_HOME="$RUNNER_TEMP/vein" "$RUNNER_TEMP/image/Vein.app/Contents/MacOS/Vein" --headless-render "$RUNNER_TEMP/frame.png" --frames 2
+          test -s "$RUNNER_TEMP/frame.png"
+          hdiutil detach -quiet "$RUNNER_TEMP/image"
+      - name: Remove the keys
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/notary.p8"
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-macos
+          path: dist/Vein-*.dmg*
+          retention-days: 14
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    needs: plan
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/set-version.sh "$VERSION"
+      - name: Install the build dependencies
+        run: scripts/linux-deps.sh
+      - name: Install Blood
+        run: scripts/install-blood.sh
+      - name: scripts/linux-package.sh
+        run: scripts/linux-package.sh
+      - name: The package installs and draws a frame
+        run: |
+          sudo apt-get install -qy ./dist/*.deb mesa-vulkan-drivers fonts-dejavu-core
+          VEIN_HOME="$RUNNER_TEMP/vein" timeout 120 vein --headless-render "$RUNNER_TEMP/frame.png" --frames 2
+          test -s "$RUNNER_TEMP/frame.png"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-linux-${{ matrix.arch }}
+          path: |
+            dist/*.deb*
+            dist/*.tar.gz*
+          retention-days: 14
+
+  draft:
+    # scripts/release.sh reads the tag from this name.
+    name: Draft v${{ needs.plan.outputs.version }}
+    if: github.event_name == 'workflow_dispatch'
+    needs: [plan, mac, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Attest where the packages were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.dmg
+            dist/*.deb
+            dist/*.tar.gz
+      - name: Draft the release
+        run: |
+          # A draft that an earlier run left behind. A published release is never touched.
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then gh release delete "$TAG" --yes; fi
+          gh release create "$TAG" dist/* --draft --generate-notes --title "Vein ${TAG#v}" --target "$GITHUB_SHA"
+
+  publish:
+    name: Publish
+    needs: [plan, draft]
+    runs-on: ubuntu-24.04
+    # Waits here for an approval.
+    environment: publish
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.plan.outputs.version }}
+        run: gh release edit "$TAG" --draft=false --latest
+
+  cask:
+    name: Homebrew cask
+    needs: [plan, publish]
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-macos
+          path: dist
+      - name: Point the cask in paustint/homebrew-tap at the dmg
+        env:
+          TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          [ -n "$TAP_KEY" ] || { echo "::error::HOMEBREW_TAP_KEY is not set (docs/RELEASING.md)"; exit 1; }
+          sum=$(sha256sum "dist/Vein-$VERSION-arm64.dmg" | cut -d' ' -f1)
+          trap 'rm -f "$RUNNER_TEMP/tap_key"' EXIT
+          (umask 077; printf '%s\n' "$TAP_KEY" > "$RUNNER_TEMP/tap_key")
+          # GitHub's published host key, so that nothing else can take the push.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone --depth 1 git@github.com:paustint/homebrew-tap.git tap
+          mkdir -p tap/Casks
+          sed "s/@VERSION@/$VERSION/; s/@SHA256@/$sum/" packaging/vein.rb.in > tap/Casks/vein.rb
+          cd tap
+          git add Casks/vein.rb
+          # A repeated run finds it done.
+          if git diff --cached --quiet; then echo "the cask is at $VERSION already"; exit; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "vein $VERSION"
+          git push

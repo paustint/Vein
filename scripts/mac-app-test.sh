@@ -9,7 +9,9 @@ trap 'rm -rf "$T"' EXIT
 T=$(cd "$T" && pwd -P)
 
 mkdir -p "$T/tools" "$T/repo/scripts" "$T/repo/assets/icon/Vein.iconset" "$T/repo/pkg" "$T/repo/vendor" "$T/apps"
-cp "$ROOT/scripts/mac-app.sh" "$T/repo/scripts/"
+cp "$ROOT/scripts/mac-app.sh" "$ROOT/scripts/version.sh" "$T/repo/scripts/"
+mkdir -p "$T/repo/pkg/app"
+echo 'pub const VERSION: str = "9.8.7"' > "$T/repo/pkg/app/state.blood"
 tool() { cat > "$T/tools/$1"; chmod +x "$T/tools/$1"; }
 tool uname <<'S'
 #!/bin/sh
@@ -77,6 +79,7 @@ plist="$T/apps/Vein.app/Contents/Info.plist"
 for folder in DownloadsFolder DesktopFolder DocumentsFolder RemovableVolumes NetworkVolumes; do
   grep -q "<key>NS${folder}UsageDescription</key><string>Vein " "$plist" || fail "no reason given for the $folder permission"
 done
+grep -q '<key>CFBundleShortVersionString</key><string>9.8.7</string>' "$plist" || fail "the version is not app.VERSION"
 grep -q '<key>LSMinimumSystemVersion</key><string>15.2</string>' "$plist" || fail "minimum version is not the newest asked for"
 for lib in libpq.5.dylib libssl.dylib libk.dylib; do
     [ -f "$T/apps/Vein.app/Contents/Frameworks/$lib" ] || fail "$lib not bundled"

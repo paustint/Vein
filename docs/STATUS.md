@@ -11,6 +11,7 @@ with preview and conflict detection, transactions, scratch SQL files, completion
 Structure and DDL, multiple windows, restore after restart. [ROADMAP.md](ROADMAP.md) has it by requirement, each ticked one with tests.
 
 ## Not proven
+- Releasing: signing in CI, notarisation, publishing, the cask, and `scripts/release.sh` past its first question (RELEASING.md).
 - Why Browse… hung on the Mac. The panel no longer blocks the main thread, and a stall is logged with a stack sample; see `MAC.md`.
 - The system chords (WIN-11), the new file panels, the Help menu's log entries and the Keychain refusals: written on Linux, their Objective-C only checked against stub headers.
 - On macOS (window buttons, sidebar scrolling, repaint on resize, Browse… and saved passwords are confirmed): the renamed Find… menu item, IME, clipboard, native quit/close,
