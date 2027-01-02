@@ -157,3 +157,12 @@ test "[IO-01] T2 a column copied without its name keeps a last NULL as a row" {
     let one: Vec<Vec<Option<str>>> = [[.None]]
     assert copy_tsv(["x"], one, false) == ""
 }
+
+test "[IO-02] a real column is compared with a quoted value" {
+    let kinds: Vec<ColumnKind> = [kind_of_oid(700)]
+    let rows: Vec<Vec<Option<str>>> = [[.Some("0.1")]]
+    let where_ = copy_where(["r"], kinds, rows) catch { _ => "" }
+    let list = copy_in_list(kinds, rows, 0) catch { _ => "" }
+    assert where_ == "WHERE \"r\" = '0.1'"
+    assert list == "('0.1')"
+}

@@ -198,3 +198,11 @@ test "[SAFE-01] what would let a read-only session write is known" {
         assert !lifts_read_only(sql)
     }
 }
+
+test "[SAFE-03] DROP of a column named identity or expression is destructive" {
+    assert hazard_names("alter table t drop identity") == "alter-drop"
+    assert hazard_names("alter table t drop expression cascade") == "alter-drop"
+    assert hazard_names("alter table t add x int, drop identity") == "alter-drop"
+    assert hazard_names("alter table t alter column c drop identity if exists") == ""
+    assert hazard_names("alter table t alter c drop expression") == ""
+}

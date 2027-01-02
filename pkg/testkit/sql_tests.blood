@@ -15,7 +15,7 @@ priv fn setup(schema: str) needs { pq.Libpq } {
 priv fn meta_of(schema: str, table: str) -> (model.Relation, model.TableMeta) needs { pq.Libpq } {
     let found = testkit.query("postgres", "select c.oid::text from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname=$$1 and c.relname=$$2", [.Some(schema.clone()), .Some(table.clone())])
     let oid = match found.rows[0][0] { .Some(s) => s.clone(), .None => "" }
-    let columns = testkit.query("postgres", model.COLUMNS_SQL, [.Some(oid.clone())])
+    let columns = testkit.query("postgres", model.columns_query(), [.Some(oid.clone())])
     let keys = testkit.query("postgres", model.KEYS_SQL, [.Some(oid.clone())])
     (model.Relation { oid, schema: schema.clone(), name: table.clone(), kind: "r" }, model.parse_meta(columns, keys))
 }

@@ -732,3 +732,11 @@ test "[IO-07] a file is fed to COPY; a refused row is named by its line, and oth
         d.shutdown()
     }
 }
+
+test "[SQL-04] a data or constraint error is logged without the row's values" {
+    let row = dbcore.PgError { message: "null value in column \"email\" violates not-null constraint", sqlstate: "23502", detail: "Failing row contains (7, null, hunter2)." }
+    assert !runtime.loggable(row, true).contains("hunter2") && !runtime.loggable(row, false).contains("hunter2")
+    let typed = dbcore.PgError { message: "invalid input syntax for type integer: \"hunter2\"", sqlstate: "22P02" }
+    assert !runtime.loggable(typed, false).contains("hunter2")
+    assert !runtime.redact(r"alter role a password 'ab\'hunter2'").contains("hunter2")
+}

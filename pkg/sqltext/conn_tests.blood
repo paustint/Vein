@@ -137,3 +137,8 @@ test "[CONN-02] T1 an IPv6 host that starts with colons keeps them, and host and
     let off = parse_postgres_url("postgres://h/db?ssl=false")?
     assert params_text(off) == ""
 }
+
+test "[CONN-02] an encoded comma does not name several hosts" {
+    let parsed: Option<ConnParams> = try parse_postgres_url("postgres://u@h1%2Ch2/db")
+    assert parsed.is_none()
+}

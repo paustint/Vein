@@ -250,3 +250,6 @@ A review by codex found the README promising a question before every write on pr
 ## 2027-01-01 the referenced row in the record sidebar
 The record sidebar has a switch over a table, Selected row or Referenced row (DATA-20), also in the … menu and the palette. The referenced row follows the
 selected cell, one read at a time on the catalog's connection, and is only read. The choice comes back after a restart.
+
+## 2027-01-01 security audit
+A deepsec audit gave 28 findings; all are fixed. Operators another database user plants in a schema of the search path are no longer run (checked by running the suite with such operators in every database), a restart takes TLS and read-only settings from the saved connection, the tools check the root certificate, psql's key left its arguments, and row values left the log.

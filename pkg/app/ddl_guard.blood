@@ -69,7 +69,7 @@ priv fn below(it: str) -> str { std.text.split(app.TREE_SQL.replace("$$1::oid", 
 /// else refers to it is emptied as well (`t`), though the table itself is not.
 priv fn refs_sql(it: str, whole: bool, names: bool) -> str {
     let start = if whole { "select $it as oid union select oid from t" } else { "select $it as oid" }
-    let found = "${below(it)}, s(oid) as ($start), w(k, o) as (select 't'::text, oid from s union select x.k, x.o from w cross join lateral (select 't'::text as k, c.conrelid as o from pg_catalog.pg_constraint c where w.k <> 'c' and c.confrelid = w.o and c.contype = 'f' union all select 'c'::text, c.conparentid from pg_catalog.pg_constraint c where w.k <> 'c' and c.confrelid = w.o and c.contype = 'f' and c.conparentid <> 0 union all select case when c.conparentid = 0 then 'a'::text else 'c'::text end, case when c.conparentid = 0 then c.confrelid else c.conparentid end from pg_catalog.pg_constraint c where w.k = 'c' and c.oid = w.o) x), r(oid) as (select o from w where k = 't')"
+    let found = "${below(it)}, s(oid) as ($start), w(k, o) as (select 't'::text, oid from s union select x.k, x.o from w cross join lateral (select 't'::text as k, c.conrelid as o from pg_catalog.pg_constraint c where w.k <> 'c' and c.confrelid = w.o and c.contype = 'f' union all select 'c'::text, c.conparentid from pg_catalog.pg_constraint c where w.k <> 'c' and c.confrelid = w.o and c.contype = 'f' and c.conparentid <> 0::pg_catalog.oid union all select case when c.conparentid = 0::pg_catalog.oid then 'a'::text else 'c'::text end, case when c.conparentid = 0::pg_catalog.oid then c.confrelid else c.conparentid end from pg_catalog.pg_constraint c where w.k = 'c' and c.oid = w.o) x), r(oid) as (select o from w where k = 't')"
     if names { "$found select coalesce(pg_catalog.string_agg(q.name, E'\\n' order by q.name), '') from (select pg_catalog.format('%I.%I', n.nspname, c.relname) as name from r join pg_catalog.pg_class c on c.oid = r.oid join pg_catalog.pg_namespace n on n.oid = c.relnamespace where r.oid not in (select oid from s) order by 1 limit 6) q" }
     else { "$found select coalesce(pg_catalog.string_agg(r.oid::text, ',' order by r.oid), '') from r where r.oid not in (select oid from s)" }
 }
@@ -83,7 +83,7 @@ pub fn truncated_sql() -> str {
 /// Of what a typed name (`$1`) means: its kind, with a `+` when there are tables below it, and
 /// the number of its column `name`.
 pub fn typed_sql(name: str) -> str {
-    "(select c.relkind::text || case when c.relkind in ('r', 'p', 'f') and exists (select from pg_catalog.pg_inherits where inhparent = c.oid) then '+' else '' end from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass($$1::text)), (select attnum::text from pg_catalog.pg_attribute where attrelid = pg_catalog.to_regclass($$1::text) and attname = ${dollar(name)}::pg_catalog.name and attnum > 0 and not attisdropped)"
+    "(select c.relkind::text || case when c.relkind in ('r', 'p', 'f') and exists (select from pg_catalog.pg_inherits where inhparent = c.oid) then '+' else '' end from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass($$1::text)::pg_catalog.oid), (select attnum::text from pg_catalog.pg_attribute where attrelid = pg_catalog.to_regclass($$1::text)::pg_catalog.oid and attname = ${dollar(name)}::pg_catalog.name and attnum > 0 and not attisdropped)"
 }
 
 /// Whether what was typed is read in two ways, by `standard_conforming_strings`: a backslash

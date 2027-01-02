@@ -54,17 +54,26 @@ priv fn loaded(win: u64, account: str) -> app.Msg needs { ui.desktop.CredentialH
 }
 
 /// Stores a password, then drops the one it replaces: only then is it not needed.
-priv fn save_password(account: str, password: str, replaces: str) -> bool needs { ui.desktop.CredentialHost } {
+priv fn save_password(account: str, password: str) -> bool needs { ui.desktop.CredentialHost } {
     let saved = try ui.desktop.CredentialHost.set(dbx.KEYCHAIN, account, std.bytes.of_str(password).view_of())
-    if saved is .Err(_) { return false }
-    if !replaces.is_empty() { forget_password(replaces) }
-    true
+    saved is .Ok(_)
 }
 
-priv fn forget_password(account: str) needs { ui.desktop.CredentialHost } {
-    let _ = try ui.desktop.CredentialHost.delete(dbx.KEYCHAIN, account)
-    let _ = try ui.desktop.CredentialHost.delete(dbx.OLD_NAME, account)
+/// False when the Keychain kept the password under either of the app's names.
+priv fn forget_password(account: str) -> bool needs { ui.desktop.CredentialHost } {
+    let now = forget(dbx.KEYCHAIN, account)
+    let older = forget(dbx.OLD_NAME, account)
+    now && older
 }
+
+priv fn forget(service: str, account: str) -> bool needs { ui.desktop.CredentialHost } {
+    match try ui.desktop.CredentialHost.delete(service, account) {
+        .Ok(_) => true
+        .Err(e) => e is .NotFound || e is .Unsupported || e is .InvalidKey
+    }
+}
+
+priv fn not_deleted(win: u64, account: str) -> app.Msg { app.Msg { win, act: .Status { text: "The Keychain did not delete the password for $account. Remove it in Keychain Access" } } }
 
 /// What a run begins with.
 priv enum Launch {
@@ -190,8 +199,10 @@ priv fn run() -> u8 needs { native.Sys, std.sys.Stdio, ui.WindowHost, pq.Libpq, 
             h.log("quit")
             // The last update's effects: the final scratch and session saves.
             for p in h.drain(mut s) {
-                if p is .SavePassword { account, password, replaces, .. } { let _ = save_password(account, password, replaces) }
-                if p is .DeletePassword { account } { forget_password(account) }
+                if p is .SavePassword { account, password, replaces, .. } {
+                    if save_password(account, password) && !replaces.is_empty() { let _ = forget_password(replaces) }
+                }
+                if p is .DeletePassword { account } { let _ = forget_password(account) }
             }
             break
         }
@@ -228,12 +239,15 @@ priv fn perform(mut h: host.Host, mut s: app.App, mut r: ui.app.Runner<u64, app.
                     else { msgs.push(app.Msg { win, act: .Editor { tab, msg: editor.Msg { act: .Paste { text: move pasted } } } }) }
                 }
                 .SavePassword { win, account, password, replaces } => {
-                    if !save_password(account, password, replaces) { msgs.push(app.Msg { win, act: .PasswordRefused { account: account.clone() } }) }
+                    if !save_password(account, password) { msgs.push(app.Msg { win, act: .PasswordRefused { account: account.clone() } }) }
+                    else if !replaces.is_empty() && !forget_password(replaces) { msgs.push(not_deleted(win, replaces)) }
                 }
                 .LoadPassword { win, account } => {
                     msgs.push(loaded(win, account))
                 }
-                .DeletePassword { account } => forget_password(account)
+                .DeletePassword { account } => {
+                    if !forget_password(account) && !s.windows.is_empty() { msgs.push(not_deleted(front(s), account)) }
+                }
                 .RestorePassword { win, account, connect } => {
                     let found = password_of(account)
                     msgs.push(app.Msg { win, act: .PasswordRestored { account: account.clone(), password: found.clone() ?? "", connect, denied: found is .None } })

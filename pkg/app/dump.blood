@@ -275,6 +275,13 @@ priv fn tool_variable(key: str) -> str {
     }
 }
 
+/// The run and program of a dump or restore still going, in the open dialog or hidden.
+pub fn Win.running_tool(w: app.Win) -> Option<(u64, str)> {
+    if w.dialog is .Dump { dump, .. } && dump.running { return .Some((dump.run, dump.program())) }
+    if w.tool is .Some(d) && d.running { return .Some((d.run, d.program())) }
+    .None
+}
+
 /// Ends the running program. What it did is told when it has ended.
 pub fn stop_dump(mut x: app.Ctx, mut w: app.Win) {
     let outbox: Vec<app.Effect> = []

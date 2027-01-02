@@ -156,7 +156,7 @@ pub fn Profile.url(p: model.Profile) -> str {
 /// (certificate and name); one on this machine is used as it comes.
 pub fn default_sslmode(host: str) -> str {
     let h = std.text.ascii_lower_str(host.trim().clone())
-    if h.is_empty() || h == "localhost" || h == "127.0.0.1" || h == "::1" || h.starts_with("/") { "prefer" } else { "verify-full" }
+    if h.is_empty() || h == "localhost" || h == "127.0.0.1" || h == "::1" || (h.starts_with("/") && !h.contains(",")) { "prefer" } else { "verify-full" }
 }
 
 /// Reads a `postgres://` URL into a profile and its password (CONN-02).

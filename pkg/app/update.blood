@@ -125,7 +125,7 @@ pub fn load_table(mut x: app.Ctx, mut w: app.Win, i: u64) {
     }
     let _ = app.send(mut x, w, w.meta_key(), .Catalog, dbcore.Statement { sql: model.columns_sql(oid) }, .Columns { tab: id })
     let _ = app.catalog(mut x, w, model.KEYS_SQL, [.Some(oid.clone())], .Keys { tab: id })
-    let _ = app.catalog(mut x, w, model.FOREIGN_KEYS_SQL, [.Some(oid.clone())], .ForeignKeys { tab: id })
+    let _ = app.catalog(mut x, w, model.foreign_keys_query(), [.Some(oid.clone())], .ForeignKeys { tab: id })
 }
 
 /// Whether a page is of the table the tab knows. The name may have come to mean
@@ -591,6 +591,17 @@ priv fn apply_url(mut w: app.Win) {
     form.saved_account = w.form.saved_account.clone()
     form.keep_password = w.form.keep_password
     form.password_seen = w.form.password_seen
+    // A URL says nothing of these: what the form asked stays.
+    if !w.form.name.trim().is_empty() { form.name = w.form.name.clone() }
+    form.env = w.form.env.clone()
+    form.read_only = w.form.read_only
+    form.folder = w.form.folder.clone()
+    form.startup_sql = w.form.startup_sql.clone()
+    form.colour = w.form.colour.clone()
+    form.ssh = w.form.ssh.clone()
+    form.ssh_port = w.form.ssh_port.clone()
+    form.ssh_key = w.form.ssh_key.clone()
+    form.advanced = form.advanced || w.form.advanced
     if !password.is_empty() {
         form.password = move password
         form.password_typed = true
@@ -1052,7 +1063,7 @@ priv fn session_lock(mut w: app.Win, on: bool) {
 /// Asks for a relation's definition by oid; it is written with the name it has by then.
 priv fn read_definition(mut x: app.Ctx, w: app.Win, move rel: model.Relation) {
     if !app.is_oid(rel.oid) { return }
-    let sql = model.spelled_out([model.NAME_SQL, model.STRUCTURE_SQL, model.COLUMNS_SQL, model.KEYS_SQL], rel.oid)
+    let sql = model.spelled_out([model.NAME_SQL, model.STRUCTURE_SQL, model.columns_query(), model.KEYS_SQL], rel.oid)
     let _ = app.send(mut x, w, w.meta_key(), .Catalog, dbcore.Statement { sql }, .Definition { rel: move rel })
 }
 
@@ -1295,7 +1306,7 @@ priv const IDENTITY_SQL: str = "select s.system_identifier::text || '/' || d.oid
 
 /// For those: the microsecond the server was started in, which any role may see. It tells as
 /// much until the server is restarted.
-priv const STARTED_SQL: str = "select 'started ' || (extract(epoch from pg_catalog.pg_postmaster_start_time()) * 1000000)::bigint::text || '/' || d.oid::text from pg_catalog.pg_database d where d.datname = pg_catalog.current_database()"
+priv const STARTED_SQL: str = "select 'started ' || (extract(epoch from pg_catalog.pg_postmaster_start_time())::pg_catalog.numeric operator(pg_catalog.*) 1000000::pg_catalog.numeric)::bigint::text || '/' || d.oid::text from pg_catalog.pg_database d where d.datname = pg_catalog.current_database()"
 
 /// Whether `server` (see `Win.server`) was told by its start.
 pub fn by_start(server: str) -> bool { server.starts_with("started ") }
@@ -2068,9 +2079,19 @@ priv fn stage_plan(mut w: app.Win) {
     }
 }
 
+/// A running program's dialog is put away, not replaced by the question.
+priv fn keep_tool(mut w: app.Win) { if w.dialog is .Dump { .. } { let _ = put_dialog_away(mut w) } }
+
+priv fn stop_tool(mut x: app.Ctx, w: app.Win) {
+    if w.running_tool() is .Some(running) { x.outbox.push(app.Effect.StopTool { run: running.0 }) }
+}
+
 priv fn remove_window(mut s: app.App, i: u64, mut cmds: ui.Cmds<app.Msg>) {
     // Closing the last window quits, so that one is kept for next time.
     if s.windows.len() == 1 { s.ctx.quitting = true }
+    // Nothing of the window outlives it: not a program it ran, nor a connection test.
+    stop_tool(mut s.ctx, s.windows[i])
+    app.stop_trial(mut s.ctx, mut s.windows[i])
     disconnect(mut s.ctx, mut s.windows[i])
     let _ = try s.windows.remove(i)
     if s.windows.is_empty() { cmds.quit() }
@@ -2469,8 +2490,9 @@ priv fn quit(mut s: app.App, i: u64, mut cmds: ui.Cmds<app.Msg>) {
         return
     }
     for k in 0..s.windows.len() {
-        if s.windows[k].unsaved() > 0 || s.ctx.may_hold_tx(s.windows[k]) {
+        if s.windows[k].unsaved() > 0 || s.ctx.may_hold_tx(s.windows[k]) || s.windows[k].running_tool().is_some() {
             // Asked in front of the user: the window with the work may be hidden.
+            keep_tool(mut s.windows[i])
             s.windows[i].dialog = .Leave { quit: true }
             return
         }
@@ -2518,6 +2540,7 @@ priv fn confirmed_leave(mut s: app.App, i: u64, quitting: bool, mut cmds: ui.Cmd
     // Dropping the connection rolls the transaction back.
     s.ctx.quitting = true
     for k in 0..s.windows.len() {
+        stop_tool(mut s.ctx, s.windows[k])
         disconnect(mut s.ctx, mut s.windows[k])
         for t in 0..s.windows[k].tabs.len() { s.windows[k].tabs[t].table.staged.clear() }
         s.windows[k].dialog = .Closed
@@ -2993,7 +3016,10 @@ priv fn act_on(mut s: app.App, i: u64, move act: app.Act, mut cmds: ui.Cmds<app.
         }
         .CloseWindow => {
             if s.windows[i].tabs.any({ t => t.query.saving > 0 }) { s.ctx.waiting.push(app.Closing.Window { win: s.windows[i].id }) }
-            else if s.windows[i].unsaved() > 0 || s.ctx.may_hold_tx(s.windows[i]) { s.windows[i].dialog = .Leave { quit: false } }
+            else if s.windows[i].unsaved() > 0 || s.ctx.may_hold_tx(s.windows[i]) || s.windows[i].running_tool().is_some() {
+                keep_tool(mut s.windows[i])
+                s.windows[i].dialog = .Leave { quit: false }
+            }
             else { remove_window(mut s, i, mut cmds) }
         }
         .Quit => quit(mut s, i, mut cmds)
