@@ -326,7 +326,9 @@ pub fn explain(mut x: app.Ctx, mut w: app.Win, i: u64, analyze: bool) {
 }
 
 /// How many characters of a sent statement the editor does not hold.
-priv fn added_before(sql: str) -> u64 {
+priv fn added_before(sql: str, text: str, at: u64) -> u64 {
+    // One the user typed is in the editor, where it was sent from.
+    if at <= text.len() && text[at..text.len()].starts_with(sql) { return 0 }
     if sql.starts_with(app.EXPLAIN_ANALYZE) { app.EXPLAIN_ANALYZE.len() } else if sql.starts_with(app.EXPLAIN) { app.EXPLAIN.len() } else { 0 }
 }
 
@@ -397,7 +399,7 @@ pub fn query_arrived(mut x: app.Ctx, mut t: app.Tab, job: u64, move results: Vec
             t.query.message.push(" — Hint: $hint")
         }
         if e.position > 0 && t.query.editor.revision() == t.query.ran_rev {
-            let at = t.query.editor.byte_after_chars(t.query.ran_at, e.position - 1 - std.num.min(e.position - 1, added_before(t.query.ran_sql)))
+            let at = t.query.editor.byte_after_chars(t.query.ran_at, e.position - 1 - std.num.min(e.position - 1, added_before(t.query.ran_sql, t.query.editor.text_lf(), t.query.ran_at)))
             let _ = editor.update(mut t.query.editor, editor.Msg { act: .ShowError { at } })
         }
         // Show the failing statement, not an earlier result.

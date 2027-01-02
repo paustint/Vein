@@ -251,6 +251,9 @@ A review by codex found the README promising a question before every write on pr
 The record sidebar has a switch over a table, Selected row or Referenced row (DATA-20), also in the … menu and the palette. The referenced row follows the
 selected cell, one read at a time on the catalog's connection, and is only read. The choice comes back after a restart.
 
+## 2027-01-01 security audit
+A deepsec audit gave 28 findings; all are fixed. Operators another database user plants in a schema of the search path are no longer run (checked by running the suite with such operators in every database), a restart takes TLS and read-only settings from the saved connection, the tools check the root certificate, psql's key left its arguments, and row values left the log.
+
 ## 2027-01-01 reveal in sidebar
 A table tab's menu and the palette have Reveal in sidebar (WIN-06). It shows the database list, opens the schema and puts the sidebar's cursor on the table, which is now
 matched by name rather than oid. A partition has no row, so it is not offered once the tab has read its columns.

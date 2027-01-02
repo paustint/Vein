@@ -312,7 +312,8 @@ priv fn key_clause(meta: model.TableMeta, row: model.RowRef, mut params: Vec<Opt
         if i >= row.key.len() { break }
         let n = params.len() + 1
         let col = sqltext.quote_ident(meta.key[i]) ?? "\"\""
-        parts.push("$col = $$$n")
+        let equals = model.operator("=", meta.columns.any({ c => c.name == meta.key[i] && c.qualify }))
+        parts.push("$col $equals $$$n")
         params.push(.Some(row.key[i].clone()))
     }
     // An inherited table may hold a row with the same key.
@@ -398,7 +399,9 @@ pub fn past_sequences(meta: model.TableMeta, filled: Vec<str>) -> Vec<str> {
 /// The same statements with values written in, for the preview (EDIT-03). Never executed.
 pub fn preview_sql(statements: Vec<model.Sql>) -> str {
     let lines: Vec<str> = []
-    for s in statements {
+    for statement in statements {
+        // The operators are named for the server's sake; what is shown is what it means.
+        let s = model.Sql { text: statement.text.replace(" operator(pg_catalog.=) ", " = "), params: statement.params.clone() }
         // One pass over the statement, so a `$1` inside a value or a quoted name stays.
         let text = ""
         let done: u64 = 0

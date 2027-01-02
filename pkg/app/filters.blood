@@ -282,7 +282,7 @@ pub fn reference_at(t: app.TableTab, row: u64, col: u64, nth: u64) -> app.Refere
     let fk = t.fks[keys[nth]]
     let filters: Vec<model.Filter> = []
     for k in 0..fk.columns.len() {
-        if column_value(t, row, fk.columns[k]) is .Some(v) { filters.push(model.Filter { column: fk.targets[k].clone(), op: .Eq, value: v }) }
+        if column_value(t, row, fk.columns[k]) is .Some(v) { filters.push(model.Filter { column: fk.targets[k].clone(), op: .Eq, value: v, qualify: fk.qualify.contains(fk.targets[k]) }) }
     }
     if filters.len() < fk.columns.len() { return .Nowhere { why: "This reference is NULL" } }
     .Row { rel: model.Relation { oid: fk.table_oid.clone(), schema: fk.schema.clone(), name: fk.table.clone(), kind: fk.kind.clone() }, filters: move filters, nth }
