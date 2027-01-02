@@ -250,3 +250,10 @@ A review by codex found the README promising a question before every write on pr
 ## 2027-01-01 the referenced row in the record sidebar
 The record sidebar has a switch over a table, Selected row or Referenced row (DATA-20), also in the … menu and the palette. The referenced row follows the
 selected cell, one read at a time on the catalog's connection, and is only read. The choice comes back after a restart.
+
+## 2027-01-01 a faster check.sh
+`blood test` ran the 729 tests one at a time: 142 s on a busy Mac with warm caches, before the other checks. The whole of `check.sh` now takes 126 to 140 s there (one early run of 1,277 s was the machine, not the script). Now the files run in groups at once
+(`scripts/test-shards.sh`), beside the smaller checks, and every part runs even when one fails. `dbx_wait` slept its whole time while the host was looked up, 100 ms for
+each connection a test opens; it now returns to the socket as soon as the lookup ends, in the app too. `theme.icon` copied the table of outlines at each index in debug builds.
+Three tests that lost races under load (A9, R43, CAT-07) no longer depend on timing, and one waited 20 s for nothing. `native-test.sh` and two `poc` builds work on macOS.
+`check.sh --quick` runs the tests of what is not committed yet, or the ones named, in 4 to 8 s. The script finds the PostgreSQL 16 of Homebrew by itself.

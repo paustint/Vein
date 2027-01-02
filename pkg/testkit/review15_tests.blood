@@ -175,7 +175,8 @@ test "[SQL-06] A9 a statement behind another is shown as queued, and stopping it
         defer t.close()
         hh_open(mut t, "dbx_hh_queue", "item")
         t.hold = true
-        hh_run(mut t, "select pg_sleep(20)")
+        // Stopped below: long enough not to end by itself on a busy machine.
+        hh_run(mut t, "select pg_sleep(300)")
         hh_run(mut t, "select 2")
         hh_run(mut t, "select 3")
         t.wait(3000)
@@ -188,11 +189,20 @@ test "[SQL-06] A9 a statement behind another is shown as queued, and stopping it
         assert hh_win(t).tabs[1].query.running && !hh_win(t).tabs[1].query.waiting && hh_win(t).tabs[3].query.waiting
         // The page of a table waits there too, and is taken back by itself.
         t.cmd('1')
+        // Stopped before its columns are there. Were they heard of, the page could be waiting
+        // already, and this Stop would take it back instead of the next one.
+        t.unheard = true
         t.cmd('r')
         assert hh_tab(t).table.loading
         t.cmd('.')
         assert hh_win(t).tabs[1].query.running
-        while !t.s.app.ctx.pending.any({ p => p.purpose is .Page { .. } }) { t.wait(1) }
+        t.unheard = false
+        for _ in 0..2000 {
+            if t.s.app.ctx.pending.any({ p => p.purpose is .Page { .. } }) { break }
+            t.wait(1)
+            std.time.sleep(std.time.millis(1))
+        }
+        assert t.s.app.ctx.pending.any({ p => p.purpose is .Page { .. } })
         t.cmd('.')
         assert !hh_tab(t).table.loading && hh_win(t).tabs[1].query.running
         t.cmd('2')
@@ -227,7 +237,7 @@ test "[SAFE-02] A9 manual commit sends one BEGIN however many statements wait, a
         assert hh_win(t).tx is .Idle
         let from = t.s.app.log.len()
         t.hold = true
-        hh_run(mut t, "select pg_sleep(0.3)")
+        hh_run(mut t, "select pg_sleep(1)")
         hh_run(mut t, "select 2")
         hh_run(mut t, "select 3")
         // Its own BEGIN goes with it.

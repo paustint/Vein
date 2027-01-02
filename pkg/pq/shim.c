@@ -148,9 +148,12 @@ int32_t dbx_status_ok(uint64_t p) { CONN; return !resolving(h) && !h->broken && 
 int32_t dbx_socket(uint64_t p) { CONN; return resolving(h) ? -1 : PQsocket(h->c); }
 int32_t dbx_wait(uint64_t p, int32_t for_write, int32_t ms) {
     CONN;
-    if (resolving(h)) {
-        if (ms > 0) usleep((useconds_t)ms * 1000);
-        return 0;
+    // The lookup has no socket to wait for, and is mostly over within a millisecond.
+    for (int64_t end = now_ms() + ms; resolving(h);) {
+        int64_t left = end - now_ms();
+        if (left <= 0) return 0;
+        usleep(200);
+        ms = (int)left;
     }
     return wait_fd(PQsocket(h->c), for_write ? POLLOUT : POLLIN, ms);
 }

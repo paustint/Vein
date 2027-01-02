@@ -160,3 +160,8 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - A simple-protocol message with no statement in it (a comment, a lone `;`) answers `PGRES_EMPTY_QUERY` (0), which has no error fields.
 - Postgres: `order by "id"` means an output column of that name before the table's: with `select "id"::text` the rows sort as text. Qualify it (`r."id"`).
 - `blood test` in two copies of the tree at once: the second waits for the first.
+- `blood test` runs tests that reach C code one after another, a process each, whatever `BLOOD_JOBS` says. Runs in different
+  `--slot NAME`s go at once; each slot is a store of its own (about 250 MB in `~/.cache/blood`), slow the first time.
+- A debug build copies a constant array each time it is named: `TABLE[i]` in a loop copies all of it per index.
+  Bind it with `let` first. `theme.icon` alone was most of the processor time of the UI tests.
+- testkit: with `hold` off, every event waits up to 20 s for a running statement. Press Stop while `hold` is still set.

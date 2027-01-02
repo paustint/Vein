@@ -9,7 +9,7 @@ Not ticked on purpose: PERF-06 (memory, see STATUS).
 
 ## M0 Mac bring-up  (the go was given: it runs and looks right)
 - [x] Toolchain on macOS: Blood 0.0.26, Xcode CLT, `brew install libpq` + `brew link --force libpq`
-- [ ] `scripts/check.sh` green on macOS
+- [x] `scripts/check.sh` green on macOS (with Homebrew's `postgresql@16`)
 - [x] The app opens real windows and queries return (seen in the app itself, not `poc/slice`)
 - [ ] `--headless-render` produces a PNG an agent can read
 - [x] Hands-on: window buttons, sidebar scrolling, live repaint on resize, Browse… panels, saved passwords
