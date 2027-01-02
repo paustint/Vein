@@ -8,6 +8,7 @@
 # usage: check.sh                  everything, before a merge
 #        check.sh --quick          while working: the tests of what is not committed yet, in seconds
 #        check.sh --quick ARGS...  these tests: files, or -k TEXT as in `-k '[DATA-20]'`
+# VEIN_SHARD=2/3 runs the second third of the test files, for CI; the first third also runs all the other checks.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -17,6 +18,8 @@ case "${1:-}" in
   "") ;;
   *) echo "usage: scripts/check.sh [--quick [blood test arguments...]]" >&2; exit 2 ;;
 esac
+shard=${VEIN_SHARD:-1/1}; part=${shard%/*}; parts=${shard#*/}
+if ! [[ "$shard" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || [ "$part" -gt "$parts" ]; then echo "check: VEIN_SHARD is $shard, not as 2/3" >&2; exit 2; fi
 mkdir -p .local
 # Two runs at once would drop each other's databases: the second waits.
 if [ -z "${CHECK_LOCKED:-}" ]; then
@@ -91,11 +94,14 @@ step() {
 }
 # 90 s a test: a machine whose disk stalls has not found a bug.
 tests() { local slot=$1; shift; blood --slot "$slot" test --timeout 90 --slowest 100000 "$@"; }
+budgets() { BLOOD_JOBS=1 blood test --release --show-output --timeout 90 pkg/perf; }
 poc() { cd "$ROOT/poc/$1"; blood check; if [ "$1" = pqpoc ]; then blood run; else blood test; fi; }
 # `step` tests its command, which turns `set -e` off inside a function: a new shell has it on.
 export -f poc; export ROOT
 
-plan=$(scripts/test-shards.sh "$jobs")
+# Every machine of a sharded run makes the same plan, and takes its own lines of it.
+whole=$(scripts/test-shards.sh $((jobs * parts)))
+plan=$(sed -n "$(((part - 1) * jobs + 1)),$((part * jobs))p" <<<"$whole")
 n=0
 while read -r files; do
   n=$((n + 1))
@@ -104,6 +110,7 @@ while read -r files; do
 done <<<"$plan"
 (
   step "blood check" blood check
+  if [ "$part" != 1 ]; then exit; fi
   if [ "$(uname -s)" = Linux ]; then step "shim.c" scripts/shim-test.sh; fi
   step "vein_keys.h" scripts/vein-keys-test.sh
   step "mac-app.sh" scripts/mac-app-test.sh
@@ -111,14 +118,21 @@ done <<<"$plan"
   for p in uipoc edpoc slice pqpoc; do step "poc $p" bash -euo pipefail -c "poc $p"; done
 ) &
 wait
-step "perf" tests check1 pkg/perf/budget_tests.blood
-step "native watch.c" scripts/native-test.sh
+if [ "$part" = 1 ]; then
+  # The budgets are for a release build.
+  step "perf" budgets
+  step "native watch.c" scripts/native-test.sh
+fi
 
 scripts/test-shards.sh --record "$logs"/tests-*.log
 # A test in a file that the plan does not know would be left out without a word.
-ran=$(cat "$logs"/tests-*.log "$logs"/perf.log | sed -n 's/.*listed=[0-9]* picked=\([0-9]*\) .*/\1/p' | awk '{ n += $1 } END { print n + 0 }')
-all=$(blood test --list | sed -n 's/^ok listed=\([0-9]*\) .*/\1/p')
+listed() { blood test --list "$@" | sed -n 's/^ok listed=\([0-9]*\) .*/\1/p'; }
+ran=$(cat "$logs"/tests-*.log | sed -n 's/.*listed=[0-9]* picked=\([0-9]*\) .*/\1/p' | awk '{ n += $1 } END { print n + 0 }')
+# Unquoted: lists of paths.
+mine=$(listed $plan); planned=$(listed $whole); budgets=$(listed pkg/perf); all=$(listed)
 failed=$(find "$logs" -name '*.failed' | wc -l)
-if [ "$ran" != "$all" ]; then echo "FAIL  $ran tests were run of $all"; failed=$((failed + 1)); fi
+if [ "$ran" != "$mine" ]; then echo "FAIL  $ran tests were run of $mine"; failed=$((failed + 1)); fi
+if [ $((planned + budgets)) != "$all" ]; then echo "FAIL  $((planned + budgets)) tests are planned of $all"; failed=$((failed + 1)); fi
 if [ "$failed" -gt 0 ]; then echo "$((failed)) CHECKS FAILED ($SECONDS s); logs in $logs"; exit 1; fi
+if [ "$parts" -gt 1 ]; then echo "SHARD $shard PASSED ($mine of $all tests, $SECONDS s)"; exit; fi
 echo "ALL CHECKS PASSED ($all tests, $SECONDS s)"

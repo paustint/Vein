@@ -37,7 +37,7 @@ and CSV files of any size straight into a table with COPY (`pkg/app/copy_in.bloo
 The usability audit (`reviews/2026-12-29-antigravity-usability.md`) is worked through but for what is listed below.
 The tests no longer fail now and then: one of the causes was a real race, a Stop lost when it reached the server before the statement had begun (now sent again).
 
-`scripts/check.sh` runs the test files in groups at once and passes on macOS, in about two minutes; `--quick` runs the tests of what changed in seconds (TESTING.md). Not yet run on Linux in this form.
+`scripts/check.sh` runs the test files in groups at once and passes on macOS, in about two minutes; `--quick` runs the tests of what changed in seconds (TESTING.md).
 
 ## Not proven
 - Why Browse… hung on the Mac. The panel no longer blocks the main thread, and a stall is logged with a stack sample; see `MAC.md`.

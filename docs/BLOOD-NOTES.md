@@ -153,6 +153,11 @@ treat upgrades as their own task with a full `scripts/check.sh`.
 - `perform` runs on the main thread. Anything in it that waits for the user (a modal panel) stops the window.
 
 - testkit: `t.hold` is not a freeze. A test that needs the database not to have answered sets `t.unheard`; with `hold` it passes or fails by how fast the server is.
+- `initdb` takes its encoding from the locale: without a UTF-8 one the cluster is SQL_ASCII and the encoding tests fail. `pg-test.sh` names UTF8.
+- testkit: sending a statement also takes in what the server has answered (`Driver.execute` ticks). `t.unheard` keeps those answers until it is off again.
+- A test that cancels a statement has to make it slow (a trigger with `pg_sleep`): a local server may be done first.
+- testkit: a list another test can change (the server's databases) must not be read again between choosing an entry and clicking it: set `t.unheard` around the two.
+- OpenSSL 1.1's `req -x509 -addext` adds to the extensions of the system's config, and a certificate with one of them twice is invalid. Use `-config`.
 - The toolkit has no selectable static text. Use `app.selectable_line` or `app.selectable_rows`.
 - A `Vec<T>` passed to a function that only reads it takes no `move`; an array literal has no `.view_of`.
 - libpq: on a non-blocking connection `PQputCopyData` takes every piece and lets the output buffer grow (to 2 GiB); it says 0 only when it cannot grow. Ask `PQflush` first and hand nothing over while it returns 1.

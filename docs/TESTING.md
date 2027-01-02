@@ -43,6 +43,15 @@ Not part of `scripts/check.sh`.
 - Fixtures are scripts, deterministic, and disposable (`scripts/pg-test.sh`).
 - Never point tests at a non-local database.
 
+## CI
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`:
+- **Checks (Linux)** and **Checks (macOS)**: `scripts/check.sh`, as it runs on a desk. Server logs are kept when it fails.
+  macOS is split over three machines with `VEIN_SHARD=1/3` and so on; the first also runs everything but the test groups.
+- **Vein.app**: `scripts/mac-app.sh`. The bundle is attached to the run for 14 days, signed ad hoc.
+
+`scripts/install-blood.sh` installs the toolchain `workspace.blood` pins. After raising the version, put the new archives' checksums
+(the release's `SHA256SUMS.txt`) in `scripts/blood.sha256`. Changes go to `main` through a pull request.
+
 ## Debug aids to build early (M1)
 `--script <file>`: run a recorded list of Msgs/inputs headlessly and dump state, screen
 text and query log. Lets an agent reproduce a user's bug report without a display.

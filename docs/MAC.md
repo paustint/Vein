@@ -1,6 +1,6 @@
 # Running it on a Mac
 
-Built and used on a Mac by its owner (`FEEDBACK-2026-12-30.md` says what was confirmed). The tests have not run there.
+Built and used on a Mac by its owner (`FEEDBACK-2026-12-30.md` says what was confirmed). CI runs the tests on macOS 15.
 
 ## Set up once
 
@@ -28,12 +28,9 @@ connects on start. Settings and `app.log` live in `~/Library/Application Support
 Folders and Keychain items from when the app was called `dbx` move to the new names by
 themselves; a folder moves only while the new one does not exist. `DBX_*` variables still work.
 
-`scripts/pg-test.sh` downloads Ubuntu packages, so it does not work on macOS. To run the
-tests there, start a Postgres on 127.0.0.1:54329 (user `postgres`, password `testpw`).
-The tests create and drop databases on it, so never point them at a server you care about.
-Start it with `max_connections=300`, and run the tests with `PGPASSWORD` unset.
-The TLS and SSH tests also need the servers from `pg-test.sh start-tls` and `ssh-test.sh start`,
-which are untried on macOS; expect those tests to fail there until the scripts are ported.
+To run the tests, with the throwaway servers they need (`brew install postgresql@16` once):
+
+    scripts/check.sh
 
 ## The app bundle
 

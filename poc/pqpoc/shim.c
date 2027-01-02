@@ -1,5 +1,4 @@
 // Thin handle-based wrapper over non-blocking libpq. Blood sees u64 handles and byte slices only.
-// On macOS: `brew install libpq && brew link --force libpq` (keg paths below: Apple silicon, then Intel).
 #if defined(__APPLE__)
 #if __has_include("/opt/homebrew/opt/libpq/include/libpq-fe.h")
 #include "/opt/homebrew/opt/libpq/include/libpq-fe.h"

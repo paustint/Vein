@@ -51,6 +51,7 @@ priv fn connect_like_the_app(dir: str, timer_ms: u64) -> u64 needs { pq.Libpq, s
     perf.since_us(t0)
 }
 
+@tag("perf")
 test "[PERF-01] connect to a usable sidebar, 300 schemas" {
     provide { pq.Libpq, std.sys.Host } {
         require_bigcat()
@@ -78,6 +79,7 @@ test "[PERF-01] connect to a usable sidebar, 300 schemas" {
     }
 }
 
+@tag("perf")
 test "[PERF-02] expanding a schema shows its tables in under 100 ms" {
     provide { pq.Libpq, std.sys.Host } {
         require_bigcat()
@@ -99,6 +101,7 @@ test "[PERF-02] expanding a schema shows its tables in under 100 ms" {
     }
 }
 
+@tag("perf")
 test "[PERF-02] table search answers in under 150 ms" {
     provide { pq.Libpq, std.sys.Host } {
         require_bigcat()
@@ -127,6 +130,7 @@ test "[PERF-02] table search answers in under 150 ms" {
     }
 }
 
+@tag("perf")
 test "[PERF-03] a grid scroll frame builds in under 4 ms" {
     provide { pq.Libpq, std.sys.Host } {
         require_bigcat()
@@ -163,6 +167,7 @@ test "[PERF-03] a grid scroll frame builds in under 4 ms" {
     }
 }
 
+@tag("perf")
 test "[PERF-04] a 300-row table page opens in under 200 ms" {
     provide { pq.Libpq, std.sys.Host } {
         require_bigcat()
@@ -205,6 +210,7 @@ priv fn catalog_on_connect(dir: str, db: str) -> Vec<str> needs { pq.Libpq, std.
     out
 }
 
+@tag("perf")
 test "[PERF-05] catalog queries on connect do not grow with the number of schemas" {
     provide { pq.Libpq, std.sys.Host } {
         require_bigcat()
@@ -221,6 +227,7 @@ test "[PERF-05] catalog queries on connect do not grow with the number of schema
 }
 
 /// Three windows on `bigcat`, each with a 300-row table open.
+@tag("perf")
 test "[PERF-06] three windows with a table each stay under 200 MB and leave nothing to poll" {
     provide { pq.Libpq, std.sys.Host } {
         require_bigcat()
@@ -253,6 +260,7 @@ test "[PERF-06] three windows with a table each stay under 200 MB and leave noth
     }
 }
 
+@tag("perf")
 test "[SQL-12] moving about in a big file does not read it all again" {
     provide { pq.Libpq, std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("vein")?
@@ -280,6 +288,7 @@ test "[SQL-12] moving about in a big file does not read it all again" {
 }
 
 /// Thousands of schemas, as a database with one per customer has: each has a command.
+@tag("perf")
 test "[WIN-03] C8 a key in the palette answers in under 100 ms with 10,000 schemas" {
     provide { pq.Libpq, std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("dbx")?
