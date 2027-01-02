@@ -253,3 +253,8 @@ selected cell, one read at a time on the catalog's connection, and is only read.
 
 ## 2027-01-01 security audit
 A deepsec audit gave 28 findings; all are fixed. Operators another database user plants in a schema of the search path are no longer run (checked by running the suite with such operators in every database), a restart takes TLS and read-only settings from the saved connection, the tools check the root certificate, psql's key left its arguments, and row values left the log.
+
+## 2027-01-01 reveal in sidebar
+A table tab's menu and the palette have Reveal in sidebar (WIN-06). It shows the database list, opens the schema and puts the sidebar's cursor on the table, which is now
+matched by name rather than oid. A partition has no row, so it is not offered once the tab has read its columns.
+From review: an open list without the table or its oid is read again, even during a read. The palette leaves the command out for a schema the sidebar does not have.
